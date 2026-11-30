@@ -43,7 +43,6 @@ val subprojects = listOf(
     ":reveila:rt" to "reveila/rt",
     ":spring:admin" to "spring/admin",
     ":spring:core" to "spring/core",
-    ":web:vue-project" to "web/vue-project",
     ":android" to "android",
     ":apps:java-test" to "apps/java-test",
     ":apps:Aegin" to "apps/Aegin"

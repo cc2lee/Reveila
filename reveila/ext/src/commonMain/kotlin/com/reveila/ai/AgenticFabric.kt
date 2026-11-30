@@ -58,6 +58,7 @@ open class AgenticFabric : SystemComponent() {
     private var dataService: DataService? = null
     private var secretManager: SecretManager? = null
     private var instructionStore: AgentInstructionStore? = null
+    private var multimodalOrchestrator: MultimodalOrchestrator? = null
     private var toolCoordinator: ReveilaToolCoordinator? = null
     private var governancePolicy: GovernancePolicy = GovernancePolicy.defaultPolicy()
 
@@ -181,6 +182,7 @@ open class AgenticFabric : SystemComponent() {
                     null
                 }
             },
+            multimodalOrchestratorProvider = { getMultimodalOrchestrator() },
             tenantIdProvider = { resolveTenantId() },
             auditLogger = { action, details -> recordAuditLog(action, details) }
         )
@@ -191,6 +193,75 @@ open class AgenticFabric : SystemComponent() {
     }
 
     open fun getToolCoordinator(): ReveilaToolCoordinator? = toolCoordinator
+
+    open fun getMultimodalOrchestrator(): MultimodalOrchestrator {
+        val existing = multimodalOrchestrator
+        if (existing != null) return existing
+        return MultimodalOrchestrator(
+            llmFactoryProvider = { llmFactory },
+            auditLogger = { action, details -> recordAuditLog(action, details) }
+        ).also { multimodalOrchestrator = it }
+    }
+
+    /**
+     * Multimodal "Conductor + Specialists" entry point for prompts with attached photos, audio,
+     * video, or documents. Automatically delegates unsupported modalities to configured Specialist
+     * LLMs and lets the main Worker LLM synthesize the final response.
+     */
+    @kotlin.jvm.JvmOverloads
+    open fun askAgentWithAttachments(
+        userIntent: String,
+        attachments: List<MediaAttachment>,
+        spaceId: String = AgentSession.DEFAULT_SPACE_ID,
+        spaceName: String? = null,
+        sessionId: String? = null,
+        systemPrompt: String? = null,
+        assistantMode: String? = null
+    ): Map<String, Any?> {
+        val normalizedSpaceId = AgentSession.normalizeSpaceId(spaceId)
+        val resolvedSpaceName = AgentSession.displayNameForSpace(normalizedSpaceId, spaceName ?: spaceId)
+        val session = orchestrationService?.getOrCreateSpaceSession(
+            spaceId = normalizedSpaceId,
+            spaceName = resolvedSpaceName,
+            preferredSessionId = sessionId
+        )
+
+        val primaryWorker = assistantMode?.trim()?.takeIf { it.isNotEmpty() && !it.equals("Auto", ignoreCase = true) }
+            ?.let { llmFactory?.getProvider(it) }
+            ?: llmFactory?.getActiveProvider()
+
+        val prep = getMultimodalOrchestrator().preprocessAttachments(
+            userPrompt = userIntent,
+            attachments = attachments,
+            primaryWorker = primaryWorker
+        )
+
+        if (session != null && prep.passthroughAttachments.isNotEmpty()) {
+            session.put("_pending_attachments", prep.passthroughAttachments)
+        }
+
+        val response = askAgentInSpace(
+            userIntent = prep.enrichedPrompt,
+            spaceId = normalizedSpaceId,
+            spaceName = resolvedSpaceName,
+            sessionId = session?.sessionId ?: sessionId,
+            systemPrompt = systemPrompt,
+            assistantMode = assistantMode
+        ).toMutableMap()
+
+        session?.put("_pending_attachments", null)
+
+        if (prep.specialistResults.isNotEmpty()) {
+            response["specialistSteps"] = prep.specialistResults.map { step ->
+                linkedMapOf(
+                    "capability" to step.capability.name,
+                    "provider" to step.providerName,
+                    "ok" to step.ok
+                )
+            }
+        }
+        return response
+    }
 
     open fun getInstructionStore(): AgentInstructionStore {
         val existing = instructionStore
@@ -631,7 +702,54 @@ open class AgenticFabric : SystemComponent() {
             prettyAnswer = "${e::class.simpleName ?: "Exception"}$errMsg\n\nOriginal AI response: $jsonResponse"
         }
 
-        return prettyAnswer
+        return stripRawBrowserSnapshot(prettyAnswer)
+    }
+
+    private fun stripRawBrowserSnapshot(text: String): String {
+        val markerIdx = text.indexOf("=== BROWSER SNAPSHOT ===")
+        if (markerIdx < 0) return text
+        val prefix = text.substring(0, markerIdx).trim()
+        return prefix.ifBlank { "Updated page in the Live Browser." }
+    }
+
+    /**
+     * Extracts the first complete balanced JSON object from an LLM response, unwrapping accidental
+     * markdown fences or double-brace `{{ ... }}` envelopes and ignoring any trailing second JSON block.
+     */
+    internal fun extractCanonicalAgentJsonObject(raw: String): String {
+        var cleaned = JsonUtil.clean(raw).orEmpty().trim()
+        // Unwrap accidental double-brace envelope like `{{ "status": ... }}`
+        while (cleaned.startsWith("{{") && cleaned.endsWith("}}") && cleaned.length > 4) {
+            cleaned = cleaned.substring(1, cleaned.length - 1).trim()
+        }
+        val firstBrace = cleaned.indexOf('{')
+        if (firstBrace < 0) return cleaned
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in firstBrace until cleaned.length) {
+            val ch = cleaned[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (inString) {
+                if (ch == '\\') escaped = true
+                else if (ch == '"') inString = false
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        return cleaned.substring(firstBrace, i + 1)
+                    }
+                }
+            }
+        }
+        return cleaned
     }
 
     open fun summarizeSession(sessionId: String): String {
@@ -865,25 +983,49 @@ open class AgenticFabric : SystemComponent() {
         var browserUsedInLoop = false
         // 3. The Robust Agentic AI Loop
         enforceSlidingWindow(session)
+        // If this is a brand-new user message (not a resume from HITL/browser takeover),
+        // clear any stale unfinished workflow from a previous abandoned turn so its old goal
+        // never bleeds into the new request.
+        if (persistInitialUserTurn) {
+            val staleRun = toolCoordinator?.workflowPlanStore?.getActiveRun(session.spaceId, session.sessionId)
+            if (staleRun != null) {
+                toolCoordinator?.workflowPlanStore?.clearPlan(session.spaceId, session.sessionId)
+                toolCoordinator?.consumePausedBrowserContinuation()
+                ToolActivityHub.clearWorkflowRun()
+            }
+        }
+        var loopCount = 0
+        var lastEffectiveLimit = aiLoopLimit
         try {
-        for (loopCount in 0 until aiLoopLimit) {
+        while (true) {
+            val activeWorkflow = toolCoordinator?.workflowPlanStore?.getActiveRun(session.spaceId, session.sessionId)
+            val effectiveLimit = if (activeWorkflow != null) maxOf(aiLoopLimit, 20) else aiLoopLimit
+            lastEffectiveLimit = effectiveLimit
+            if (loopCount >= effectiveLimit) break
             val turn = loopCount + 1
-            logger.info("[Fabric] Starting Agentic Loop iteration [$turn/$aiLoopLimit]")
+            loopCount++
+            logger.info("[Fabric] Starting Agentic Loop iteration [$turn/$effectiveLimit]")
             ToolActivityHub.updateInferenceStep(
                 active = true,
                 turnIndex = turn,
-                maxTurns = aiLoopLimit,
+                maxTurns = effectiveLimit,
                 phase = "REASONING",
-                label = if (turn == 1) "Step 1 • Reasoning" else "Step $turn • Refining reasoning"
+                label = if (turn == 1) "Thinking..." else "Planning next action..."
             )
+
+            val promptForTurn = if (activeWorkflow != null && !intentBuffer.contains("[ACTIVE MULTI-STEP WORKFLOW PLAN]")) {
+                "${activeWorkflow.formatForPrompt()}\n\n$intentBuffer"
+            } else {
+                intentBuffer
+            }
 
             var rawResponse: String?
             try {
                 rawResponse = askAi(
                     session = session,
-                    userPrompt = intentBuffer,
+                    userPrompt = promptForTurn,
                     preferredProviderName = effectivePreferredProvider,
-                    recordUserTurn = (loopCount == 0 && persistInitialUserTurn)
+                    recordUserTurn = (turn == 1 && persistInitialUserTurn)
                 )
             } catch (e: LlmException) {
                 val errMsg = "ERROR: Failed to get response from LLM: ${e.message}"
@@ -909,20 +1051,22 @@ open class AgenticFabric : SystemComponent() {
                     turnIndex = turn,
                     maxTurns = aiLoopLimit,
                     phase = "RETHINKING",
-                    label = "Step $turn • Self-correcting"
+                    label = "Adjusting approach..."
                 )
                 intentBuffer = "System Guardrail Warning: You are repeating previous outputs without making progress. Please rethink your reasoning and provide either a valid tool call or final completed answer."
                 continue
             }
 
             val rawSanitized = validationResult.sanitizedContent
-            val sanitizedResponse = JsonUtil.clean(rawSanitized)
+            val sanitizedResponse = extractCanonicalAgentJsonObject(rawSanitized)
 
             // Parse response JSON only when it carries the agentic status/result envelope;
             // plain conversational replies (even if they contain '{...}' snippets) pass through intact.
             val jsonResponse: Map<String, Any?> = try {
                 val parsed = JsonUtil.parseJsonStringToMap(sanitizedResponse)
-                if (parsed.containsKey(STATUS) || parsed.containsKey(RESULT) || parsed.containsKey(TOOL_CALL) || parsed.containsKey("tool_call")) {
+                if (parsed.containsKey(STATUS) || parsed.containsKey(RESULT) ||
+                    parsed.containsKey(TOOL_CALL) || parsed.containsKey("tool_call") || parsed.containsKey("toolCall")
+                ) {
                     parsed
                 } else if (rawSanitized.isNotBlank()) {
                     mapOf(
@@ -935,7 +1079,16 @@ open class AgenticFabric : SystemComponent() {
                     throw IllegalStateException("Empty agentic JSON envelope")
                 }
             } catch (e: Exception) {
-                if (rawSanitized.isNotBlank()) {
+                val looksLikeBrokenAgentJson = rawSanitized.contains("\"status\"", ignoreCase = true) &&
+                    (rawSanitized.contains("\"tool-call\"", ignoreCase = true) ||
+                        rawSanitized.contains("\"tool_call\"", ignoreCase = true) ||
+                        rawSanitized.contains("TOOL_CALL", ignoreCase = true) ||
+                        rawSanitized.contains("TOOL CALL", ignoreCase = true))
+                if (looksLikeBrokenAgentJson) {
+                    logger.warning("[Fabric] Malformed TOOL_CALL JSON from AI; requesting single clean JSON object.")
+                    intentBuffer = "Format error: Your previous reply contained malformed or multiple JSON blocks. Return EXACTLY ONE valid JSON object with single `{ ... }` braces and exact status `TOOL_CALL` or `COMPLETED`."
+                    continue
+                } else if (rawSanitized.isNotBlank()) {
                     mapOf(
                         STATUS to Constants.AI_STATUS_COMPLETED,
                         REASONING to "Generated by sovereign neural model",
@@ -944,7 +1097,7 @@ open class AgenticFabric : SystemComponent() {
                     )
                 } else {
                     logger.warning("[Fabric] Invalid JSON from AI: $sanitizedResponse")
-                    intentBuffer = "Invalid JSON response from AI. Please format your reply strictly as a JSON document containing 'status', 'reasoning', 'result', and 'confidence-score' keys."
+                    intentBuffer = "Invalid JSON response from AI. Please format your reply strictly as a single JSON object containing 'status', 'reasoning', 'result', and 'confidence-score' keys."
                     continue
                 }
             }
@@ -952,15 +1105,26 @@ open class AgenticFabric : SystemComponent() {
             val rawStatus = jsonResponse[STATUS]?.toString() ?: ""
             val reasoning = jsonResponse[REASONING]?.toString() ?: ""
             val rawResult = jsonResponse[RESULT]?.toString().orEmpty()
-            val rawToolCallObj = jsonResponse[TOOL_CALL] ?: jsonResponse["tool_call"]
+            val rawToolCallObj = jsonResponse[TOOL_CALL] ?: jsonResponse["tool_call"] ?: jsonResponse["toolCall"]
             val hasNonEmptyToolCall = (rawToolCallObj is Map<*, *> && rawToolCallObj.isNotEmpty()) ||
                 (rawToolCallObj is List<*> && rawToolCallObj.isNotEmpty())
+            val canonicalRawStatus = when (rawStatus.trim().replace(Regex("[\\s-]+"), "_").uppercase()) {
+                "TOOL_CALL", "TOOLCALL" -> Constants.AI_STATUS_TOOL_CALL
+                "COMPLETED", "COMPLETE", "DONE" -> Constants.AI_STATUS_COMPLETED
+                "ESCALATE", "ESCALATED" -> Constants.AI_STATUS_ESCALATE
+                "FAILED", "FAIL", "ERROR" -> Constants.AI_STATUS_FAILED
+                "INSUFFICIENT_CONTEXT" -> Constants.AI_STATUS_INSUFFICIENT_CONTEXT
+                else -> rawStatus.trim()
+            }
             val status = if (hasNonEmptyToolCall &&
-                (rawStatus.isBlank() || (rawStatus.equals(Constants.AI_STATUS_COMPLETED, ignoreCase = true) && rawResult.isBlank()))
+                (canonicalRawStatus.isBlank() ||
+                    canonicalRawStatus.equals(Constants.AI_STATUS_ESCALATE, ignoreCase = true) ||
+                    canonicalRawStatus.equals(Constants.AI_STATUS_INSUFFICIENT_CONTEXT, ignoreCase = true) ||
+                    (canonicalRawStatus.equals(Constants.AI_STATUS_COMPLETED, ignoreCase = true) && rawResult.isBlank()))
             ) {
                 Constants.AI_STATUS_TOOL_CALL
             } else {
-                rawStatus
+                canonicalRawStatus
             }
             flightRecorder?.recordReasoning(dummyPlugin, reasoning)
 
@@ -971,7 +1135,7 @@ open class AgenticFabric : SystemComponent() {
                     turnIndex = turn,
                     maxTurns = aiLoopLimit,
                     phase = "SYNTHESIZING",
-                    label = "Step $turn • Finalizing response"
+                    label = "Finalizing response..."
                 )
                 recordAuditLog("TASK_COMPLETED", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "task_completed", jsonResponse.filterValues { it != null }.mapValues { it.value as Any })
@@ -1032,7 +1196,7 @@ open class AgenticFabric : SystemComponent() {
                                     turnIndex = turn,
                                     maxTurns = aiLoopLimit,
                                     phase = "TOOL_CALL",
-                                    label = "Step $turn • ${formatToolStepLabel(singleToolCall)}"
+                                    label = formatToolStepLabel(singleToolCall)
                                 )
                                 val remaining = if (idx + 1 < callsList.size) callsList.drop(idx + 1) else emptyList()
                                 val result = handleGuardedToolCall(
@@ -1061,7 +1225,7 @@ open class AgenticFabric : SystemComponent() {
                                 turnIndex = turn,
                                 maxTurns = aiLoopLimit,
                                 phase = "TOOL_CALL",
-                                label = "Step $turn • ${formatToolStepLabel(singleToolCall)}"
+                                label = formatToolStepLabel(singleToolCall)
                             )
                             val result = handleGuardedToolCall(
                                 session = session,
@@ -1081,12 +1245,25 @@ open class AgenticFabric : SystemComponent() {
                             browserUsedInLoop = true
                         }
                         if (ToolActivityHub.getSnapshot().browser.waitingForUser) {
-                            sessionManager?.saveSession(session.sessionId, session)
                             val waitingSnap = ToolActivityHub.getSnapshot().browser
+                            val pauseNote = "Browser paused at ${waitingSnap.url.ifBlank { "the current page" }} waiting for your help (${waitingSnap.takeoverReason.ifBlank { "verification" }}). Open the Live Browser window to complete and return control."
+                            session.addMessage(ReveilaMessage.assistant(pauseNote, spaceId = session.spaceId))
+                            sessionManager?.saveSession(session.sessionId, session)
+                            toolCoordinator?.recordPausedBrowserContinuation(
+                                ReveilaToolCoordinator.PausedBrowserContinuation(
+                                    sessionId = session.sessionId,
+                                    spaceId = session.spaceId,
+                                    actorId = actorId,
+                                    preferredProviderName = effectivePreferredProvider,
+                                    traceId = traceId,
+                                    originalReasoning = reasoning,
+                                    pausedAtUrl = waitingSnap.url
+                                )
+                            )
                             return mapOf(
                                 STATUS to Constants.AI_STATUS_ESCALATE,
                                 REASONING to waitingSnap.takeoverMessage.ifBlank { "Browser requires user takeover (${waitingSnap.takeoverReason})." },
-                                RESULT to "Browser paused at ${waitingSnap.url} waiting for user input. Tap the Live Browser window to complete verification and return control.",
+                                RESULT to pauseNote,
                                 CONFIDENCE_SCORE to 1.0,
                                 TOOL_CALL to toolCallObj
                             )
@@ -1123,9 +1300,9 @@ open class AgenticFabric : SystemComponent() {
             }
         }
 
-        recordAuditLog("AI_LOOP_LIMIT_EXCEEDED", "Terminated after $aiLoopLimit iterations.")
+        recordAuditLog("AI_LOOP_LIMIT_EXCEEDED", "Terminated after $lastEffectiveLimit iterations.")
         return buildErrorResponse(
-            "AI_LOOP_LIMIT_REACHED: The task could not be completed within the execution limit of $aiLoopLimit iteration(s)."
+            "AI_LOOP_LIMIT_REACHED: The task could not be completed within the execution limit of $lastEffectiveLimit iteration(s)."
         )
         } finally {
             ToolActivityHub.clearInferenceStep()
@@ -1140,14 +1317,43 @@ open class AgenticFabric : SystemComponent() {
                     ?: toolCallObj["method"]?.toString()
                     ?: "tool"
             }
+        val args = toolCoordinator?.extractArguments(toolCallObj).orEmpty()
+        val action = (args["action"] as? String)?.trim()?.lowercase().orEmpty()
         val lower = rawName.lowercase()
         val friendly = when {
-            lower.contains("browser") || lower.contains("web") -> "Searching web"
-            lower.contains("knowledge") || lower.contains("vault") -> "Searching Knowledge Vault"
-            lower.contains("terminal") || lower.contains("shell") || lower.contains("script") -> "Running terminal"
-            lower.contains("download") -> "Downloading file"
-            lower.contains("secret") || lower.contains("password") -> "Checking credentials"
-            else -> "Running ${rawName.replace('_', ' ')}"
+            lower.contains("workflow") || lower.contains("plan") -> when (action) {
+                "create_plan", "create", "start" -> "Creating plan..."
+                "complete_plan", "complete", "finish" -> "Completing plan..."
+                else -> "Updating plan..."
+            }
+            lower.contains("profile") -> when (action) {
+                "ask_user", "prompt_user" -> "Requesting user input..."
+                "save_field", "save_fields", "save" -> "Saving profile info..."
+                else -> "Checking profile..."
+            }
+            lower.contains("browser") || lower.contains("web") -> when (action) {
+                "navigate", "open", "goto" -> {
+                    val host = (args["url"] as? String)?.let { com.reveila.tools.browser.CookieJar.extractDomain(it) }.orEmpty()
+                    if (host.isNotBlank()) "Opening $host..." else "Opening webpage..."
+                }
+                "search", "web_search", "find" -> "Searching the web..."
+                "login", "autofill", "signin", "inject_login" -> {
+                    val host = (args["domain"] as? String ?: args["url"] as? String)?.let { com.reveila.tools.browser.CookieJar.extractDomain(it) }.orEmpty()
+                    if (host.isNotBlank()) "Signing into $host..." else "Signing in..."
+                }
+                "click" -> "Clicking on page..."
+                "type", "fill" -> "Filling form field..."
+                "submit" -> "Submitting form..."
+                "snapshot", "status", "read" -> "Inspecting webpage..."
+                "back" -> "Navigating back..."
+                "reload", "refresh" -> "Reloading webpage..."
+                else -> "Browsing web..."
+            }
+            lower.contains("knowledge") || lower.contains("vault") -> "Searching Knowledge Vault..."
+            lower.contains("terminal") || lower.contains("shell") || lower.contains("script") -> "Running terminal..."
+            lower.contains("download") -> "Downloading file..."
+            lower.contains("secret") || lower.contains("password") -> "Checking credentials..."
+            else -> "Running ${rawName.replace('_', ' ')}..."
         }
         return friendly
     }
@@ -1204,8 +1410,8 @@ open class AgenticFabric : SystemComponent() {
                 accumulatedResults = accumulatedResults,
                 originalReasoning = originalReasoning
             )
-            session.chatMemory.add(ReveilaMessage.assistant("Reasoning: Executed tool [$pluginId].", spaceId = session.spaceId))
-            session.chatMemory.add(ReveilaMessage.tool("Tool [$pluginId] returned: $result", spaceId = session.spaceId))
+            val compactToolResult = stripRawBrowserSnapshot(result)
+            session.chatMemory.add(ReveilaMessage.tool("Tool [$pluginId] returned: $compactToolResult", spaceId = session.spaceId))
             return result
         }
 
@@ -1358,6 +1564,17 @@ open class AgenticFabric : SystemComponent() {
         if (ToolActivityHub.getSnapshot().browser.waitingForUser) {
             sessionManager?.saveSession(session.sessionId, session)
             val browserSnap = ToolActivityHub.getSnapshot().browser
+            coordinator.recordPausedBrowserContinuation(
+                ReveilaToolCoordinator.PausedBrowserContinuation(
+                    sessionId = session.sessionId,
+                    spaceId = session.spaceId,
+                    actorId = pending.actorId,
+                    preferredProviderName = pending.preferredProviderName,
+                    traceId = traceId,
+                    originalReasoning = pending.originalReasoning,
+                    pausedAtUrl = browserSnap.url
+                )
+            )
             return JsonUtil.toJsonString(
                 mapOf(
                     "answer" to "Browser requires manual verification at ${browserSnap.url} (${browserSnap.takeoverReason}). Tap the Live Browser preview to complete and return control.",
@@ -1369,7 +1586,8 @@ open class AgenticFabric : SystemComponent() {
             )
         }
 
-        session.addMessage(ReveilaMessage.tool("Authorized tool execution returned: $combinedResults", spaceId = session.spaceId))
+        val compactToolMsg = stripRawBrowserSnapshot(combinedResults.toString())
+        session.addMessage(ReveilaMessage.tool("Authorized tool execution returned: $compactToolMsg", spaceId = session.spaceId))
         val resumePrompt = "Authorized tool execution finished with results: $combinedResults | Original reasoning: ${pending.originalReasoning} | Continue and provide the next step or final response."
         val resumeSafetyRules = getInstructionStore().getActiveSafetyInstructions(
             tenantId = resolveTenantId(session),
@@ -1398,6 +1616,92 @@ open class AgenticFabric : SystemComponent() {
                 "toolOutput" to resolution.toolOutput
             )
         )
+    }
+
+    /**
+     * Resumes a paused multi-step agent loop after the user finishes manual interaction
+     * (e.g., signing in on a JS SPA, creating an account, or solving a CAPTCHA) in the Live Browser
+     * and clicks "Return Control to Agent".
+     */
+    @JvmOverloads
+    open fun resumeAfterBrowserTakeoverJson(
+        userNote: String = ""
+    ): String {
+        val coordinator = toolCoordinator
+            ?: return JsonUtil.toJsonString(mapOf("resumed" to false, "answer" to ""))
+        val continuation = coordinator.consumePausedBrowserContinuation()
+            ?: return JsonUtil.toJsonString(mapOf("resumed" to false, "answer" to ""))
+
+        val session = orchestrationService?.getOrCreateSpaceSession(
+            spaceId = continuation.spaceId,
+            spaceName = continuation.spaceId,
+            preferredSessionId = continuation.sessionId
+        ) ?: return JsonUtil.toJsonString(mapOf("resumed" to false, "answer" to ""))
+
+        coordinator.workflowPlanStore.markResumed(
+            spaceId = session.spaceId,
+            sessionId = session.sessionId,
+            note = "User returned control from Live Browser"
+        )?.let { ToolActivityHub.updateWorkflowRun(it) }
+
+        val browserSnap = ToolActivityHub.getSnapshot().browser
+        val pageSummary = buildString {
+            append("The user has completed manual interaction in the Live Browser and returned control to you.\n")
+            if (userNote.isNotBlank()) append("User note: $userNote\n")
+            append("Current browser URL: ${browserSnap.url.ifBlank { continuation.pausedAtUrl }}\n")
+            if (browserSnap.title.isNotBlank()) append("Page title: ${browserSnap.title}\n")
+            if (browserSnap.contentPreview.isNotBlank()) {
+                append("Visible page excerpt: ${browserSnap.contentPreview.take(1200)}\n")
+            }
+            append("Original reasoning before pause: ${continuation.originalReasoning}\n")
+            append("Inspect the updated page (use virtual_browser snapshot if needed) and continue executing the remaining workflow steps until verified completion.")
+        }
+
+        val dummyPlugin = Plugin(
+            sessionId = continuation.traceId,
+            name = COMPONENT_NAME,
+            tenantId = context?.properties?.getProperty("tenant-id", "default-tenant") ?: "default-tenant",
+            traceId = continuation.traceId,
+            actorId = continuation.actorId,
+            actorType = "USER"
+        )
+        val resumeSafetyRules = getInstructionStore().getActiveSafetyInstructions(
+            tenantId = resolveTenantId(session),
+            userId = resolveUserId(session, explicitUserId = continuation.actorId),
+            spaceId = session.spaceId
+        )
+        session.addMessage(ReveilaMessage.tool(pageSummary, spaceId = session.spaceId))
+        val loopResult = executeAgenticLoop(
+            session = session,
+            initialIntentBuffer = pageSummary,
+            effectivePreferredProvider = continuation.preferredProviderName,
+            traceId = continuation.traceId,
+            actorId = continuation.actorId,
+            dummyPlugin = dummyPlugin,
+            responseValidator = AiResponseValidator(governancePolicy, resumeSafetyRules),
+            persistInitialUserTurn = false
+        )
+        val answer = interpretAiResponse(loopResult)
+        return JsonUtil.toJsonString(
+            mapOf(
+                "resumed" to true,
+                "answer" to answer,
+                "status" to (loopResult[STATUS] ?: Constants.AI_STATUS_COMPLETED),
+                "waitingForUser" to ((loopResult[STATUS]?.toString()?.equals(Constants.AI_STATUS_ESCALATE, ignoreCase = true) == true) ||
+                    ToolActivityHub.getSnapshot().waitingForUserInput),
+                "sessionId" to session.sessionId,
+                "spaceId" to session.spaceId
+            )
+        )
+    }
+
+    @JvmOverloads
+    open fun cancelActiveWorkflowJson(
+        spaceId: String = "",
+        sessionId: String = ""
+    ): String {
+        val coordinator = toolCoordinator ?: return ToolActivityHub.getSnapshotJson()
+        return coordinator.cancelActiveWorkflow(spaceId = spaceId, sessionId = sessionId)
     }
 
     @JvmOverloads
@@ -1637,11 +1941,7 @@ open class AgenticFabric : SystemComponent() {
         olderTurns: List<ReveilaMessage>,
         priorSummary: String = ""
     ): String {
-        val bullets = mutableListOf<String>()
-        val cleanPrior = sanitizeTextForSummary(priorSummary)
-        if (cleanPrior.isNotBlank()) {
-            bullets.add(cleanPrior)
-        }
+        val recentBullets = mutableListOf<String>()
         olderTurns
             .filter { it.role == LlmRole.USER || it.role == LlmRole.ASSISTANT }
             .takeLast(6)
@@ -1649,14 +1949,28 @@ open class AgenticFabric : SystemComponent() {
                 val clean = sanitizeTextForSummary(msg.content)
                 if (clean.isNotBlank() &&
                     !clean.startsWith("The AI has requested to call tools") &&
-                    !clean.startsWith("Authorized tool execution finished with results:")
+                    !clean.startsWith("Authorized tool execution finished with results:") &&
+                    !clean.startsWith("{") &&
+                    !clean.startsWith("```")
                 ) {
                     val prefix = if (msg.role == LlmRole.USER) "**User:**" else "**Aegin:**"
                     val clipped = clean.replace(Regex("\\s+"), " ").trim().take(160)
-                    bullets.add("- $prefix $clipped")
+                    recentBullets.add("- $prefix $clipped")
                 }
             }
-        return bullets.joinToString("\n").ifBlank { "Continued session in $spaceName" }
+        // Keep rolling summary recency-first: only carry up to 2 recent lines from priorSummary
+        // when we have fewer than 4 fresh bullets so ancient unrelated topics naturally roll off.
+        val combined = mutableListOf<String>()
+        if (recentBullets.size < 4) {
+            val priorLines = sanitizeTextForSummary(priorSummary)
+                .lines()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("{") && !it.startsWith("```") }
+                .takeLast((4 - recentBullets.size).coerceAtMost(2))
+            combined.addAll(priorLines)
+        }
+        combined.addAll(recentBullets)
+        return combined.takeLast(6).joinToString("\n").ifBlank { "Continued session in $spaceName" }
     }
 
     open fun delegate(parent: Plugin, targetIntent: String, taskArguments: Map<String, Any?>): Any? {
@@ -1943,7 +2257,6 @@ open class AgenticFabric : SystemComponent() {
 
         if (result.status() == InvocationResult.Status.SUCCESS) {
             val toolResult = if (result.data() != null) result.data().toString() else "Action completed successfully."
-            session.chatMemory.add(ReveilaMessage.assistant("Reasoning: Action required. Initiating tool execution."))
             session.chatMemory.add(ReveilaMessage.tool("The tool has returned: $toolResult"))
             return toolResult
         } else if (result.status() == InvocationResult.Status.PENDING_APPROVAL) {
@@ -2095,7 +2408,13 @@ open class AgenticFabric : SystemComponent() {
             requestBuilder.addMessage(msg)
         }
 
-        val currentUserMsg = ReveilaMessage.user(userPrompt, spaceId = session.spaceId)
+        @Suppress("UNCHECKED_CAST")
+        val pendingAttachments = (session.get("_pending_attachments") as? List<MediaAttachment>).orEmpty()
+        val currentUserMsg = ReveilaMessage.user(
+            content = userPrompt,
+            spaceId = session.spaceId,
+            attachments = if (recordUserTurn) pendingAttachments else emptyList()
+        )
         if (recordUserTurn) {
             session.addMessage(currentUserMsg)
         }
@@ -2123,7 +2442,22 @@ open class AgenticFabric : SystemComponent() {
         } finally {
             try {
                 if (response != null) {
-                    session.addMessage(ReveilaMessage.assistant(response, spaceId = session.spaceId))
+                    val isIntermediateToolCall = try {
+                        val parsed = JsonUtil.parseJsonStringToMap(response)
+                        val st = parsed[STATUS]?.toString().orEmpty().trim().replace(Regex("\\s+"), "_")
+                        st.equals(Constants.AI_STATUS_TOOL_CALL, ignoreCase = true) ||
+                            (parsed[TOOL_CALL] != null || parsed["tool_call"] != null)
+                    } catch (_: Exception) {
+                        response.contains("\"tool-call\"", ignoreCase = true) ||
+                            response.contains("\"tool_call\"", ignoreCase = true) ||
+                            (response.contains("\"status\"", ignoreCase = true) &&
+                                (response.contains("TOOL_CALL", ignoreCase = true) || response.contains("TOOL CALL", ignoreCase = true)))
+                    }
+                    if (isIntermediateToolCall) {
+                        session.addMessage(ReveilaMessage.tool(response, spaceId = session.spaceId))
+                    } else {
+                        session.addMessage(ReveilaMessage.assistant(response, spaceId = session.spaceId))
+                    }
                     sessionManager?.saveSession(session.sessionId, session)
                 }
             } catch (e: Exception) {

@@ -100,12 +100,14 @@ ${'$'}{vault_constraints_line}
 - Additional rules: ${'$'}{constraints}
 
 ## OUTPUT FORMAT
-Return your response as a valid JSON document with only the following keys, and all keys MUST be lowercase:
-- "status": (use ONLY one of: ${'$'}{status_completed}, ${'$'}{status_insufficient_context}, ${'$'}{status_escalate}, ${'$'}{status_tool_call}, ${'$'}{status_failed})
+Return your response as EXACTLY ONE valid JSON object with single `{ ... }` braces (NEVER double `{{ ... }}`, NEVER multiple JSON blocks in one reply, and NEVER prose outside the JSON object).
+All keys MUST be lowercase and only from this set:
+- "status": MUST be one of these exact uppercase-with-underscore tokens (never spaces): ${'$'}{status_completed}, ${'$'}{status_insufficient_context}, ${'$'}{status_escalate}, ${'$'}{status_tool_call}, ${'$'}{status_failed}
 - "reasoning": (a brief explanation of how you arrived at the status and answer)
 - "result": (your final answer, or the result of any tool execution)
 - "confidence-score": (a numeric value between 0 and 1 indicating confidence in the response)
-${'$'}{tool_call_format_line}"""
+${'$'}{tool_call_format_line}
+If you need to invoke multiple tools in one turn, pass them as a JSON array inside the single `"tool-call": [ {...}, {...} ]` field — never output two separate JSON objects."""
 
     internal const val EMBEDDED_DEFAULT_CONVERSATIONAL_TEMPLATE: String = """You are ${'$'}{role}.
 You are a helpful, accurate general-purpose AI assistant. Answer any general knowledge, technical, or workspace question directly in clear plain text.

@@ -16,6 +16,15 @@
             "Min.Severity": "ACTION_REQUIRED"
         },
         {
+            "Id": "whatsapp",
+            "Type": "WHATSAPP",
+            "Enabled": false,
+            "Endpoint": "https://graph.facebook.com/v20.0/<PHONE_NUMBER_ID>/messages",
+            "Api.Key": "REF:WHATSAPP_ACCESS_TOKEN",
+            "Channel": "",
+            "Min.Severity": "INFO"
+        },
+        {
             "Id": "email-digest",
             "Type": "EMAIL",
             "Enabled": false,

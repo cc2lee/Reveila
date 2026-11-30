@@ -19,12 +19,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,9 +44,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +65,7 @@ import com.reveila.aegin.bridge.DownloadLiveState
 import com.reveila.aegin.bridge.PendingToolAuthState
 import com.reveila.aegin.bridge.TerminalLiveState
 import com.reveila.aegin.bridge.ToolHubSnapshot
+import com.reveila.aegin.bridge.WorkflowLiveState
 import com.reveila.aegin.ui.theme.AeginOrbAvatar
 import com.reveila.aegin.ui.theme.LocalAeginColors
 
@@ -90,7 +101,161 @@ private fun toolBadgeLabel(toolName: String): String = when (toolName.lowercase(
     "terminal" -> ">_ Terminal"
     "resumable_download" -> "⬇️ Downloader"
     "secret_manager", "password_manager" -> "🔐 Secret Vault"
+    "workflow_plan" -> "📋 Multi-Step Plan"
+    "user_profile" -> "👤 Profile Input"
     else -> "⚙️ Tool"
+}
+
+/**
+ * Compact live progress banner displaying Aegin's active multi-step workflow checklist
+ * (e.g., applying for a job, completing multi-page forms) across pauses and resumes.
+ */
+@Composable
+fun ActiveWorkflowChecklistBanner(
+    workflow: WorkflowLiveState,
+    onCancelWorkflow: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    if (!workflow.isVisible || workflow.steps.isEmpty()) return
+    val theme = LocalAeginColors.current
+    var expanded by remember(workflow.runId) { mutableStateOf(false) }
+    val totalCount = workflow.steps.size
+    val activeStepNum = (workflow.currentStepIndex + 1).coerceIn(1, totalCount.coerceAtLeast(1))
+    val currentStep = workflow.steps.getOrNull(workflow.currentStepIndex)
+        ?: workflow.steps.firstOrNull { it.status == "IN_PROGRESS" || it.status == "WAITING_FOR_USER" }
+    val collapsedTitle = when {
+        workflow.status == "COMPLETED" || workflow.status == "FAILED" ->
+            workflow.goal.ifBlank { currentStep?.title ?: "Multi-Step Workflow" }
+        currentStep != null && currentStep.title.isNotBlank() -> currentStep.title
+        else -> workflow.goal.ifBlank { "Multi-Step Workflow" }
+    }
+    val statusColor = when (workflow.status) {
+        "COMPLETED" -> theme.success
+        "FAILED" -> theme.danger
+        "WAITING_FOR_USER" -> theme.warning
+        else -> theme.cyan
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(theme.cardAlt.copy(alpha = 0.85f))
+            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(statusColor.copy(alpha = 0.18f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = when (workflow.status) {
+                            "COMPLETED" -> "✓ DONE"
+                            "FAILED" -> "✕ FAILED"
+                            "WAITING_FOR_USER" -> "⏳ WAITING"
+                            else -> "⚡ STEP $activeStepNum/$totalCount"
+                        },
+                        color = statusColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+                Text(
+                    text = if (expanded) workflow.goal.ifBlank { collapsedTitle } else collapsedTitle,
+                    color = theme.text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (onCancelWorkflow != null) {
+                    Text(
+                        text = "✕",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onCancelWorkflow() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = if (expanded) "▾" else "▸",
+                    color = theme.subText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                workflow.steps.forEachIndexed { idx, step ->
+                    val icon = when (step.status) {
+                        "COMPLETED" -> "✅"
+                        "IN_PROGRESS" -> "🔄"
+                        "WAITING_FOR_USER" -> "⏳"
+                        "FAILED" -> "❌"
+                        "SKIPPED" -> "⏭️"
+                        else -> "⬜"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(text = icon, fontSize = 11.sp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${idx + 1}. ${step.title}",
+                                color = if (step.status == "IN_PROGRESS" || step.status == "WAITING_FOR_USER") theme.text else theme.subText,
+                                fontSize = 11.sp,
+                                fontWeight = if (step.status == "IN_PROGRESS" || step.status == "WAITING_FOR_USER") FontWeight.Bold else FontWeight.Normal,
+                                lineHeight = 14.sp
+                            )
+                            if (step.notes.isNotBlank()) {
+                                Text(
+                                    text = step.notes,
+                                    color = theme.subText.copy(alpha = 0.85f),
+                                    fontSize = 10.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -201,8 +366,8 @@ fun WaitingForUserBanner(
                 lineHeight = 16.sp
             )
 
-            if (pending.commandPreview.isNotBlank()) {
-                if (showScriptEditor && pending.toolName == "terminal") {
+            if (pending.commandPreview.isNotBlank() && pending.toolName == "terminal") {
+                if (showScriptEditor) {
                     OutlinedTextField(
                         value = editedScriptDraft,
                         onValueChange = { editedScriptDraft = it },
@@ -266,6 +431,26 @@ fun WaitingForUserBanner(
                             unfocusedBorderColor = theme.glassBorder
                         )
                     )
+                } else if (pending.credentialType == "USER_INPUT") {
+                    OutlinedTextField(
+                        value = secretValDraft,
+                        onValueChange = { secretValDraft = it },
+                        label = {
+                            Text(
+                                "Your Answer (${pending.credentialKey.replace('_', ' ')})",
+                                fontSize = 11.sp
+                            )
+                        },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = theme.text,
+                            unfocusedTextColor = theme.text,
+                            focusedBorderColor = theme.cyan,
+                            unfocusedBorderColor = theme.glassBorder
+                        )
+                    )
                 } else {
                     OutlinedTextField(
                         value = secretValDraft,
@@ -293,7 +478,7 @@ fun WaitingForUserBanner(
             ) {
                 val canSubmitCreds = !pending.requiresCredentials ||
                     (pending.credentialType == "WEBSITE_LOGIN" && usernameDraft.isNotBlank() && passwordDraft.isNotBlank()) ||
-                    (pending.credentialType == "SECRET_KEY" && secretValDraft.isNotBlank())
+                    ((pending.credentialType == "SECRET_KEY" || pending.credentialType == "USER_INPUT") && secretValDraft.isNotBlank())
 
                 Box(
                     modifier = Modifier
@@ -313,13 +498,44 @@ fun WaitingForUserBanner(
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        text = if (pending.requiresCredentials) "✓ Save & Run" else "✓ Approve Once",
+                        text = when {
+                            pending.credentialType == "USER_INPUT" -> "✓ Save & Continue"
+                            pending.requiresCredentials -> "✓ Save & Run"
+                            else -> "✓ Approve Once"
+                        },
                         color = if (!isBusy && canSubmitCreds) Color.White else theme.subText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
 
+                if (pending.credentialType == "USER_INPUT") {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.cyan.copy(alpha = 0.14f))
+                            .border(1.dp, theme.cyan.copy(alpha = 0.5f), CircleShape)
+                            .clickable(enabled = !isBusy && canSubmitCreds) {
+                                onAuthorizeDecision(
+                                    pending.requestId,
+                                    "APPROVE_ONCE_NO_SAVE",
+                                    usernameDraft,
+                                    passwordDraft,
+                                    pending.credentialKey,
+                                    secretValDraft,
+                                    ""
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Use Once (Don't Save)",
+                            color = theme.cyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -344,6 +560,7 @@ fun WaitingForUserBanner(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
+                }
                 }
 
                 if (pending.toolName == "terminal") {
@@ -986,13 +1203,38 @@ fun LargeBrowserTakeoverDialog(
                     Text(sym, color = if (isUser) theme.text else theme.subText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
+            val submitUrl: () -> Unit = {
+                val clean = urlInput.trim()
+                if (isUser && clean.isNotBlank()) {
+                    onNavigateUrl(clean)
+                }
+            }
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
                 enabled = isUser,
                 singleLine = true,
                 placeholder = { Text("https://...", fontSize = 12.sp) },
-                modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = { submitUrl() },
+                    onDone = { submitUrl() }
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyUp &&
+                            (event.key == Key.Enter || event.key == Key.NumPadEnter)
+                        ) {
+                            submitUrl()
+                            true
+                        } else {
+                            false
+                        }
+                    },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = theme.text,
                     unfocusedTextColor = theme.text,
@@ -1004,7 +1246,7 @@ fun LargeBrowserTakeoverDialog(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (isUser && urlInput.isNotBlank()) theme.cyan else theme.surfaceElevated)
-                    .clickable(enabled = isUser && urlInput.isNotBlank()) { onNavigateUrl(urlInput) }
+                    .clickable(enabled = isUser && urlInput.isNotBlank()) { submitUrl() }
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Text("Go", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1020,8 +1262,9 @@ fun LargeBrowserTakeoverDialog(
         ) {
             PlatformLiveWebView(
                 state = state,
-                // Always allow scrolling and clicking links inside the expanded browser window.
-                isInteractive = true,
+                // Lock page interaction while the AI agent controls the browser to prevent
+                // conflicting clicks/DOM desync; unlock immediately when the user takes over.
+                isInteractive = isUser,
                 isMiniPreview = false,
                 captureTrigger = captureTrigger,
                 onCapturedForReturn = onReturnControlWithCapture,
@@ -1031,6 +1274,25 @@ fun LargeBrowserTakeoverDialog(
                 onSubmitForm = onSubmitForm,
                 modifier = Modifier.fillMaxSize()
             )
+            if (!isUser) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(10.dp)
+                        .clip(CircleShape)
+                        .background(theme.bg.copy(alpha = 0.86f))
+                        .border(1.dp, theme.cyan.copy(alpha = 0.5f), CircleShape)
+                        .clickable { onTakeOver() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "🤖 View-only while AI controls browser • Tap to Take Over",
+                        color = theme.cyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }

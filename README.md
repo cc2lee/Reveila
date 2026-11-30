@@ -365,7 +365,7 @@ To preserve strict modular boundaries, downstream applications do not depend dir
 * **`distribution/android/reveila-core.aar`**: Android release archive containing platform actuals.
 * **`distribution/windows/reveila_core.dll` & `reveila_core_api.h`**: Native Windows release shared library and C headers.
 
-Downstream consumers—such as [`reveila:rt`](/Reveila-Suite/reveila/rt), [`spring:core`](/Reveila-Suite/spring/core), [`android`](/Reveila-Suite/android), and [`apps/expo/Reveila`](/Reveila-Suite/apps/expo/Reveila)—consume these pre-built binary artifacts directly, maintaining zero source coupling.
+Downstream consumers—such as [`reveila:rt`](/Reveila-Suite/reveila/rt), [`spring:core`](/Reveila-Suite/spring/core), [`android`](/Reveila-Suite/android), and [`apps/Aegin`](/Reveila-Suite/apps/Aegin)—consume these pre-built binary artifacts directly, maintaining zero source coupling.
 
 ### 2.3 Hexagonal Platform Adapter Port ([`PlatformAdapter`](/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/system/PlatformAdapter.kt))
 

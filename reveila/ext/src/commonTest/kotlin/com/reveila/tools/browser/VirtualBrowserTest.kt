@@ -98,6 +98,24 @@ class VirtualBrowserTest {
         val ddgPage = HtmlParser.parse("https://html.duckduckgo.com/html/?q=news", 202, ddgBotHtml, emptyMap())
         assertTrue(ddgPage.isSecurityChallenge)
         assertEquals(TakeoverReason.CAPTCHA_DETECTED, ddgPage.detectedChallengeType)
+
+        // Normal rich webpage that merely embeds reCAPTCHA/WebAuthn scripts must NOT falsely trigger CAPTCHA_DETECTED
+        val fillerParagraph = "Current weather forecast, hourly updates, radar maps, and career opportunities at The Weather Company. ".repeat(25)
+        val normalSiteHtml = """
+            <html>
+            <head>
+                <title>Weather.com - National and Local Weather Radar</title>
+                <script src="https://www.google.com/recaptcha/api.js?render=explicit"></script>
+                <script>window.__webauthn = true; const hcaptcha = null;</script>
+            </head>
+            <body>
+                <main><h1>Weather Forecast</h1><p>$fillerParagraph</p></main>
+                <footer>This site is protected by reCAPTCHA and the Google Privacy Policy applies.</footer>
+            </body>
+            </html>
+        """.trimIndent()
+        val normalPage = HtmlParser.parse("https://weather.com", 200, normalSiteHtml, emptyMap())
+        assertFalse(normalPage.isSecurityChallenge, "Normal webpage with reCAPTCHA script/footer must not trigger false CAPTCHA_DETECTED")
     }
 
     @Test

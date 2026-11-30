@@ -1,5 +1,8 @@
 package com.reveila.tools
 
+import com.reveila.tools.vault.VaultDocumentTool
+import com.reveila.tools.vault.VaultPathGuard
+
 import com.reveila.system.io.PlatformFileSystem
 import com.reveila.util.Uuid
 import com.reveila.util.json.JsonUtil

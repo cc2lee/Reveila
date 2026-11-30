@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +62,7 @@ import com.reveila.aegin.ui.PlatformBackHandler
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
+import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 import com.reveila.aegin.ui.theme.pillMinWidthAtLeastHeight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -345,15 +347,18 @@ fun TasksScreen(
         if (waitingApprovalTasks.isNotEmpty()) add("${waitingApprovalTasks.size} waiting approval")
     }.joinToString(" • ").ifEmpty { "Scheduled automations & approvals" }
 
+    val windowSizeClass = LocalAeginWindowSizeClass.current
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(theme.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top + WindowInsetsSides.Bottom))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top + WindowInsetsSides.Bottom)),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Header Bar
         Row(
             modifier = Modifier
+                .widthIn(max = 880.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -364,20 +369,22 @@ fun TasksScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(theme.card)
-                        .border(1.dp, theme.glassBorder, CircleShape)
-                        .clickable { onBack() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AeginVectorIcon(
-                        type = AeginIconType.BACK,
-                        tint = theme.text,
-                        size = 15.dp
-                    )
+                if (!windowSizeClass.hasPersistentNavChrome) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { onBack() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.BACK,
+                            tint = theme.text,
+                            size = 15.dp
+                        )
+                    }
                 }
                 Column {
                     Text(
@@ -444,6 +451,7 @@ fun TasksScreen(
         // 3-Tab Segmented Navigation
         Row(
             modifier = Modifier
+                .widthIn(max = 880.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
                 .clip(CircleShape)
@@ -516,7 +524,9 @@ fun TasksScreen(
         // Scrollable Content
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .widthIn(max = 880.dp)
+                .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)

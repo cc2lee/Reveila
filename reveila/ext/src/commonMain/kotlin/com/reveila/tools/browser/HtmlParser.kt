@@ -41,7 +41,7 @@ object HtmlParser {
 
         val contentText = extractReadableText(cleaned)
 
-        val (isChallenge, challengeType) = detectSecurityChallenge(rawHtml, title, contentText)
+        val (isChallenge, challengeType) = detectSecurityChallenge(statusCode, cleaned, title, contentText)
 
         return WebPage(
             url = url,
@@ -413,37 +413,75 @@ object HtmlParser {
             .joinToString("\n")
     }
 
-    private fun detectSecurityChallenge(rawHtml: String, title: String, contentText: String): Pair<Boolean, TakeoverReason?> {
-        val lowerHtml = rawHtml.lowercase()
+    private fun detectSecurityChallenge(
+        statusCode: Int,
+        cleanedHtml: String,
+        title: String,
+        contentText: String
+    ): Pair<Boolean, TakeoverReason?> {
+        val lowerCleanHtml = cleanedHtml.lowercase()
         val lowerContent = contentText.lowercase()
         val lowerTitle = title.lowercase()
+        val isShortOrInterstitial = contentText.length < 1600
+        val isChallengeHttpStatus = statusCode in setOf(202, 403, 429, 503)
 
         // 1. CAPTCHA & Bot Protection
-        val captchaIndicators = listOf(
-            "g-recaptcha", "h-captcha", "hcaptcha", "recaptcha", "cf-turnstile",
-            "cf-challenge", "challenge-running", "arkoselabs", "funcaptcha",
-            "verify you are human", "security check", "robot or human",
-            "unusual traffic", "prove you're not a robot",
-            "confirm this search was made by a human", "bots use duckduckgo",
-            "select all squares", "challenge-submit"
+        // Visible interstitial phrases (must appear in visible title/text, never inside <script> tags)
+        val explicitChallengePhrases = listOf(
+            "verify you are human",
+            "prove you're not a robot",
+            "confirm this search was made by a human",
+            "bots use duckduckgo",
+            "unusual traffic from your computer",
+            "checking your browser before accessing",
+            "attention required! | cloudflare",
+            "just a moment...",
+            "select all squares",
+            "robot or human",
+            "please complete the security check"
         )
-        if (captchaIndicators.any { lowerHtml.contains(it) || lowerContent.contains(it) || lowerTitle.contains(it) }) {
+        if (explicitChallengePhrases.any { lowerContent.contains(it) || lowerTitle.contains(it) }) {
             return true to TakeoverReason.CAPTCHA_DETECTED
         }
 
-        // 2. MFA / OTP / 2FA
-        val mfaIndicators = listOf(
-            "two-factor", "2-step verification", "authenticator app",
-            "enter the 6-digit code", "verification code", "one-time password",
-            "security key", "check your phone", "sms code", "enter otp"
+        // Widget markers in script-stripped HTML ONLY count as a blocking challenge when the page
+        // is actually an interstitial/short gate or returned a bot-block HTTP status (403/429/503/202).
+        // Normal rich pages (e.g. weather.com) embed invisible reCAPTCHA/Turnstile scripts or footers
+        // and must NOT falsely trigger CAPTCHA_DETECTED.
+        val widgetMarkers = listOf(
+            "g-recaptcha", "h-captcha", "cf-turnstile", "cf-challenge",
+            "challenge-running", "data-sitekey", "challenge-submit",
+            "arkoselabs", "funcaptcha"
         )
-        if (mfaIndicators.any { lowerHtml.contains(it) || lowerContent.contains(it) }) {
+        val hasVisibleWidget = widgetMarkers.any { lowerCleanHtml.contains(it) }
+        if (hasVisibleWidget && (isChallengeHttpStatus || isShortOrInterstitial)) {
+            return true to TakeoverReason.CAPTCHA_DETECTED
+        }
+
+        // 2. MFA / OTP / 2FA (check visible text/title on focused auth pages only, never raw JS bundles)
+        val mfaTitleHints = listOf("two-factor", "2-step verification", "verification code", "verify your identity")
+        val mfaContentPhrases = listOf(
+            "enter the 6-digit code",
+            "enter verification code",
+            "one-time password",
+            "enter otp",
+            "code from your authenticator app",
+            "two-factor authentication"
+        )
+        if (mfaTitleHints.any { lowerTitle.contains(it) } ||
+            (contentText.length < 2500 && mfaContentPhrases.any { lowerContent.contains(it) })
+        ) {
             return true to TakeoverReason.MFA_OTP_REQUIRED
         }
 
-        // 3. Biometric / Passkey
-        val bioIndicators = listOf("passkey", "touch id", "face id", "fido2", "webauthn")
-        if (bioIndicators.any { lowerHtml.contains(it) || lowerContent.contains(it) }) {
+        // 3. Biometric / Passkey (visible prompt on short auth pages only)
+        val bioPhrases = listOf(
+            "use your passkey",
+            "sign in with a passkey",
+            "verify with touch id",
+            "verify with face id"
+        )
+        if (contentText.length < 2000 && bioPhrases.any { lowerContent.contains(it) }) {
             return true to TakeoverReason.BIOMETRIC_LOGIN
         }
 

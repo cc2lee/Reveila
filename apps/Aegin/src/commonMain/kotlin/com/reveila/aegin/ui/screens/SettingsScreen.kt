@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +79,7 @@ import com.reveila.aegin.ui.theme.AeginPillButtonVariant
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.aegin.ui.theme.LocalAeginTheme
+import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 import com.reveila.aegin.ui.theme.pillMinWidthAtLeastHeight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -801,16 +803,20 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(theme.bg)
+                    .background(theme.bg),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val windowSizeClass = LocalAeginWindowSizeClass.current
                 // Studio Header Bar + Segmented Pill Tab Bar (tinted header pane for light/dark contrast)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(theme.headerBg)
+                        .background(theme.headerBg),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                 Row(
                     modifier = Modifier
+                        .widthIn(max = 760.dp)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -820,20 +826,22 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(theme.card)
-                                .border(1.dp, theme.glassBorder, CircleShape)
-                                .clickable { onClose() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AeginVectorIcon(
-                                type = AeginIconType.BACK,
-                                tint = theme.text,
-                                size = 15.dp
-                            )
+                        if (!windowSizeClass.hasPersistentNavChrome) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(theme.card)
+                                    .border(1.dp, theme.glassBorder, CircleShape)
+                                    .clickable { onClose() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AeginVectorIcon(
+                                    type = AeginIconType.BACK,
+                                    tint = theme.text,
+                                    size = 15.dp
+                                )
+                            }
                         }
                         Column {
                             Text(
@@ -857,6 +865,7 @@ fun SettingsScreen(
                 // Segmented Pill Tab Bar
                 Row(
                     modifier = Modifier
+                        .widthIn(max = 760.dp)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .padding(top = 4.dp, bottom = 10.dp)
@@ -914,7 +923,9 @@ fun SettingsScreen(
         // Content
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -3947,7 +3958,7 @@ private fun ProactiveAlertChannelsCard(
                     text = if (isEnterprise) {
                         "Enterprise edition: sign in to IT-approved channels from channels.json. Custom webhooks are disabled."
                     } else {
-                        "Connect Slack, Teams, Email, or custom webhooks (Discord, ntfy, Zapier). Secrets are encrypted via SecretManager."
+                        "Connect WhatsApp, Slack, Teams, Email, or custom webhooks (Discord, ntfy, Zapier). Secrets are encrypted via SecretManager."
                     },
                     color = theme.mutedText,
                     fontSize = 11.sp,
@@ -4011,6 +4022,7 @@ private fun ProactiveAlertChannelsCard(
                     val subtitle = when (ch.type.uppercase()) {
                         "SLACK" -> "Channel: ${ch.channel.ifBlank { "#alerts" }} • Min: ${ch.minSeverity}"
                         "MICROSOFT_TEAMS" -> "Adaptive Card Webhook • Min: ${ch.minSeverity}"
+                        "WHATSAPP" -> "Phone: ${ch.channel.ifBlank { "Not set" }} • Min: ${ch.minSeverity}"
                         "EMAIL" -> "${ch.to.joinToString(", ").ifBlank { "No recipients" }} • Min: ${ch.minSeverity}"
                         else -> "Min: ${ch.minSeverity}"
                     }
@@ -4064,6 +4076,7 @@ private fun AlertChannelConfigDialog(
     val theme = LocalAeginColors.current
     val isSlack = initial.type.equals("SLACK", ignoreCase = true)
     val isTeams = initial.type.equals("MICROSOFT_TEAMS", ignoreCase = true)
+    val isWhatsApp = initial.type.equals("WHATSAPP", ignoreCase = true)
     val isEmail = initial.type.equals("EMAIL", ignoreCase = true)
     val isCustom = initial.type.equals("CUSTOM_WEBHOOK", ignoreCase = true)
 
@@ -4142,6 +4155,7 @@ private fun AlertChannelConfigDialog(
                         when {
                             isSlack -> "Slack Webhook URL (or https://slack.com/api/chat.postMessage)"
                             isTeams -> "Microsoft Teams Webhook / Workflow URL"
+                            isWhatsApp -> "WhatsApp Cloud API URL (https://graph.facebook.com/v20.0/<PHONE_ID>/messages)"
                             isCustom -> "Custom Webhook URL (Discord, ntfy, Zapier, etc.)"
                             else -> "Email Gateway Endpoint URL (e.g. Resend / SendGrid)"
                         },
@@ -4160,11 +4174,16 @@ private fun AlertChannelConfigDialog(
                 )
             )
 
-            if (isSlack) {
+            if (isSlack || isWhatsApp) {
                 OutlinedTextField(
                     value = channel,
                     onValueChange = { channel = it },
-                    label = { Text("Target Channel (e.g. #alerts)", fontSize = 11.sp) },
+                    label = {
+                        Text(
+                            if (isWhatsApp) "Recipient Phone Number (E.164 digits, e.g. 15550199)" else "Target Channel (e.g. #alerts)",
+                            fontSize = 11.sp
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -4178,7 +4197,7 @@ private fun AlertChannelConfigDialog(
                 )
             }
 
-            if (isSlack || isEmail || isCustom) {
+            if (isSlack || isWhatsApp || isEmail || isCustom) {
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
@@ -4186,6 +4205,7 @@ private fun AlertChannelConfigDialog(
                         Text(
                             when {
                                 isSlack -> "Bot Token (Optional if using Incoming Webhook)"
+                                isWhatsApp -> "WhatsApp Cloud API Access Token (encrypted via SecretManager)"
                                 isCustom -> "Bearer Token / Secret (Optional)"
                                 else -> "Email Gateway API Key"
                             },

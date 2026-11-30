@@ -1,18 +1,50 @@
 package com.reveila.aegin.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.reveila.aegin.bridge.AeginBridge
+import com.reveila.aegin.bridge.SpaceThreadSummary
 import com.reveila.aegin.ui.mascot.AeginMascotController
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
 import com.reveila.aegin.ui.screens.HomeScreen
@@ -20,9 +52,13 @@ import com.reveila.aegin.ui.screens.SecurityPortalModal
 import com.reveila.aegin.ui.screens.SettingsScreen
 import com.reveila.aegin.ui.screens.SpacesScreen
 import com.reveila.aegin.ui.screens.TasksScreen
+import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginThemeConfigLoader
+import com.reveila.aegin.ui.theme.AeginVectorIcon
+import com.reveila.aegin.ui.theme.AeginWindowSizeClass
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.aegin.ui.theme.LocalAeginTheme
+import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 
 enum class AeginRoute {
     HOME,
@@ -96,93 +132,482 @@ fun AeginApp(
     val materialScheme = remember(resolvedTheme) { resolvedTheme.toMaterialColorScheme() }
     val materialTypography = remember(resolvedTheme) { resolvedTheme.typography.toMaterialTypography() }
 
-    CompositionLocalProvider(
-        LocalAeginColors provides colors,
-        LocalAeginTheme provides resolvedTheme,
-        LocalAeginMascotController provides mascotController
+    val sidebarSpaces = remember { mutableStateListOf<SpaceThreadSummary>() }
+    LaunchedEffect(currentRoute, activeSpaceId) {
+        try {
+            val loadedSpaces = AeginBridge.listSpaces()
+            sidebarSpaces.clear()
+            sidebarSpaces.addAll(loadedSpaces.take(8))
+        } catch (_: Exception) {
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
     ) {
-        MaterialTheme(
-            colorScheme = materialScheme,
-            typography = materialTypography
+        val windowSizeClass = AeginWindowSizeClass.fromWidth(maxWidth)
+
+        CompositionLocalProvider(
+            LocalAeginColors provides colors,
+            LocalAeginTheme provides resolvedTheme,
+            LocalAeginMascotController provides mascotController,
+            LocalAeginWindowSizeClass provides windowSizeClass
         ) {
+            MaterialTheme(
+                colorScheme = materialScheme,
+                typography = materialTypography
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.bg)
+                ) {
+                    if (windowSizeClass.hasPersistentNavChrome) {
+                        AeginAdaptiveNavSidebar(
+                            sizeClass = windowSizeClass,
+                            currentRoute = currentRoute,
+                            isDark = isDark,
+                            activeSpaceId = activeSpaceId,
+                            spaces = sidebarSpaces,
+                            onSelectRoute = { route ->
+                                if (route == AeginRoute.SECURITY_MODAL) {
+                                    if (currentRoute != AeginRoute.SECURITY_MODAL) {
+                                        previousRoute = currentRoute
+                                    }
+                                }
+                                currentRoute = route
+                            },
+                            onSelectSpace = { sid, sname ->
+                                activeSpaceId = sid
+                                activeSpaceName = sname
+                                currentRoute = AeginRoute.HOME
+                            },
+                            onToggleTheme = {
+                                userChangedMode = true
+                                isDark = !isDark
+                            }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(colors.border)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(colors.bg)
+                    ) {
+                        when (currentRoute) {
+                            AeginRoute.HOME -> HomeScreen(
+                                onNavigateToSettings = { currentRoute = AeginRoute.SETTINGS },
+                                onNavigateToSpaces = { currentRoute = AeginRoute.SPACES },
+                                onNavigateToTasks = { draftPrompt ->
+                                    pendingTaskDraftPrompt = draftPrompt
+                                    currentRoute = AeginRoute.TASKS
+                                },
+                                onOpenSecurityPortal = {
+                                    previousRoute = AeginRoute.HOME
+                                    currentRoute = AeginRoute.SECURITY_MODAL
+                                },
+                                onToggleTheme = {
+                                    userChangedMode = true
+                                    isDark = !isDark
+                                },
+                                activeSpaceId = activeSpaceId,
+                                activeSpaceName = activeSpaceName,
+                                onSelectSpace = { sid, sname ->
+                                    activeSpaceId = sid
+                                    activeSpaceName = sname
+                                },
+                                initialPrompt = pendingSpacePrompt,
+                                onConsumedInitialPrompt = { pendingSpacePrompt = null }
+                            )
+                            AeginRoute.SPACES -> SpacesScreen(
+                                activeSpaceId = activeSpaceId,
+                                onBack = { currentRoute = AeginRoute.HOME },
+                                onLaunchSpaceInChat = { spaceId, spaceName, prompt ->
+                                    activeSpaceId = spaceId
+                                    activeSpaceName = spaceName
+                                    pendingSpacePrompt = prompt
+                                    currentRoute = AeginRoute.HOME
+                                },
+                                onClearedActiveSpace = { clearedId ->
+                                    if (AeginBridge.normalizeSpaceId(clearedId) == AeginBridge.normalizeSpaceId(activeSpaceId)) {
+                                        activeSpaceId = "main-space"
+                                        activeSpaceName = "Assistant"
+                                    }
+                                }
+                            )
+                            AeginRoute.TASKS -> TasksScreen(
+                                onBack = { currentRoute = AeginRoute.HOME },
+                                onOpenSecurityPortal = {
+                                    previousRoute = AeginRoute.TASKS
+                                    currentRoute = AeginRoute.SECURITY_MODAL
+                                },
+                                initialDraftPrompt = pendingTaskDraftPrompt,
+                                onConsumedInitialDraft = { pendingTaskDraftPrompt = null }
+                            )
+                            AeginRoute.SETTINGS -> SettingsScreen(
+                                onClose = { currentRoute = AeginRoute.HOME },
+                                onOpenSecurityPortal = {
+                                    previousRoute = AeginRoute.SETTINGS
+                                    currentRoute = AeginRoute.SECURITY_MODAL
+                                },
+                                availableThemePresets = themeCatalog.presets,
+                                selectedThemePresetId = resolvedTheme.presetId,
+                                isDarkMode = isDark,
+                                onSelectThemePreset = { presetId ->
+                                    userChangedPreset = true
+                                    selectedPresetId = presetId
+                                },
+                                onToggleDarkMode = { dark ->
+                                    userChangedMode = true
+                                    isDark = dark
+                                }
+                            )
+                            AeginRoute.SECURITY_MODAL -> SecurityPortalModal(
+                                onDismiss = { currentRoute = previousRoute }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AeginAdaptiveNavSidebar(
+    sizeClass: AeginWindowSizeClass,
+    currentRoute: AeginRoute,
+    isDark: Boolean,
+    activeSpaceId: String,
+    spaces: List<SpaceThreadSummary>,
+    onSelectRoute: (AeginRoute) -> Unit,
+    onSelectSpace: (spaceId: String, spaceName: String) -> Unit,
+    onToggleTheme: () -> Unit
+) {
+    val theme = LocalAeginColors.current
+    val isExpanded = sizeClass.isExpanded
+    val sidebarWidth = if (isExpanded) 232.dp else 76.dp
+    val normalizedActiveSpace = remember(activeSpaceId) { AeginBridge.normalizeSpaceId(activeSpaceId) }
+
+    val primaryDestinations = remember {
+        listOf(
+            Triple(AeginRoute.HOME, "Assistant", AeginIconType.CHAT),
+            Triple(AeginRoute.SPACES, "Spaces", AeginIconType.SPACES),
+            Triple(AeginRoute.TASKS, "Tasks", AeginIconType.BOLT),
+            Triple(AeginRoute.SETTINGS, "Studio", AeginIconType.SETTINGS)
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .width(sidebarWidth)
+            .fillMaxHeight()
+            .background(theme.headerBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.Start))
+            .padding(horizontal = if (isExpanded) 12.dp else 8.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Brand Header
+        if (isExpanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(theme.primaryGradient),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AeginVectorIcon(
+                        type = AeginIconType.SPARKLES,
+                        tint = Color.White,
+                        size = 15.dp
+                    )
+                }
+                Column {
+                    Text(
+                        text = "Aegin",
+                        color = theme.text,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Sovereign AI",
+                        color = theme.subText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        } else {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.bg)
+                    .align(Alignment.CenterHorizontally)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(theme.primaryGradient),
+                contentAlignment = Alignment.Center
             ) {
-                when (currentRoute) {
-                    AeginRoute.HOME -> HomeScreen(
-                        onNavigateToSettings = { currentRoute = AeginRoute.SETTINGS },
-                        onNavigateToSpaces = { currentRoute = AeginRoute.SPACES },
-                        onNavigateToTasks = { draftPrompt ->
-                            pendingTaskDraftPrompt = draftPrompt
-                            currentRoute = AeginRoute.TASKS
-                        },
-                        onOpenSecurityPortal = {
-                            previousRoute = AeginRoute.HOME
-                            currentRoute = AeginRoute.SECURITY_MODAL
-                        },
-                        onToggleTheme = {
-                            userChangedMode = true
-                            isDark = !isDark
-                        },
-                        activeSpaceId = activeSpaceId,
-                        activeSpaceName = activeSpaceName,
-                        onSelectSpace = { sid, sname ->
-                            activeSpaceId = sid
-                            activeSpaceName = sname
-                        },
-                        initialPrompt = pendingSpacePrompt,
-                        onConsumedInitialPrompt = { pendingSpacePrompt = null }
+                AeginVectorIcon(
+                    type = AeginIconType.SPARKLES,
+                    tint = Color.White,
+                    size = 16.dp
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Primary Navigation Destinations
+        primaryDestinations.forEach { (route, label, icon) ->
+            val selected = currentRoute == route
+            if (isExpanded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) theme.primary.copy(alpha = 0.16f) else Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) theme.primary.copy(alpha = 0.42f) else Color.Transparent,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onSelectRoute(route) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AeginVectorIcon(
+                        type = icon,
+                        tint = if (selected) theme.primary else theme.subText,
+                        size = 16.dp
                     )
-                    AeginRoute.SPACES -> SpacesScreen(
-                        activeSpaceId = activeSpaceId,
-                        onBack = { currentRoute = AeginRoute.HOME },
-                        onLaunchSpaceInChat = { spaceId, spaceName, prompt ->
-                            activeSpaceId = spaceId
-                            activeSpaceName = spaceName
-                            pendingSpacePrompt = prompt
-                            currentRoute = AeginRoute.HOME
-                        },
-                        onClearedActiveSpace = { clearedId ->
-                            if (AeginBridge.normalizeSpaceId(clearedId) == AeginBridge.normalizeSpaceId(activeSpaceId)) {
-                                activeSpaceId = "main-space"
-                                activeSpaceName = "Assistant"
-                            }
-                        }
+                    Text(
+                        text = label,
+                        color = if (selected) theme.text else theme.subText,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    AeginRoute.TASKS -> TasksScreen(
-                        onBack = { currentRoute = AeginRoute.HOME },
-                        onOpenSecurityPortal = {
-                            previousRoute = AeginRoute.TASKS
-                            currentRoute = AeginRoute.SECURITY_MODAL
-                        },
-                        initialDraftPrompt = pendingTaskDraftPrompt,
-                        onConsumedInitialDraft = { pendingTaskDraftPrompt = null }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) theme.primary.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable { onSelectRoute(route) }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AeginVectorIcon(
+                        type = icon,
+                        tint = if (selected) theme.primary else theme.subText,
+                        size = 17.dp
                     )
-                    AeginRoute.SETTINGS -> SettingsScreen(
-                        onClose = { currentRoute = AeginRoute.HOME },
-                        onOpenSecurityPortal = {
-                            previousRoute = AeginRoute.SETTINGS
-                            currentRoute = AeginRoute.SECURITY_MODAL
-                        },
-                        availableThemePresets = themeCatalog.presets,
-                        selectedThemePresetId = resolvedTheme.presetId,
-                        isDarkMode = isDark,
-                        onSelectThemePreset = { presetId ->
-                            userChangedPreset = true
-                            selectedPresetId = presetId
-                        },
-                        onToggleDarkMode = { dark ->
-                            userChangedMode = true
-                            isDark = dark
-                        }
-                    )
-                    AeginRoute.SECURITY_MODAL -> SecurityPortalModal(
-                        onDismiss = { currentRoute = previousRoute }
+                    Text(
+                        text = label,
+                        color = if (selected) theme.text else theme.subText,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
+
+        // Expanded Sidebar: Quick Spaces Switcher
+        if (isExpanded) {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(theme.border)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "SPACES",
+                color = theme.subText,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.8.sp,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val mainSelected = currentRoute == AeginRoute.HOME && normalizedActiveSpace == "main-space"
+                SidebarSpaceItem(
+                    name = "Assistant",
+                    isSelected = mainSelected,
+                    onClick = { onSelectSpace("main-space", "Assistant") }
+                )
+                spaces
+                    .filter { AeginBridge.normalizeSpaceId(it.spaceId) != "main-space" }
+                    .forEach { sp ->
+                        val isSpSelected = currentRoute == AeginRoute.HOME &&
+                            AeginBridge.normalizeSpaceId(sp.spaceId) == normalizedActiveSpace
+                        val label = sp.spaceName.ifBlank { sp.spaceId }
+                        SidebarSpaceItem(
+                            name = label,
+                            isSelected = isSpSelected,
+                            onClick = { onSelectSpace(sp.spaceId, label) }
+                        )
+                    }
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+
+        // Bottom Utility Actions: Security + Theme Toggle
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(theme.border)
+        )
+        Spacer(Modifier.height(4.dp))
+
+        if (isExpanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (currentRoute == AeginRoute.SECURITY_MODAL) theme.primary.copy(alpha = 0.16f)
+                        else Color.Transparent
+                    )
+                    .clickable { onSelectRoute(AeginRoute.SECURITY_MODAL) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AeginVectorIcon(
+                    type = AeginIconType.SHIELD,
+                    tint = if (currentRoute == AeginRoute.SECURITY_MODAL) theme.primary else theme.subText,
+                    size = 15.dp
+                )
+                Text(
+                    text = "Security",
+                    color = theme.subText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onToggleTheme() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AeginVectorIcon(
+                    type = if (isDark) AeginIconType.SUN else AeginIconType.MOON,
+                    tint = theme.subText,
+                    size = 15.dp
+                )
+                Text(
+                    text = if (isDark) "Light Mode" else "Dark Mode",
+                    color = theme.subText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable { onSelectRoute(AeginRoute.SECURITY_MODAL) },
+                contentAlignment = Alignment.Center
+            ) {
+                AeginVectorIcon(
+                    type = AeginIconType.SHIELD,
+                    tint = if (currentRoute == AeginRoute.SECURITY_MODAL) theme.primary else theme.subText,
+                    size = 16.dp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable { onToggleTheme() },
+                contentAlignment = Alignment.Center
+            ) {
+                AeginVectorIcon(
+                    type = if (isDark) AeginIconType.SUN else AeginIconType.MOON,
+                    tint = theme.subText,
+                    size = 16.dp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarSpaceItem(
+    name: String,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val theme = LocalAeginColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isSelected) theme.card else Color.Transparent)
+            .border(
+                width = 1.dp,
+                color = if (isSelected) theme.glassBorder else Color.Transparent,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AeginVectorIcon(
+            type = AeginIconType.THREAD,
+            tint = if (isSelected) theme.cyan else theme.subText,
+            size = 13.dp
+        )
+        Text(
+            text = name,
+            color = if (isSelected) theme.text else theme.subText,
+            fontSize = 12.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

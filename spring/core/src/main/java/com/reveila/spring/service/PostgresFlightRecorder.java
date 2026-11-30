@@ -58,6 +58,26 @@ public class PostgresFlightRecorder extends SystemComponent implements FlightRec
 
     @Override
     @Async
+    public void recordCommandEvent(
+            Plugin plugin,
+            String command,
+            String workingDir,
+            String status,
+            String outputSummary,
+            Map<String, Object> metadata
+    ) {
+        AuditLog log = createBaseLog(plugin, "COMMAND_" + (status != null ? status : "EVENT"));
+        StringBuilder sb = new StringBuilder();
+        if (command != null) sb.append("cmd=").append(command);
+        if (workingDir != null && !workingDir.isBlank()) sb.append(" cwd=").append(workingDir);
+        if (outputSummary != null && !outputSummary.isBlank()) sb.append(" out=").append(outputSummary);
+        if (metadata != null && !metadata.isEmpty()) sb.append(" meta=").append(metadata);
+        log.setMetadata(sb.toString());
+        if (auditRepository != null) auditRepository.store(log);
+    }
+
+    @Override
+    @Async
     public void recordToolOutput(Plugin plugin, String toolName, Object output) {
         AuditLog log = createBaseLog(plugin, "TOOL_OUTPUT: " + toolName);
         if (output != null) {

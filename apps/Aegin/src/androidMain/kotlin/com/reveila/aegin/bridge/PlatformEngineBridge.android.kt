@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.reveila.aegin.AeginEngineService
+import com.reveila.aegin.browser.AndroidLiveBrowserDriver
 import com.reveila.aegin.model.AeginModelLoader
 import com.reveila.aegin.model.ModelDownloadWorker
 import com.reveila.aegin.model.ResumableModelDownloader
@@ -74,6 +75,9 @@ actual object PlatformEngineBridge {
     private var appContext: Context? = null
 
     @Volatile
+    private var liveBrowserDriver: AndroidLiveBrowserDriver? = null
+
+    @Volatile
     private var launchFolderPickerCallback: (() -> Unit)? = null
 
     @Volatile
@@ -86,8 +90,15 @@ actual object PlatformEngineBridge {
     }
 
     fun attachContext(context: Context) {
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
+        if (liveBrowserDriver == null) {
+            liveBrowserDriver = AndroidLiveBrowserDriver(app)
+        }
+        com.reveila.tools.browser.VirtualBrowser.defaultLiveDriverProvider = { liveBrowserDriver }
     }
+
+    fun getLiveBrowserDriver(): AndroidLiveBrowserDriver? = liveBrowserDriver
 
     fun attachFolderPicker(launcher: () -> Unit) {
         launchFolderPickerCallback = launcher

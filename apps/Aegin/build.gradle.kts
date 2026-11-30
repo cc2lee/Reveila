@@ -355,7 +355,7 @@ val packageSlimWindowsDist by tasks.registering(Sync::class) {
             @echo off
             setlocal
             set "APP_HOME=%~dp0"
-            start "" javaw -Xmx512m -Dsystem.home="%APP_HOME%system-home" -cp "%APP_HOME%lib\*" com.reveila.aegin.MainKt %*
+            start "" javaw -Xmx512m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/java.awt.peer=ALL-UNNAMED --add-opens java.desktop/sun.java2d=ALL-UNNAMED -Dsystem.home="%APP_HOME%system-home" -cp "%APP_HOME%lib\*" com.reveila.aegin.MainKt %*
             """.trimIndent() + "\r\n"
         )
     }

@@ -1,11 +1,14 @@
 package com.reveila.aegin.cluster
 
+import com.reveila.aegin.updates.AeginUpdateVerifier
+import com.reveila.aegin.updates.ClusterPatchRepository
 import com.reveila.system.Reveila
 import com.reveila.system.Subject
 import com.reveila.system.platform.PlatformSystem
 import com.reveila.util.json.JsonUtil
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
@@ -26,7 +29,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class DesktopClusterHttpServer(
     private val engine: Reveila,
-    private val subject: Subject
+    private val subject: Subject,
+    val patchRepository: ClusterPatchRepository = ClusterPatchRepository(
+        File(System.getProperty("user.home"), ".reveila/aegin-home/updates")
+    )
 ) {
     companion object {
         const val DEFAULT_HTTP_PORT = 8080
@@ -77,7 +83,17 @@ class DesktopClusterHttpServer(
         httpServer.createContext("/api/channels/") { exchange ->
             handleChannelWebhook(exchange)
         }
+        httpServer.createContext("/api/cluster/updates/manifest") { exchange ->
+            handleUpdateManifest(exchange)
+        }
+        httpServer.createContext("/api/cluster/updates/files/") { exchange ->
+            handleUpdateArtifactDownload(exchange)
+        }
+        httpServer.createContext("/") { exchange ->
+            handleStaticWebUi(exchange)
+        }
 
+        patchRepository.ensureInitialized()
         httpServer.start()
         this.server = httpServer
         this.httpExecutor = exec
@@ -133,12 +149,15 @@ class DesktopClusterHttpServer(
                 return
             }
             val cluster = engine.getClusterService()
-            val payload = linkedMapOf(
+            val stagedManifest = patchRepository.getStagedManifest()
+            val payload = linkedMapOf<String, Any?>(
                 "status" to "UP",
                 "role" to (cluster?.role?.name ?: "LEAD"),
                 "nodeId" to (cluster?.nodeId ?: "aegin-desktop"),
                 "computePower" to (cluster?.computePower?.name ?: "HIGH"),
-                "port" to listeningPort
+                "port" to listeningPort,
+                "patchServer" to true,
+                "stagedUpdateVersion" to (stagedManifest?.version ?: "")
             )
             sendJson(exchange, 200, JsonUtil.toJsonString(payload))
         } catch (e: Exception) {
@@ -291,6 +310,132 @@ class DesktopClusterHttpServer(
             sendJson(exchange, 200, JsonUtil.toJsonString(result))
         } catch (e: Exception) {
             sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("ok" to false, "error" to (e.message ?: "Channel webhook failed"))))
+        }
+    }
+
+    private fun verifyClusterToken(exchange: HttpExchange): Boolean {
+        val expectedSecret = clusterSecret.trim()
+        if (expectedSecret.isEmpty()) return true
+        val provided = exchange.requestHeaders.getFirst("X-Reveila-Cluster-Token")?.trim().orEmpty()
+        return provided == expectedSecret
+    }
+
+    private fun handleUpdateManifest(exchange: HttpExchange) {
+        try {
+            if (!"GET".equals(exchange.requestMethod, ignoreCase = true)) {
+                sendJson(exchange, 405, """{"error":"Method not allowed"}""")
+                return
+            }
+            if (!verifyClusterToken(exchange)) {
+                sendJson(exchange, 403, """{"error":"Forbidden: invalid cluster token"}""")
+                return
+            }
+            val hostHeader = exchange.requestHeaders.getFirst("Host")?.trim().orEmpty()
+            val leadBaseUrl = if (hostHeader.isNotBlank()) {
+                "http://$hostHeader"
+            } else {
+                getLanUrls().firstOrNull() ?: "http://127.0.0.1:$listeningPort"
+            }
+            val manifest = patchRepository.getManifestForLanClients(leadBaseUrl)
+            if (manifest == null) {
+                sendJson(exchange, 404, """{"error":"No staged update manifest on this Cluster Lead."}""")
+                return
+            }
+            exchange.responseHeaders.set("X-Reveila-Patch-Server", "cluster-lead")
+            sendJson(exchange, 200, AeginUpdateVerifier.encodeManifest(manifest))
+        } catch (e: Exception) {
+            sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Failed to read update manifest"))))
+        }
+    }
+
+    private fun handleUpdateArtifactDownload(exchange: HttpExchange) {
+        try {
+            if (!"GET".equals(exchange.requestMethod, ignoreCase = true)) {
+                sendJson(exchange, 405, """{"error":"Method not allowed"}""")
+                return
+            }
+            if (!verifyClusterToken(exchange)) {
+                sendJson(exchange, 403, """{"error":"Forbidden: invalid cluster token"}""")
+                return
+            }
+            val rawPath = exchange.requestURI.rawPath ?: exchange.requestURI.path ?: ""
+            val fileName = rawPath.removePrefix("/api/cluster/updates/files/").trim()
+            if (!AeginUpdateVerifier.isSafeArtifactFileName(fileName)) {
+                sendJson(exchange, 400, """{"error":"Invalid artifact file name"}""")
+                return
+            }
+            val file = patchRepository.resolveSafeArtifactFile(fileName)
+            if (file == null || !file.exists() || !file.isFile) {
+                sendJson(exchange, 404, """{"error":"Artifact not found"}""")
+                return
+            }
+            val sha256 = AeginUpdateVerifier.computeFileSha256(file)
+            exchange.responseHeaders.set("Content-Type", "application/octet-stream")
+            exchange.responseHeaders.set("Content-Disposition", "attachment; filename=\"$fileName\"")
+            exchange.responseHeaders.set("X-Reveila-SHA256", sha256)
+            exchange.sendResponseHeaders(200, file.length())
+            exchange.responseBody.use { out ->
+                file.inputStream().use { input ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
+            }
+        } catch (e: Exception) {
+            sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Artifact download failed"))))
+        }
+    }
+
+    private fun handleStaticWebUi(exchange: HttpExchange) {
+        try {
+            if (!"GET".equals(exchange.requestMethod, ignoreCase = true)) {
+                sendJson(exchange, 405, """{"error":"Method not allowed"}""")
+                return
+            }
+            val webUiRoot = File(patchRepository.updatesDir.parentFile, "web-ui")
+            if (!webUiRoot.exists() || !webUiRoot.isDirectory) {
+                sendJson(
+                    exchange,
+                    200,
+                    """{"service":"Aegin Cluster Lead","webUiStaged":false,"hint":"Place Aegin WasmJS build files in web-ui/ to serve the browser UI."}"""
+                )
+                return
+            }
+            val rawPath = (exchange.requestURI.path ?: "/").trimStart('/')
+            val relPath = if (rawPath.isBlank()) "index.html" else rawPath
+            if (relPath.contains("..") || relPath.contains('\\')) {
+                sendJson(exchange, 400, """{"error":"Invalid path"}""")
+                return
+            }
+            val rootCanonical = webUiRoot.canonicalFile
+            var target = File(rootCanonical, relPath).canonicalFile
+            if (!target.path.startsWith(rootCanonical.path)) {
+                sendJson(exchange, 403, """{"error":"Forbidden"}""")
+                return
+            }
+            if (!target.exists() || target.isDirectory) {
+                target = File(rootCanonical, "index.html")
+            }
+            if (!target.exists() || !target.isFile) {
+                sendJson(exchange, 404, """{"error":"Not found"}""")
+                return
+            }
+            val contentType = when (target.extension.lowercase()) {
+                "html" -> "text/html; charset=utf-8"
+                "js", "mjs" -> "application/javascript; charset=utf-8"
+                "wasm" -> "application/wasm"
+                "css" -> "text/css; charset=utf-8"
+                "json" -> "application/json; charset=utf-8"
+                "png" -> "image/png"
+                "svg" -> "image/svg+xml"
+                "ico" -> "image/x-icon"
+                else -> "application/octet-stream"
+            }
+            exchange.responseHeaders.set("Content-Type", contentType)
+            exchange.sendResponseHeaders(200, target.length())
+            exchange.responseBody.use { out ->
+                target.inputStream().use { input -> input.copyTo(out, bufferSize = 64 * 1024) }
+            }
+        } catch (e: Exception) {
+            sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Web UI error"))))
         }
     }
 

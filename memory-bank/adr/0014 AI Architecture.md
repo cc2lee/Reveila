@@ -196,13 +196,19 @@ Return your response as a valid JSON document with only the following keys:
 
 ---
 
-## 6. The Native Message Chain Pattern
+## 6. The Native Message Chain & Multimodal Specialist Orchestration
 
 The multiplatform message chain uses native pure-Kotlin types (portable across JVM, Android, Desktop, and Apple):
-- `ReveilaMessage.system(content)`: Base system instructions, tool catalogs, and dynamic RAG snippets.
-- `ReveilaMessage.user(content)`: Initial user intent or feedback turn.
-- `ReveilaMessage.assistant(content)`: Model's structured JSON reasoning and requested tool calls.
+- `ReveilaMessage.system(content)`: Base system instructions, standing user/tenant rules, tool catalogs, and dynamic RAG snippets.
+- `ReveilaMessage.user(content, attachments)`: User intent plus optional typed `MediaAttachment` items (`IMAGE`, `AUDIO`, `VIDEO`, `DOCUMENT`).
+- `ReveilaMessage.assistant(content, attachments)`: Model's structured JSON reasoning, tool calls, and optional generated media.
 - `ReveilaMessage.tool(content)`: Tool execution output or structured error message.
+
+### Conductor + Specialists Multi-LLM Pattern (`MultimodalOrchestrator.kt`)
+Each `LlmProvider` declares its supported `ModelCapability` set (`TEXT_REASONING`, `VISION`, `IMAGE_GENERATION`, `AUDIO_INPUT`, `AUDIO_OUTPUT`, `VIDEO_INPUT`, `TOOL_CALLING`, `CODE_GENERATION`), and `LlmProviderFactory` resolves per-capability specialist bindings (`setSpecialistProvider` / `ai.specialist.<capability>`).
+- **Native Pass-Through:** If the active primary worker natively supports an attachment's modality, it receives the `MediaAttachment` directly in one call.
+- **Specialist Bridge:** If the active primary worker is text-only or lacks a modality, `MultimodalOrchestrator` invokes the configured specialist model first, injects its structured analysis into the Conductor's context, and lets the Conductor finalize the response.
+- **Mid-Turn Specialist Tools:** The Conductor can invoke `multimodal_specialist` (`generate_image`, `analyze_image`, `transcribe_audio`, `analyze_video`, `synthesize_speech`) mid-turn inside `AgenticFabric`, with every specialist hop audited under the same `traceId` in `FlightRecorder`.
 
 ---
 

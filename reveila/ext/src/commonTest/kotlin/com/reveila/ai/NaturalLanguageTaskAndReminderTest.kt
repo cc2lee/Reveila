@@ -12,7 +12,7 @@ import com.reveila.system.Proxy
 import com.reveila.system.io.PlatformFileSystem
 import com.reveila.system.logging.PlatformLogger
 import com.reveila.system.platform.PlatformSystem
-import com.reveila.tools.TaskSchedulerTool
+import com.reveila.tools.tasks.TaskSchedulerTool
 import com.reveila.util.json.JsonUtil
 import kotlin.test.Test
 import kotlin.test.assertEquals

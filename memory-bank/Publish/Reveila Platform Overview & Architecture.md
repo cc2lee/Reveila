@@ -35,7 +35,7 @@ Reveila is organized around four reinforcing architectural pillars built for **s
 flowchart TB
     subgraph Clients["Client & Edge Surfaces"]
         Aegin["apps/Aegin (Android / Sovereign Edge UI)"]
-        Web["web/vue-project & External API Clients"]
+        Web["Aegin WasmJS Web UI & External API Clients"]
         JavaCLI["apps/java-test & Embedded JVM Apps"]
     end
 
@@ -145,3 +145,153 @@ Organizations rarely have the luxury of rewriting core systems to adopt AI. Reve
 
 **Summary Verdict:**
 Choose **LangChain/LangGraph** or **AutoGen** when prototyping Python-based LLM workflows inside a notebook or standalone AI microservice. Choose **Reveila-Suite** when delivering **complete multi-platform software or governed enterprise AI applications** that demand pre-baked infrastructure, non-disruptive legacy integration, offline edge sovereignty, and enforceable security boundaries from Day 1.
+
+
+### 1. How the "Conductor + Specialists" Pattern Works
+
+Instead of expecting one LLM to do everything, Reveila splits the work into two roles:
+
+* **Main Worker LLM (The Conductor):** Owns the conversation history, Spaces, and standing instructions. It plans the steps, delegates media sub-tasks to the right specialist, and synthesizes the final response for the user.
+* **Specialist Models (Per-Capability Workers):** Configured per modality (`VISION`, `IMAGE_GEN`, `AUDIO_IN`, `AUDIO_OUT`, `VIDEO_IN`), each chosen for what it does best (cloud or local on-device).
+
+```mermaid
+flowchart LR
+    User["User Prompt + Attachments<br/>(Photo / Audio / Video / PDF)"]
+    Conductor["Main Worker LLM<br/>(Planner & Finalizer)"]
+    Vision["Vision Specialist<br/>(e.g. Gemini / Local VLM)"]
+    Audio["Audio Specialist<br/>(e.g. Local Whisper / Cloud)"]
+    Video["Video Specialist<br/>(e.g. Gemini Video)"]
+    ImgGen["Image-Gen Specialist<br/>(e.g. Imagen / GPT-Image / Flux)"]
+
+    User --> Conductor
+    Conductor -->|Understand photo| Vision --> Conductor
+    Conductor -->|Transcribe audio| Audio --> Conductor
+    Conductor -->|Analyze video| Video --> Conductor
+    Conductor -->|Generate visual| ImgGen --> Conductor
+    Conductor --> Final["Final Unified Response<br/>(Text + Generated Media)"]
+```
+
+#### Concrete Single-Prompt Example
+> *"Look at this photo of my living room, give me 3 redesign ideas as a numbered list, and generate a preview image of Option 1."*
+
+1. **Vision Specialist** inspects the attached photo → returns structured details (layout, lighting, colors, furniture).
+2. **Main Worker LLM** creates the 3 ideas (automatically following the user's standing *"numbered list"* instruction) and calls `generate_image` for Option 1.
+3. **Image-Gen Specialist** generates the image and returns the saved file/attachment.
+4. **Main Worker LLM** delivers one cohesive final response containing the numbered list + the preview image.
+
+---
+
+### 2. Two Clean Ways Reveila Handles Multimodal Tasks
+
+1. **Smart Input Pre-Processing (Attachments on `ReveilaMessage`)**
+   * Extend [ReveilaMessage.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/ReveilaMessage.kt) and [LlmRequest.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/LlmRequest.kt) with typed `MediaAttachment` items (`IMAGE`, `AUDIO`, `VIDEO`, `DOCUMENT` + `mimeType`, `filePath`/URI).
+   * **Native pass-through:** If the active Worker LLM already declares `VISION` / `AUDIO_IN` / `VIDEO_IN`, Reveila sends the attachment directly in one round-trip (lowest latency).
+   * **Automatic specialist bridge:** If the active Worker LLM is text-only (e.g., an on-device Qwen GGUF), Reveila automatically routes the attachment to the configured Vision/Audio/Video specialist first, injects its structured extraction into the prompt, and lets the main Worker LLM finish the answer.
+
+2. **Specialist Capabilities as Built-In Tools**
+   * Expose generative/transformative specialists as tools in `ReveilaToolCoordinator` (`generate_image`, `analyze_media`, `transcribe_audio`, `text_to_speech`).
+   * The main Worker LLM decides *when* and *how many times* to call them during its existing multi-turn agentic loop in `AgenticFabric`, with every specialist call automatically tracked in `FlightRecorder` (same `traceId`) and `UsageTracker`.
+
+---
+
+### 3. How Users Configure Multiple Specialists
+
+In **Settings → AI Models (Capability Routing)**, users assign a model per capability (or leave it on **Auto**):
+
+| Capability | Cloud Specialist Example | Sovereign / Local Option |
+| :--- | :--- | :--- |
+| **Main Chat & Reasoning** | Auto / Gemini / OpenAI | Local GGUF (Qwen / Llama) |
+| **Vision (Photos & Screenshots)** | Gemini / GPT-4o | Local VLM (Gemma 3 / Qwen-VL) |
+| **Image Generation** | Imagen / GPT-Image | Local Flux / Stable Diffusion |
+| **Audio Transcription (STT)** | Gemini / OpenAI Whisper | On-device `whisper.cpp` |
+| **Video Analysis** | Gemini (native video) | Keyframe extraction + Vision model |
+| **Governance / Safety Audit** | Independent secondary LLM | Local Guard SLM |
+
+### Why This Is a Big Win for Reveila
+* **No vendor lock-in:** Mix the strongest model for each modality in a single task.
+* **Privacy by modality:** Keep sensitive voice memos or private photos on-device (local Whisper / local VLM) while still using a cloud specialist for non-sensitive image generation.
+* **Cost control:** Only wake expensive multimodal/image-gen models on the exact steps that need them.
+
+### Blind secret injection in Reveila tools
+
+**It happens 100% locally inside the tool layer using "Blind Secret Injection."** The remote LLM only ever sees a symbolic handle (like `SEC:web:portal.acme.com` or `SEC:api:api.stripe.com`), never the actual password or API key.
+
+---
+
+### How Blind Injection Works End-to-End
+
+```mermaid
+sequenceDiagram
+    participant User as User (Aegin UI)
+    participant Vault as PasswordManager / SecretManager (Local Encrypted)
+    participant LLM as Remote LLM (Cloud)
+    participant Tool as Local Reveila Tool (Browser / Terminal / HTTP)
+    participant Target as Website / External API
+
+    User->>Vault: Enters URL + Password/API Key via 🔐 Card (never in chat)
+    User->>LLM: "Sign into portal.acme.com using SEC:web:portal.acme.com"
+    LLM->>Tool: tool-call: virtual_browser.login(domain="portal.acme.com")
+    Tool->>Vault: Local in-process lookup (decrypts in RAM)
+    Tool->>Target: Fills & submits login form / sends Authorization header
+    Target-->>Tool: Logged-in HTML / API JSON response
+    Tool-->>LLM: Scrubbed page snapshot / response (zero secret values)
+```
+
+---
+
+### 1. Website Sign-In (Already Built In)
+* **What the LLM sends:**
+  ```json
+  { "name": "virtual_browser", "arguments": { "action": "login", "domain": "portal.acme.com", "submit": true } }
+  ```
+  *(Also supported via `password_manager` → `autofill` and `secret_manager` → `inject_login`.)*
+* **What happens locally:** [VirtualBrowserTool.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/tools/browser/VirtualBrowserTool.kt#L79-L85) calls `browser.autofillLogin(domain, ...)` which fetches the encrypted credential from `PasswordManager` in-process, fills and submits the form directly, and returns **only** the post-login page snapshot (`getPageSnapshotForLlm()`).
+* **Domain pinning:** Because credentials are stored against a specific URL/domain (`portal.acme.com`), a prompt-injected LLM cannot ask the browser to autofill `portal.acme.com`'s password onto `evil-phishing.com`.
+
+### 2. API Key / Token Injection (Already Built In)
+* **Terminal / Scripts (`TerminalTool`):** The LLM passes `secretEnv: { "API_KEY": "SEC:api:api.stripe.com" }`. `TerminalTool` resolves `SEC:...` locally via `SecretManager.resolveSecretReference(...)` and injects it **only** into the child process's environment variables—never into the command text or LLM prompt.
+* **Outbound Channels (`EnterpriseChannelHub`):** Resolves `REF:<KEY>` / `SEC:<KEY>` blindly at HTTP send time into the `Authorization: Bearer <token>` header.
+* **Future REST / API Tool:** Follow the exact same pattern—the LLM passes `headers: { "Authorization": "Bearer SEC:api:api.stripe.com" }`, the local HTTP tool resolves `SEC:...` in-memory right before sending the request, and never logs or returns the resolved header.
+
+### 3. Three Guardrails That Prevent Accidental Leaks
+1. **No secret-reading tool:** [SecretManagerTool.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/tools/secrets/SecretManagerTool.kt) and [PasswordManagerTool.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/tools/browser/PasswordManagerTool.kt) only expose `list` / `has` / `get` (metadata only)—there is **no** action that returns a plaintext password or API key to the LLM.
+2. **Tool-output scrubbing:** Any tool that resolves a secret should scrub that exact secret string (`output.replace(resolvedSecret, "[REDACTED_SECRET]")`) from stdout/error bodies before passing the tool result back to the LLM (prevents an API error or `echo $API_KEY` from leaking it).
+3. **Output DLP (`GovernancePolicy` + `AiResponseValidator`):** Even as a last line of defense, [GovernancePolicy.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/safety/GovernancePolicy.kt#L172-L195) scans and redacts cloud keys, private keys, JWTs, and sensitive patterns automatically.
+
+
+Both halves work through **metadata-only discovery + pre-flight checks in `ReveilaToolCoordinator`**, so the LLM never guesses and never sees a secret value.
+
+---
+
+### 1. How the LLM Knows Which `SEC:` / `REF:` Key Name to Use
+
+There are **3 ways already built into Reveila**:
+
+1. **Metadata-Only Discovery (`list` actions):**
+   * The LLM can call `secret_manager` (`{"action": "list"}`) or `password_manager` (`{"action": "list"}`).
+   * Both return **metadata only**—key name, category, domain, and username, **never** the password or API key (e.g., `api:api.stripe.com`, `web:portal.acme.com`).
+   * The LLM picks the matching handle and passes `SEC:api:api.stripe.com` into the target tool.
+2. **Domain Auto-Matching (No Key Name Needed for Websites):**
+   * For website sign-ins, the LLM doesn't even need a key name—it simply calls `virtual_browser` (`{"action": "login", "domain": "portal.acme.com"}`).
+   * `PasswordManager.findCredentialForUrl(...)` matches the URL/domain locally and autofills in-process.
+3. **Direct Safe Reference from the 🔐 Credential Card:**
+   * When the user clicks **Save & Reference in Chat** in [CredentialVaultInputCard.kt](file:///c:/IDE/Projects/Reveila-Suite/apps/Aegin/src/commonMain/kotlin/com/reveila/aegin/ui/components/CredentialVaultInputCard.kt), the UI inserts the exact non-secret handle (`SEC:web:portal.acme.com` or `SEC:api:api.stripe.com`) straight into the prompt.
+
+*(Optional optimization: you can also inject a 1-line metadata-only list of saved vault handles like `Saved Vault Keys: web:portal.acme.com, api:api.stripe.com` into the system prompt so the LLM skips the `list` round-trip.)*
+
+---
+
+### 2. How the MCP Tool / Runtime Knows Sign-In or an API Key Is Required
+
+Three signals trigger credential injection or user prompting:
+
+1. **MCP Manifest Declaration (`PluginManifest`):**
+   * Every registered tool/plugin declares `secret_parameters` (e.g., `password`, `api_key`, `token`, `secret`) and its JSON `inputSchema` in `MetadataRegistry` ([ReveilaToolCoordinator.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/ReveilaToolCoordinator.kt#L341-L345)).
+   * The tool schema tells the LLM which parameter expects a `SEC:<key>` handle (e.g., `secretEnv` on `terminal`, or `apiKeyRef` on an API plugin).
+2. **Pre-Flight Vault Check (`inspectMissingCredentials`):**
+   * Before executing a tool, [ReveilaToolCoordinator.kt](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/ReveilaToolCoordinator.kt#L960-L995) checks `PasswordManager` (for browser/login actions) and `SecretManager` (for any `SEC:` references in `secretEnv`).
+   * **Found:** Injects blindly and executes immediately.
+   * **Missing:** Pauses the agent and emits `APPROVAL_REQUIRED` (`requiresCredentials = true`, `credentialType = WEBSITE_LOGIN | SECRET_KEY`, `credentialDomain` / `credentialKey`). Aegin pops up `WaitingForUserBanner` so the user enters the credential securely once, saves it to the vault, and resumes the agent automatically.
+3. **Runtime Page / HTTP Signal:**
+   * **Websites:** `VirtualBrowser` returns a structured page snapshot showing a password input / login form → the LLM sees sign-in is required and calls `virtual_browser.login(domain)`.
+   * **APIs:** An HTTP `401 Unauthorized` / `403 Forbidden` response tells the LLM an API key is missing/invalid → the LLM checks `secret_manager.list` or asks the user to add one via the **🔐** Credential Vault card.

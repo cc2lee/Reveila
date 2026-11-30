@@ -67,7 +67,42 @@ open class LlmProviderFactory : SystemComponent() {
     private val testedFlags: MutableMap<String, Boolean> = mutableMapOf()
     private val testedFingerprints: MutableMap<String, String> = mutableMapOf()
     private val runtimeStats: MutableMap<String, ProviderRuntimeStats> = mutableMapOf()
+    private val specialistBindings: MutableMap<ModelCapability, String> = mutableMapOf()
     private var activeProvider: LlmProvider? = null
+
+    /**
+     * Binds a named provider as the preferred specialist for a given [ModelCapability]
+     * (e.g., VISION, IMAGE_GENERATION, AUDIO_INPUT, VIDEO_INPUT).
+     */
+    open fun setSpecialistProvider(capability: ModelCapability, providerName: String?) {
+        val cleaned = providerName?.trim().orEmpty()
+        if (cleaned.isEmpty() || cleaned.equals(AUTO_PROVIDER, ignoreCase = true)) {
+            specialistBindings.remove(capability)
+        } else {
+            specialistBindings[capability] = cleaned
+        }
+    }
+
+    open fun getSpecialistBindings(): Map<ModelCapability, String> = LinkedHashMap(specialistBindings)
+
+    /**
+     * Resolves the best configured [LlmProvider] for a requested [ModelCapability]:
+     * 1. Explicit user binding (`specialistBindings` or `ai.specialist.<capability>` property)
+     * 2. Auto-discovery among registered, enabled, configured providers declaring [capability]
+     */
+    open fun resolveSpecialistProvider(capability: ModelCapability): LlmProvider? {
+        val explicitName = specialistBindings[capability]
+            ?: context?.properties?.getProperty("ai.specialist.${capability.name.lowercase()}")?.trim()?.takeIf { it.isNotEmpty() }
+        if (!explicitName.isNullOrBlank()) {
+            val explicit = getProvider(explicitName)
+            if (explicit != null && explicit.isEnabled() && explicit.isConfigured()) {
+                return explicit
+            }
+        }
+        return providers.values.firstOrNull { p ->
+            p.isEnabled() && p.isConfigured() && p.supportsCapability(capability)
+        }
+    }
 
     open fun setActiveProvider(name: String?) {
         require(!name.isNullOrBlank()) { "LLMProvider name cannot be null or blank." }

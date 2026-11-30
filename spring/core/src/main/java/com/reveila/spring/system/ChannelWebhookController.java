@@ -57,11 +57,13 @@ public class ChannelWebhookController {
             if (res instanceof Map<?, ?> map) {
                 boolean ok = Boolean.TRUE.equals(map.get("ok"));
                 if (!ok) {
-                    return ResponseEntity.status(403).body(String.valueOf(map.getOrDefault("error", "Forbidden")));
+                    Object err = map.get("error");
+                    return ResponseEntity.status(403).body(err != null ? String.valueOf(err) : "Forbidden");
                 }
+                Object ch = map.get("challenge");
                 return ResponseEntity.ok()
                         .contentType(MediaType.TEXT_PLAIN)
-                        .body(String.valueOf(map.getOrDefault("challenge", "")));
+                        .body(ch != null ? String.valueOf(ch) : "");
             }
             return ResponseEntity.ok(challenge != null ? challenge : "");
         } catch (Exception e) {

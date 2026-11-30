@@ -1,7 +1,10 @@
 package com.reveila.crypto
 
+import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -46,6 +49,22 @@ class JvmPlatformCryptographer : PlatformCryptographer {
 
     override fun base64Decode(encoded: String): ByteArray {
         return Base64.getDecoder().decode(encoded)
+    }
+
+    override fun verifyEcdsaP256Signature(
+        data: ByteArray,
+        signatureDer: ByteArray,
+        publicKeyX509Der: ByteArray
+    ): Boolean {
+        return try {
+            val pubKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(publicKeyX509Der))
+            val verifier = Signature.getInstance("SHA256withECDSA")
+            verifier.initVerify(pubKey)
+            verifier.update(data)
+            verifier.verify(signatureDer)
+        } catch (_: Exception) {
+            false
+        }
     }
 }
 

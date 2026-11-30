@@ -215,6 +215,7 @@ data class AlertChannelConfig(
     fun displayName(): String = when (type.uppercase()) {
         "SLACK" -> "Slack"
         "MICROSOFT_TEAMS" -> "Microsoft Teams"
+        "WHATSAPP" -> "WhatsApp"
         "EMAIL" -> "Email"
         "CUSTOM_WEBHOOK" -> "Custom ($id)"
         else -> id
@@ -225,6 +226,7 @@ data class AlertChannelConfig(
     fun hasCredentialsConfigured(): Boolean = when (type.uppercase()) {
         "SLACK" -> endpoint.isNotBlank() || apiKey.isNotBlank()
         "MICROSOFT_TEAMS" -> endpoint.isNotBlank()
+        "WHATSAPP" -> endpoint.isNotBlank() && !endpoint.contains("<PHONE_NUMBER_ID>") && apiKey.isNotBlank()
         "EMAIL" -> endpoint.isNotBlank() && to.isNotEmpty()
         "CUSTOM_WEBHOOK" -> endpoint.isNotBlank()
         else -> endpoint.isNotBlank()
@@ -479,13 +481,34 @@ data class InferenceStepState(
 )
 
 @Serializable
+data class WorkflowStepState(
+    val id: String = "",
+    val title: String = "",
+    val status: String = "PENDING",
+    val notes: String = ""
+)
+
+@Serializable
+data class WorkflowLiveState(
+    val isVisible: Boolean = false,
+    val runId: String = "",
+    val goal: String = "",
+    val status: String = "IDLE",
+    val currentStepIndex: Int = 0,
+    val summary: String = "",
+    val steps: List<WorkflowStepState> = emptyList(),
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
 data class ToolHubSnapshot(
     val browser: BrowserLiveState = BrowserLiveState(),
     val terminal: TerminalLiveState = TerminalLiveState(),
     val downloads: DownloadLiveState = DownloadLiveState(),
     val pendingAuthorization: PendingToolAuthState? = null,
     val waitingForUserInput: Boolean = false,
-    val inference: InferenceStepState = InferenceStepState()
+    val inference: InferenceStepState = InferenceStepState(),
+    val workflow: WorkflowLiveState = WorkflowLiveState()
 )
 
 data class ToolAuthResolutionResult(
@@ -1824,6 +1847,40 @@ object AeginBridge {
         }
     }
 
+    suspend fun resumeAfterBrowserTakeover(userNote: String = ""): ToolAuthResolutionResult? {
+        return try {
+            val raw = invoke(
+                "AgenticFabric",
+                "resumeAfterBrowserTakeoverJson",
+                listOf(userNote)
+            )
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val resumed = obj["resumed"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (!resumed) return null
+            ToolAuthResolutionResult(
+                answer = obj["answer"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "COMPLETED",
+                waitingForUser = obj["waitingForUser"]?.jsonPrimitive?.booleanOrNull ?: false,
+                sessionId = obj["sessionId"]?.jsonPrimitive?.contentOrNull
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun cancelActiveWorkflow(spaceId: String = "", sessionId: String = ""): ToolHubSnapshot {
+        return try {
+            val raw = invoke(
+                "AgenticFabric",
+                "cancelActiveWorkflowJson",
+                listOf(spaceId, sessionId)
+            )
+            parseToolHubSnapshot(raw)
+        } catch (_: Exception) {
+            getToolActivitySnapshot()
+        }
+    }
+
     suspend fun browserUserAction(
         action: String,
         url: String = "",
@@ -1897,6 +1954,52 @@ object AeginBridge {
         }
     }
 
+    data class SavedCredentialReceipt(
+        val ok: Boolean,
+        val secretKey: String = "",
+        val secretRef: String = "",
+        val domain: String = "",
+        val type: String = "",
+        val message: String = ""
+    )
+
+    /**
+     * Securely stores a URL/URI-linked username+password or API key into Reveila's encrypted
+     * PasswordManager & SecretManager without ever placing plaintext secrets in chat history.
+     */
+    suspend fun saveUrlCredentialToVault(
+        urlOrUri: String,
+        credentialType: String, // "WEBSITE_LOGIN" | "API_KEY"
+        username: String = "",
+        secretValue: String = "",
+        secretKeyName: String = ""
+    ): SavedCredentialReceipt {
+        val raw = secretVaultAction(
+            action = "store_credential",
+            key = secretKeyName.trim(),
+            value = secretValue,
+            category = credentialType.trim().uppercase().ifBlank { "WEBSITE_LOGIN" },
+            domain = urlOrUri.trim(),
+            username = username.trim()
+        )
+        return try {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
+            val err = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val msg = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            SavedCredentialReceipt(
+                ok = ok,
+                secretKey = obj["secretKey"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                secretRef = obj["secretRef"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                domain = obj["domain"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                type = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                message = if (ok) msg.ifBlank { "Saved to Password Vault." } else err.ifBlank { "Failed to save credential." }
+            )
+        } catch (e: Exception) {
+            SavedCredentialReceipt(ok = false, message = e.message ?: "Failed to parse vault response.")
+        }
+    }
+
     suspend fun getPairedClusterStatus(): PairedClusterStatus =
         PlatformEngineBridge.getPairedClusterStatus()
 
@@ -1937,6 +2040,15 @@ object AeginBridge {
             enabled = false,
             endpoint = "",
             minSeverity = "ACTION_REQUIRED"
+        ),
+        AlertChannelConfig(
+            id = "whatsapp",
+            type = "WHATSAPP",
+            enabled = false,
+            endpoint = "https://graph.facebook.com/v20.0/<PHONE_NUMBER_ID>/messages",
+            apiKey = "",
+            channel = "",
+            minSeverity = "INFO"
         ),
         AlertChannelConfig(
             id = "email-digest",
@@ -1984,7 +2096,12 @@ object AeginBridge {
                     minSeverity = minSev
                 )
             }
-            if (parsed.isEmpty()) defaultAlertChannels() else parsed
+            val result = if (parsed.isEmpty()) defaultAlertChannels() else parsed
+            if (result.none { it.type.equals("WHATSAPP", ignoreCase = true) }) {
+                result + defaultAlertChannels().first { it.type.equals("WHATSAPP", ignoreCase = true) }
+            } else {
+                result
+            }
         } catch (_: Exception) {
             defaultAlertChannels()
         }

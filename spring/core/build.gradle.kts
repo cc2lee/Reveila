@@ -1,6 +1,7 @@
-// This file bridges the world of NPM/Vite and Gradle.
+// Packages the Aegin Compose Multiplatform WasmJS web bundle into Spring Boot's static resources
+// so headless Reveila servers serve the Aegin Web UI directly at '/'.
 
-evaluationDependsOn(":web:vue-project")
+val skipWebUi = (findProperty("skipWebUi") as? String)?.equals("true", ignoreCase = true) == true
 
 group = "com.reveila"
 version = "1.0.0"
@@ -10,18 +11,16 @@ plugins {
     id("reveila-spring")
 }
 
-sourceSets {
-    main {
-        resources {
-            // Tell Spring to include the Vue build output in the JAR's classpath
-            srcDir("../../web/vue-project/dist") 
-        }
-    }
-}
+val aeginWasmDistDir = rootProject.layout.projectDirectory.dir("apps/Aegin/build/dist/wasmJs/productionExecutable")
 
-// Ensure Vue is built BEFORE Spring processes resources
+// Copy Aegin WasmJS production bundle into classpath:/static/ when building Spring Boot resources
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(":web:vue-project:build")
+    if (!skipWebUi && findProject(":apps:Aegin") != null) {
+        dependsOn(":apps:Aegin:wasmJsBrowserDistribution")
+    }
+    from(aeginWasmDistDir) {
+        into("static")
+    }
 }
 
 dependencies {

@@ -4,6 +4,7 @@ import com.reveila.system.concurrency.PlatformLock
 import com.reveila.system.platform.PlatformSystem
 import com.reveila.tools.browser.WebPage
 import com.reveila.tools.download.DownloadProgress
+import com.reveila.tools.workflow.WorkflowRun
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -114,13 +115,34 @@ data class InferenceStepActivity(
 )
 
 @Serializable
+data class WorkflowStepActivity(
+    val id: String,
+    val title: String,
+    val status: String = "PENDING", // PENDING | IN_PROGRESS | WAITING_FOR_USER | COMPLETED | FAILED | SKIPPED
+    val notes: String = ""
+)
+
+@Serializable
+data class WorkflowLiveActivity(
+    val isVisible: Boolean = false,
+    val runId: String = "",
+    val goal: String = "",
+    val status: String = "IDLE", // IDLE | RUNNING | WAITING_FOR_USER | COMPLETED | FAILED
+    val currentStepIndex: Int = 0,
+    val summary: String = "",
+    val steps: List<WorkflowStepActivity> = emptyList(),
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
 data class ToolActivitySnapshot(
     val browser: BrowserLiveActivity = BrowserLiveActivity(),
     val terminal: TerminalLiveActivity = TerminalLiveActivity(),
     val downloads: DownloadLiveActivity = DownloadLiveActivity(),
     val pendingAuthorization: PendingToolAuthorizationView? = null,
     val waitingForUserInput: Boolean = false,
-    val inference: InferenceStepActivity = InferenceStepActivity()
+    val inference: InferenceStepActivity = InferenceStepActivity(),
+    val workflow: WorkflowLiveActivity = WorkflowLiveActivity()
 )
 
 /**
@@ -205,13 +227,15 @@ object ToolActivityHub {
         waitingForUser: Boolean = false,
         reason: String = "",
         message: String = "",
-        makeVisible: Boolean = true
+        makeVisible: Boolean = true,
+        url: String = ""
     ) {
         val now = PlatformSystem.currentTimeMillis()
         lock.withLock {
             val prev = currentSnapshot.browser
             val updated = prev.copy(
                 isVisible = prev.isVisible || makeVisible,
+                url = url.trim().ifBlank { prev.url },
                 controlOwner = owner,
                 waitingForUser = waitingForUser,
                 takeoverReason = if (waitingForUser) reason else "",
@@ -377,6 +401,41 @@ object ToolActivityHub {
                 publishLocked(currentSnapshot.copy(inference = InferenceStepActivity()))
             }
         }
+    }
+
+    fun updateWorkflowRun(run: WorkflowRun?) {
+        val now = PlatformSystem.currentTimeMillis()
+        lock.withLock {
+            if (run == null) {
+                publishLocked(currentSnapshot.copy(workflow = WorkflowLiveActivity()))
+            } else {
+                publishLocked(
+                    currentSnapshot.copy(
+                        workflow = WorkflowLiveActivity(
+                            isVisible = true,
+                            runId = run.runId,
+                            goal = run.goal,
+                            status = run.status,
+                            currentStepIndex = run.currentStepIndex,
+                            summary = run.summary,
+                            steps = run.steps.map { s ->
+                                WorkflowStepActivity(
+                                    id = s.id,
+                                    title = s.title,
+                                    status = s.status,
+                                    notes = s.notes
+                                )
+                            },
+                            updatedAtMs = now
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    fun clearWorkflowRun() {
+        updateWorkflowRun(null)
     }
 
     private fun publishLocked(next: ToolActivitySnapshot) {

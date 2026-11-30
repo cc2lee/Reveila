@@ -122,6 +122,18 @@ The **Assistant** tab is your universal control plane. You do not need to learn 
 * Conversations in *Work* never bleed into *Personal*.
 * You can attach Space-specific standing instructions so the agent behaves differently in each Space (e.g., concise bullet points in *Work*, casual tone in *Personal*).
 
+### Attaching Photos, Audio, Video & Files (Multi-LLM Specialist Orchestration)
+You can attach images, voice memos, videos, or documents directly to any Assistant prompt. Because different LLMs excel at different modalities, Reveila uses a **"Conductor + Specialists"** workflow:
+
+* **Main Worker LLM (Conductor):** Plans the task, preserves your Space history and standing instructions, delegates media sub-tasks to the best specialist, and writes one unified final response.
+* **Per-Capability Specialists:** In **Settings → AI Models (Capability Routing)**, you can assign your preferred model per modality (or leave it on **Auto**):
+  * **Vision (Photos & Screenshots):** e.g., Gemini, GPT-4o, or a local VLM.
+  * **Image Generation:** e.g., Imagen, GPT-Image, or a local image model.
+  * **Audio Transcription (STT):** e.g., On-device Whisper for private voice memos, or Cloud STT.
+  * **Video Understanding:** e.g., Gemini native video analysis.
+* **Automatic Pass-Through or Specialist Bridge:** If your active Worker LLM natively supports the attached media, Reveila sends it directly in one call. If your Worker LLM is text-only (such as a compact on-device model), Reveila automatically runs the configured Vision/Audio/Video specialist first and feeds its findings to the Worker LLM to finalize your answer.
+* **Multi-Model Example:** *"Look at this photo of my living room, give me 3 redesign ideas as a numbered list, and generate a preview image of Option 1."* → Vision specialist analyzes the photo, your Main Worker plans the numbered list and calls the Image-Generation specialist, and then presents the combined result.
+
 ---
 
 ## 4. Standing Instructions (Persistent Agent Memory)

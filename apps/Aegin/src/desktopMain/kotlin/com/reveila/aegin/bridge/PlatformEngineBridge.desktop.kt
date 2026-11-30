@@ -1,6 +1,9 @@
 package com.reveila.aegin.bridge
 
 import com.reveila.aegin.cluster.DesktopClusterHttpServer
+import com.reveila.aegin.updates.ClusterPatchRepository
+import com.reveila.tools.browser.HeadlessChromiumDriver
+import com.reveila.tools.browser.VirtualBrowser
 import com.reveila.aegin.model.DesktopLlamaServerManager
 import com.reveila.aegin.model.DesktopModelDownloadManager
 import com.reveila.aegin.model.ResumableModelDownloader
@@ -28,7 +31,13 @@ actual object PlatformEngineBridge {
     private val isStarting = AtomicBoolean(false)
     private val desktopDownloadManager = DesktopModelDownloadManager()
     private val desktopLlamaServer = DesktopLlamaServerManager(host = "127.0.0.1", port = 8888)
-    private val clusterHttpServer by lazy { DesktopClusterHttpServer(engine, uiSubject) }
+    private val clusterHttpServer by lazy {
+        DesktopClusterHttpServer(
+            engine = engine,
+            subject = uiSubject,
+            patchRepository = ClusterPatchRepository(File(activeSystemHome, "updates"))
+        )
+    }
     private val llamaControlExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "aegin-desktop-llama-control").apply { isDaemon = true }
     }
@@ -45,6 +54,13 @@ actual object PlatformEngineBridge {
 
     init {
         loadStorageFromDisk()
+        // Use the OS-installed Chrome/Edge/Chromium via CDP with an isolated Aegin profile
+        // (zero bundled Chromium, zero browser CVE patching burden, auto-updated by the OS).
+        VirtualBrowser.defaultLiveDriverProvider = {
+            HeadlessChromiumDriver.getOrCreateIfAvailable(
+                userDataDirPath = File(activeSystemHome, "browser-runtime/cdp-profile").absolutePath
+            )
+        }
     }
 
     private fun resolveWritableSystemHome(): File {

@@ -19,6 +19,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.ui.AeginApp
+import com.reveila.tools.browser.HeadlessChromiumDriver
 import com.reveila.aegin.ui.mascot.AeginMascotController
 import com.reveila.aegin.ui.mascot.WindowsFloatingMascot
 import com.reveila.aegin.ui.mascot.WindowsMascotTrayRenderer
@@ -73,7 +74,7 @@ fun main(args: Array<String>) {
         }
 
         val windowState = rememberWindowState(
-            size = DpSize(1024.dp, 760.dp),
+            size = DpSize(1180.dp, 780.dp),
             position = WindowPosition(Alignment.Center)
         )
         val windowIcon = Thread.currentThread().contextClassLoader
@@ -102,6 +103,7 @@ fun main(args: Array<String>) {
                     text = "Quit Aegin",
                     onClick = {
                         runBlocking { AeginBridge.triggerEmergencyStop() }
+                        HeadlessChromiumDriver.shutdownShared()
                         exitApplication()
                     }
                 )
@@ -113,12 +115,16 @@ fun main(args: Array<String>) {
                 runBlocking {
                     AeginBridge.triggerEmergencyStop()
                 }
+                HeadlessChromiumDriver.shutdownShared()
                 exitApplication()
             },
             state = windowState,
             title = "Aegin — Reveila Sovereign AI",
             icon = windowIcon
         ) {
+            LaunchedEffect(window) {
+                window.minimumSize = java.awt.Dimension(440, 620)
+            }
             AeginApp(mascotController = mascotController)
         }
 

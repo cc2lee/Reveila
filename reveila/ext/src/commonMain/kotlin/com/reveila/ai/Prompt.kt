@@ -152,7 +152,21 @@ $formattedTools
                 null
             }
             val presentationGuidance = ResponsePresentationService.formatPromptGuidance(DeviceFormFactor.COMPACT_MOBILE)
-            val mergedConstraints = listOfNotNull(currentLocalTimeLine, cleanConstraints, presentationGuidance).joinToString("\n")
+            val hasWorkflowTools = validTools.any {
+                val n = it.name.orEmpty()
+                n.contains("workflow_plan") || n.contains("user_profile")
+            }
+            val multiStepGuidance = if (hasWorkflowTools) {
+                "Multi-step & browser workflows: " +
+                    "(1) If the user explicitly names a website or URL (e.g. 'open weather.com'), ALWAYS navigate to that site first via virtual_browser(action=\"navigate\", url=...) instead of substituting a generic web search. " +
+                    "(2) For multi-step goals (applying for a job, multi-page forms, bookings), call workflow_plan(action=\"create_plan\", goal=..., steps=[...]) first so progress is tracked visibly. " +
+                    "(3) Check user_profile(action=\"get_profile\") and knowledge_vault (for resume/CV) before prompting the user. " +
+                    "(4) Use virtual_browser(action=\"login\", ...) for website sign-in (never ask for passwords in plain text) and user_profile(action=\"ask_user\", fieldKey=..., question=...) for missing non-password form fields so answers are saved for future reuse. " +
+                    "(5) Call workflow_plan(action=\"update_step\", ...) after each milestone and verify the final confirmation page before calling workflow_plan(action=\"complete_plan\", summary=...)."
+            } else {
+                null
+            }
+            val mergedConstraints = listOfNotNull(currentLocalTimeLine, cleanConstraints, multiStepGuidance, presentationGuidance).joinToString("\n")
             val constraintsValue = mergedConstraints.ifBlank { "No additional rules" }
             val constraintsLine = "Additional rules:\n$mergedConstraints"
 

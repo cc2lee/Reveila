@@ -21,6 +21,17 @@ open class VirtualBrowser : SystemComponent() {
         const val DEFAULT_GOOGLE_NEWS_RSS_TEMPLATE = "https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
         const val DEFAULT_BING_NEWS_RSS_TEMPLATE = "https://www.bing.com/news/search?q={query}&format=rss"
         const val DEFAULT_BING_SEARCH_TEMPLATE = "https://www.bing.com/search?q={query}"
+
+        /**
+         * Optional platform-wide live WebView driver provider (e.g. Android WebView JS bridge)
+         * registered by the host app at startup so all VirtualBrowser instances automatically
+         * execute JavaScript and interact with modern SPA pages.
+         */
+        @kotlin.jvm.Volatile
+        var defaultLiveDriverProvider: (() -> LiveBrowserDriver?)? = null
+
+        /** Exposes shared JS DOM-bridge scripts so bytecode slicers retain them for host apps. */
+        val liveDomScripts: LiveBrowserJsScripts = LiveBrowserJsScripts
     }
 
     private val httpEngine = PlatformHttpEngine()
@@ -42,14 +53,69 @@ open class VirtualBrowser : SystemComponent() {
     var activeTaskSearchUrlOverride: String? = null
 
     private var currentPage: WebPage? = null
+    private var lastAttemptedUrl: String = ""
     private val historyStack = mutableListOf<String>()
     private val lock = PlatformLock()
 
     var takeoverState: UserTakeoverState? = null
         private set
 
+    /** Honest status message from the most recent autofillLogin() call (never contains passwords). */
+    var lastLoginOutcomeMessage: String = ""
+        private set
+
     var onTakeoverCallback: ((UserTakeoverState) -> Unit)? = null
     var onPageChangedCallback: ((WebPage?, String) -> Unit)? = null
+
+    /** Optional per-instance live JS-executing browser driver (overrides defaultLiveDriverProvider). */
+    var liveDriver: LiveBrowserDriver? = null
+
+    /** Set true by [loadPageForTest] so offline unit tests never spawn a real platform browser. */
+    private var loadedViaTestFixture: Boolean = false
+
+    /** Optional HTTP transport override for deterministic offline unit tests. */
+    var httpRequestOverride: ((
+        url: String,
+        method: String,
+        payload: String?,
+        contentType: String?,
+        headers: Map<String, String>
+    ) -> PlatformHttpResponse)? = null
+
+    private fun resolveLiveDriver(): LiveBrowserDriver? {
+        if (httpRequestOverride != null || loadedViaTestFixture) return null
+        val driver = liveDriver ?: defaultLiveDriverProvider?.invoke() ?: defaultPlatformLiveBrowserDriver()
+        return driver?.takeIf { it.isAvailable() }
+    }
+
+    private fun syncFromLiveSnapshot(snapshot: LiveBrowserDomSnapshot, actionLabel: String): WebPage {
+        if (snapshot.cookieHeader.isNotBlank() && snapshot.url.isNotBlank()) {
+            val domain = CookieJar.extractDomain(snapshot.url)
+            val cookies = snapshot.cookieHeader.split(";")
+                .map { it.trim() }
+                .filter { it.contains("=") }
+                .mapNotNull { part ->
+                    val eq = part.indexOf('=')
+                    if (eq <= 0) null else BrowserCookie(
+                        name = part.substring(0, eq).trim(),
+                        value = part.substring(eq + 1).trim(),
+                        domain = domain
+                    )
+                }
+            if (cookies.isNotEmpty()) cookieJar.addAll(cookies)
+        }
+        val page = snapshot.toWebPage()
+        if (page.url.isNotBlank()) {
+            lastAttemptedUrl = page.url
+            lock.withLock {
+                if (historyStack.lastOrNull() != page.url) historyStack.add(page.url)
+            }
+        }
+        currentPage = page
+        onPageChangedCallback?.invoke(page, actionLabel)
+        checkAndTriggerTakeoverIfNeeded(page)
+        return page
+    }
 
     @Throws(Exception::class)
     override fun onStart() {
@@ -125,8 +191,18 @@ open class VirtualBrowser : SystemComponent() {
                     null
                 }
                 if (attempt != null) {
-                    chosen = attempt
-                    if (!attempt.isSecurityChallenge && attempt.statusCode in 200..399 && attempt.statusCode != 202) {
+                    val lowerBody = attempt.contentText.lowercase()
+                    val isJsStub = lowerBody.contains("enable javascript") ||
+                        lowerBody.contains("javascript is required") ||
+                        lowerBody.contains("if you are having trouble seeing or completing this challenge") ||
+                        lowerBody.contains("please click here if you are not redirected") ||
+                        (attempt.contentText.trim().length < 220 && attempt.elements.size < 5)
+                    if (!isJsStub) {
+                        chosen = attempt
+                    } else if (chosen == null) {
+                        chosen = attempt
+                    }
+                    if (!attempt.isSecurityChallenge && !isJsStub && attempt.statusCode in 200..399 && attempt.statusCode != 202) {
                         break
                     }
                 }
@@ -150,6 +226,20 @@ open class VirtualBrowser : SystemComponent() {
      */
     fun navigate(url: String): WebPage {
         val targetUrl = normalizeUrl(url)
+        lastAttemptedUrl = targetUrl
+        // Clear any stale takeover state from a previous page before loading the new URL.
+        takeoverState = null
+        val driver = resolveLiveDriver()
+        if (driver != null) {
+            try {
+                val snap = driver.navigate(targetUrl)
+                if (snap.url.isNotBlank() || snap.elements.isNotEmpty() || snap.visibleText.isNotBlank()) {
+                    return syncFromLiveSnapshot(snap, "Navigated to ${snap.url.ifBlank { targetUrl }}")
+                }
+            } catch (e: Exception) {
+                logger.warning("[VirtualBrowser] Live driver navigate failed for $targetUrl (${e.message}); falling back to HTTP.")
+            }
+        }
         val page = executeRequestWithRedirects(targetUrl, method = "GET", payload = null, contentType = null)
         lock.withLock {
             historyStack.add(page.url)
@@ -165,6 +255,11 @@ open class VirtualBrowser : SystemComponent() {
      * Types text into a form input or textarea identified by element index, selector, or name.
      */
     fun type(target: String, text: String): WebPage {
+        val driver = resolveLiveDriver()
+        if (driver != null && currentPage != null) {
+            val snap = driver.type(target = target, text = text, isSecret = false)
+            return syncFromLiveSnapshot(snap, "Typed into $target: ${text.take(40)}")
+        }
         val page = currentPage ?: throw IllegalStateException("No active page loaded in browser. Call navigate() first.")
         val elem = findElement(page, target) ?: throw IllegalArgumentException("Element not found on page for target: '$target'")
 
@@ -188,6 +283,11 @@ open class VirtualBrowser : SystemComponent() {
      * If it's a submit button, submits its enclosing form.
      */
     fun click(target: String): WebPage {
+        val driver = resolveLiveDriver()
+        if (driver != null && currentPage != null) {
+            val snap = driver.click(target)
+            return syncFromLiveSnapshot(snap, "Clicked '$target'")
+        }
         val page = currentPage ?: throw IllegalStateException("No active page loaded in browser. Call navigate() first.")
         val elem = findElement(page, target) ?: throw IllegalArgumentException("Element not found on page for target: '$target'")
 
@@ -256,25 +356,88 @@ open class VirtualBrowser : SystemComponent() {
         formTarget: String? = null,
         autoSubmit: Boolean = true
     ): WebPage {
-        val page = currentPage ?: throw IllegalStateException("No active page loaded in browser. Call navigate() first.")
-        val targetDomain = if (!domainOrUrl.isNullOrBlank()) {
-            CookieJar.extractDomain(domainOrUrl)
+        val rawTarget = domainOrUrl?.trim().orEmpty()
+        val desiredDomain = if (rawTarget.isNotBlank()) CookieJar.extractDomain(rawTarget) else ""
+        val existingPage = currentPage
+        val existingDomain = if (existingPage != null) CookieJar.extractDomain(existingPage.url) else ""
+
+        val page = if (existingPage == null || (desiredDomain.isNotBlank() && !existingDomain.equals(desiredDomain, ignoreCase = true))) {
+            val navUrl = if (rawTarget.isNotBlank()) {
+                normalizeUrl(rawTarget)
+            } else {
+                throw IllegalStateException("No active page loaded in browser and no target domain/URL provided.")
+            }
+            navigate(navUrl)
         } else {
-            CookieJar.extractDomain(page.url)
+            existingPage
         }
+
+        val targetDomain = desiredDomain.ifBlank { CookieJar.extractDomain(page.url) }
 
         val credential = passwordManager.findCredentialForUrl(page.url)
             ?: passwordManager.getCredential(targetDomain)
             ?: throw IllegalArgumentException("No stored credentials found in password manager for domain: '$targetDomain'")
 
-        // Find target form
+        // If a live JS-executing WebView driver is available, inject credentials directly into the
+        // rendered SPA DOM using React-safe native setters (never exposing the password to the LLM).
+        val driver = resolveLiveDriver()
+        if (driver != null) {
+            val loginResult = driver.fillLoginAndSubmit(
+                username = credential.username,
+                password = credential.password,
+                autoSubmit = autoSubmit
+            )
+            val updatedPage = syncFromLiveSnapshot(
+                loginResult.snapshot,
+                if (loginResult.clickedSubmit) "Submitted sign-in on $targetDomain" else "Opened sign-in on $targetDomain"
+            )
+            val stillHasPasswordField = updatedPage.elements.any { it.isSecret || it.type.equals("password", ignoreCase = true) }
+            val stillOnLoginUrl = updatedPage.url.lowercase().let {
+                it.contains("/login") || it.contains("/signin") || it.contains("/sign-in")
+            }
+            if (loginResult.alreadySignedIn) {
+                lastLoginOutcomeMessage = "You are already signed into $targetDomain."
+                return updatedPage
+            } else if (!loginResult.filledUsername && !loginResult.filledPassword) {
+                lastLoginOutcomeMessage = "Opened ${updatedPage.url}. I couldn't locate the sign-in form automatically — tap the Live Browser to complete sign-in."
+                logger.info("[VirtualBrowser] Live driver could not locate login inputs on ${updatedPage.url}; requesting Live Browser handoff.")
+                requestUserTakeover(
+                    TakeoverReason.LOGIN_REQUIRED,
+                    lastLoginOutcomeMessage,
+                    targetUrl = updatedPage.url.ifBlank { page.url }
+                )
+            } else if (autoSubmit && (!loginResult.clickedSubmit || (stillOnLoginUrl && stillHasPasswordField))) {
+                lastLoginOutcomeMessage = "Entered your saved credentials on $targetDomain, but the page remained on the sign-in screen (it may require verification, CAPTCHA, or updated credentials). Tap the Live Browser to finish signing in."
+                requestUserTakeover(
+                    TakeoverReason.LOGIN_REQUIRED,
+                    lastLoginOutcomeMessage,
+                    targetUrl = updatedPage.url.ifBlank { page.url }
+                )
+            } else if (autoSubmit) {
+                lastLoginOutcomeMessage = "Signed into $targetDomain successfully."
+            } else {
+                lastLoginOutcomeMessage = "Filled your saved credentials on $targetDomain."
+            }
+            return updatedPage
+        }
+
+        // Find target form (static HTML fallback)
         val form = if (!formTarget.isNullOrBlank()) {
             page.forms.find { it.id == formTarget || it.index.toString() == formTarget }
         } else {
             // Find form containing password field
             page.forms.find { f -> f.fields.any { it.isSecret || it.type == "password" } }
                 ?: page.forms.firstOrNull()
-        } ?: throw IllegalStateException("No login form detected on page: ${page.url}")
+        }
+
+        if (form == null) {
+            logger.info("[VirtualBrowser] Loaded ${page.url} (dynamic JS login page). Requesting Live Browser handoff for $targetDomain.")
+            requestUserTakeover(
+                TakeoverReason.LOGIN_REQUIRED,
+                "Loaded ${page.url}. This site renders its sign-in form dynamically; tap Live Browser to complete sign-in (credentials for $targetDomain are saved in Password Vault)."
+            )
+            return page
+        }
 
         // Find username input field
         val userField = form.fields.find {
@@ -343,6 +506,7 @@ open class VirtualBrowser : SystemComponent() {
      * Injects a parsed WebPage directly for unit testing and offline sandbox simulation.
      */
     fun loadPageForTest(page: WebPage) {
+        loadedViaTestFixture = true
         currentPage = page
         onPageChangedCallback?.invoke(page, "Loaded ${page.url}")
     }
@@ -397,21 +561,57 @@ open class VirtualBrowser : SystemComponent() {
     /**
      * Escalates control to the user when facing CAPTCHA, 2FA/MFA, or ambiguous barriers.
      */
-    fun requestUserTakeover(reason: TakeoverReason, message: String): UserTakeoverState {
+    @kotlin.jvm.JvmOverloads
+    fun requestUserTakeover(
+        reason: TakeoverReason,
+        message: String,
+        targetUrl: String? = null
+    ): UserTakeoverState {
         val page = currentPage
+        val urlFromMessage = Regex("https?://[^\\s)\"'>]+", RegexOption.IGNORE_CASE)
+            .find(message)
+            ?.value
+            ?.trimEnd('.', ',', ';', ')')
+            .orEmpty()
+        val bareDomainFromMessage = if (urlFromMessage.isBlank()) {
+            Regex("""\b([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:com|org|net|io|ai|app|dev|co|gov|edu|ca|uk)(?:/[^\s,;!?"')]*)?)""", RegexOption.IGNORE_CASE)
+                .find(message)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trimEnd('.', ',', ';', ')')
+                ?.let { normalizeUrl(it) }
+                .orEmpty()
+        } else {
+            ""
+        }
+        val resolvedUrl = targetUrl?.trim()?.takeIf { it.isNotBlank() }?.let { normalizeUrl(it) }
+            ?: page?.url?.takeIf { it.isNotBlank() }
+            ?: urlFromMessage.takeIf { it.isNotBlank() }
+            ?: bareDomainFromMessage.takeIf { it.isNotBlank() }
+            ?: lastAttemptedUrl
+        if (resolvedUrl.isNotBlank()) {
+            lastAttemptedUrl = resolvedUrl
+        }
         val state = UserTakeoverState(
             status = TakeoverStatus.WAITING_FOR_USER_CONTROL.name,
             reason = reason.name,
             message = message,
-            currentUrl = page?.url ?: "",
-            targetDomain = page?.url?.let { CookieJar.extractDomain(it) } ?: "",
+            currentUrl = resolvedUrl,
+            targetDomain = resolvedUrl.takeIf { it.isNotBlank() }?.let { CookieJar.extractDomain(it) } ?: "",
             timestampMs = Clock.System.now().toEpochMilliseconds(),
             activeSessionId = Uuid.randomUuid()
         )
         this.takeoverState = state
         onTakeoverCallback?.invoke(state)
-        logger.warning("[VirtualBrowser] Handoff initiated to User for reason: ${reason.name} - $message")
+        logger.warning("[VirtualBrowser] Handoff initiated to User for reason: ${reason.name} url=$resolvedUrl - $message")
         return state
+    }
+
+    /**
+     * Clears any active takeover pause state (e.g., when the user manually takes over control).
+     */
+    fun clearTakeoverState() {
+        takeoverState = null
     }
 
     /**
@@ -443,6 +643,7 @@ open class VirtualBrowser : SystemComponent() {
         resumeControl: Boolean = false
     ): WebPage? {
         val normalized = normalizeUrl(url)
+        lastAttemptedUrl = normalized
         val domain = CookieJar.extractDomain(normalized)
         if (!cookieHeader.isNullOrBlank() && domain.isNotBlank()) {
             val cookies = cookieHeader.split(";")
@@ -510,7 +711,13 @@ open class VirtualBrowser : SystemComponent() {
                 headers["Cookie"] = cookieHeader
             }
 
-            val response = httpEngine.execute(
+            val response = httpRequestOverride?.invoke(
+                currentUrl,
+                currentMethod,
+                currentPayload,
+                currentContentType,
+                headers
+            ) ?: httpEngine.execute(
                 url = currentUrl,
                 method = currentMethod,
                 payload = currentPayload,

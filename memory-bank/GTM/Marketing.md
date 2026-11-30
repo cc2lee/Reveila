@@ -1,0 +1,173 @@
+# 📣 Reveila-Suite & Aegin — Unified Marketing & Promotion Kit
+
+> **GTM Suite:** **Marketing Kit** · [GTM & Monetization Plan](./Monetization.md) · [Licensing Architecture](./Licensing.md)
+>
+> **How to use this document:** Every section is modular so you can copy, trim, and remix blocks for **LinkedIn, X/Twitter, Product Hunt, Hacker News, press releases, investor decks, blog posts, landing pages, and short-form video scripts**.
+
+---
+
+## 1. Taglines & Headlines
+
+### Hero Taglines
+* **Primary:** *Your AI Doesn’t Need a Passport. Or a Signal.*
+* **Multi-LLM Angle:** *Stop Settling for One AI. Orchestrate the Best Model for Every Modality.*
+* **Enterprise Angle:** *Sovereign Agentic AI — Governed by Default, Private by Architecture.*
+* **Everyday User Angle:** *One Private AI Assistant Across Your Phone, Desktop, WhatsApp, and Teams.*
+
+### Elevator Pitches
+* **One-Liner (15 words):**
+  > **Reveila-Suite & Aegin** is a sovereign, multi-LLM AI assistant and autonomous agent platform that runs across your devices and chat apps—even offline.
+* **30-Second Pitch (Personal / Power User):**
+  > Most AI apps lock you into one cloud vendor, forget your rules once chat scrolls away, and stop working the moment you lose signal. **Aegin (powered by Reveila-Suite)** puts you back in control: run private on-device AI offline, pair your phone with your Desktop GPU over Wi-Fi or Tailscale, combine specialized LLMs (Vision, Audio, Video, Image Generation, and Reasoning) in a single prompt, and manage reminders, recurring tasks, and private documents in plain English—from the app, WhatsApp, or Microsoft Teams.
+* **60-Second Pitch (Enterprise / B2B):**
+  > Enterprises want autonomous AI agents, but CISOs can’t afford shadow prompts, credential leaks, or vendor lock-in. **Reveila-Suite** is a pure Kotlin Multiplatform Agentic AI Execution Fabric that deploys identically on mobile edge devices, desktops, and headless cloud/on-prem servers. Every agent operates inside strict tenant/user boundaries with encrypted secret injection (`SecretManager`), deterministic Data Loss Prevention (DLP), Human-in-the-Loop (HITL) approval gates, a one-click Kill Switch, and a tamper-evident Flight Recorder—while orchestrating both local and cloud specialist LLMs for every task.
+
+---
+
+## 2. Core Value Pillars (Copy Blocks)
+
+### Pillar 1: Sovereign & Offline-First ("Flight Mode" AI)
+* **Headline:** *Your AI works even when the internet doesn’t.*
+* **Copy:** Built on a pure Kotlin Multiplatform engine with native on-device GGUF inference and local databases, Aegin answers questions, searches your private Knowledge Vault, and enforces your standing rules even in airplane mode—keeping sensitive documents, voice memos, and credentials strictly on your hardware.
+
+### Pillar 2: "Conductor + Specialists" Multi-LLM Orchestration
+* **Headline:** *Use the best AI for each step—in a single prompt.*
+* **Copy:** No single LLM is best at everything. Reveila lets your Main Worker LLM act as a **Conductor**, automatically delegating photos to a Vision specialist, voice notes to on-device Whisper, video to a Video model, and visuals to an Image Generation model—then synthesizing one unified answer with zero vendor lock-in.
+
+### Pillar 3: Persistent Standing Instructions (With Defense-in-Depth Safety)
+* **Headline:** *Tell it once. It remembers everywhere—until you say otherwise.*
+* **Copy:** Unlike ordinary chat history that forgets your preferences after a few turns, Reveila persists standing instructions per **Tenant**, **User**, and **Space**, injecting them on every turn and syncing them across your devices. Safety rules (like blocking adult or restricted topics) are backed by both prompt enforcement and deterministic output validation.
+
+### Pillar 4: Natural-Language Control Plane Across Every Chat App
+* **Headline:** *Manage tasks, reminders, and files in plain English—from Aegin, Teams, WhatsApp, or Slack.*
+* **Copy:** Say *"Remind me to call Dr. Smith next Tuesday at 2:30 PM"* or *"Every Friday at 9 AM, summarize my expenses folder and message me on Teams."* Reveila schedules exact date/time reminders and recurring autonomous workflows, delivering proactive alerts right back to the app you messaged from.
+
+### Pillar 5: Unified Multi-Device Cluster (Phone + Desktop + Server)
+* **Headline:** *Phone portability meets Desktop GPU power—zero static IP required.*
+* **Copy:** Keep your phone light and battery-friendly by pairing Aegin Mobile with your Aegin Desktop Lead Node over zero-config home Wi-Fi discovery (with automatic Tailscale failover on 5G). Every device keeps its own local database and syncs standing instructions automatically through the Lead Node.
+
+### Pillar 6: Enterprise Governance & Zero-Trust Secret Vault Built In
+* **Headline:** *Autonomy you can actually audit, trust, and stop.*
+* **Copy:** Save website logins and API keys via a dedicated URL-linked Password Vault card—never in plain-text chat. Autonomous agents receive only masked `SEC:` / `REF:` handles and inject credentials blindly at runtime, backed by Human-in-the-Loop approval cards, per-task and global Kill Switches, dual-model safety auditing, DLP redaction, and a Flight Recorder causal audit trail.
+
+---
+
+## 3. Side-by-Side Comparison Matrix
+
+| Capability | Typical Single-Vendor Cloud AI | Reveila-Suite & Aegin |
+| :--- | :--- | :--- |
+| **Offline / Private Execution** | Fails without internet; data sent to one cloud | **Offline-first** on-device GGUF + local Knowledge Vault |
+| **Multi-LLM Orchestration** | Locked to one vendor's model family | **Conductor + Specialists** (mix Local + Gemini + OpenAI + Vision/Audio/Image-Gen) |
+| **Standing Instructions** | Lost when chat window rolls over | **Persistent & scoped** (Tenant / User / Space), synced across devices + safety-enforced |
+| **Reminders & Recurring Tasks** | Limited or requires third-party glue | **Native natural-language scheduler** (exact date/time reminders + sandboxed recurring tasks) |
+| **Connected Chat Apps** | Siloed inside one web/mobile app | **Bidirectional** Assistant UI + **Teams, WhatsApp, Slack, Email** |
+| **Governance & Auditability** | Black-box execution | **HITL approvals, Secret Vault, DLP, Kill Switch & Flight Recorder** |
+
+---
+
+## 4. Ready-to-Publish Channel Copy
+
+### A. LinkedIn Post (Enterprise / Tech Leader Angle)
+> **Unpopular opinion: Relying on a single cloud LLM for everything is already obsolete.**
+>
+> One model is great at deep reasoning. Another leads at video and vision. An on-device model is unbeatable for private voice memos and sensitive documents.
+>
+> That’s why we built **Reveila-Suite & Aegin** around a **Conductor + Specialists** architecture:
+> 1️⃣ **Sovereign & Offline-First:** Runs locally on Android, Desktop, and Server via pure Kotlin Multiplatform—your data stays yours, even in airplane mode.
+> 2️⃣ **Multi-LLM Orchestration:** Attach a photo, voice note, or PDF; Reveila routes each modality to the best specialist (local or cloud) and synthesizes one cohesive answer.
+> 3️⃣ **Standing Rules That Actually Stick:** Tenant, User, and Space instructions persist across every turn and sync across devices—backed by deterministic safety guardrails.
+> 4️⃣ **One Natural-Language Control Plane:** Schedule exact reminders, run recurring document audits, and chat from the Aegin app, Microsoft Teams, WhatsApp, or Slack.
+> 5️⃣ **Enterprise Governance by Design:** Zero-trust Secret Vault, Human-in-the-Loop approvals, Kill Switch, and a tamper-evident Flight Recorder.
+>
+> Your AI shouldn’t need a passport—or a signal—to work for you.
+>
+> 🔗 Explore the architecture & User Guide: `<INSERT_GITHUB_OR_SITE_LINK>`
+>
+> `#AgenticAI #SovereignAI #EnterpriseAI #MultiModalAI #KotlinMultiplatform #LocalLLM #AIGovernance`
+
+---
+
+### B. X (Twitter) Launch Thread (5 Posts)
+
+**Post 1 (Hook):**
+> Your AI shouldn’t need a passport—or a signal. ✈️📱
+>
+> Meet **Aegin (powered by Reveila-Suite)**: a sovereign, multi-LLM AI assistant that runs offline on your phone, pairs with your Desktop GPU, and orchestrates specialized models for vision, audio, video & image gen in a single prompt.
+>
+> Here’s how it works 🧵👇
+
+**Post 2 (Multi-LLM Conductor + Specialists):**
+> No single LLM is best at everything.
+>
+> With Reveila’s **Conductor + Specialists** pattern, you can attach a photo + voice memo and ask for a redesigned concept image:
+> • Local Whisper transcribes your voice privately
+> • Vision specialist analyzes the photo
+> • Image-Gen specialist renders the preview
+> • Main Worker synthesizes one final response
+
+**Post 3 (Standing Instructions & Safety):**
+> Tired of repeating your rules every new chat?
+>
+> Tell Aegin once: *"Always format tasks as a numbered list"* or *"Never include adult topics."*
+>
+> Standing instructions persist across every turn, isolate cleanly per User/Tenant/Space, sync across your devices, and enforce safety rules deterministically.
+
+**Post 4 (Natural-Language Tasks + WhatsApp/Teams):**
+> Control everything in plain English—from Aegin, WhatsApp, Microsoft Teams, or Slack:
+>
+> • *"Remind me to call Dr. Smith Dec 3 at 2:30 PM"*
+> • *"Every Friday at 9 AM, summarize all invoices in my expenses folder and message me on Teams"*
+>
+> Reminders fire at the exact time and reply right back to the app you used.
+
+**Post 5 (CTA):**
+> Desktop Lead + Mobile Edge pairing over Wi-Fi & Tailscale. Zero-trust Secret Vault. HITL approvals. One-click Kill Switch.
+>
+> Start standalone on one device—or scale to a full enterprise cluster with the exact same engine.
+>
+> 📖 Docs & Repo: `<INSERT_LINK>`
+
+---
+
+### C. Product Hunt / Launch Directory Blurb
+* **Name:** Aegin by Reveila-Suite
+* **Tagline (60 chars):** Sovereign multi-LLM assistant for phone, desktop & chat apps
+* **Short Description:**
+  > Aegin is an offline-first, multi-LLM AI assistant and autonomous agent platform. Run private on-device AI, pair your phone with your Desktop GPU over Wi-Fi/Tailscale, orchestrate Vision/Audio/Video/Image-Gen specialists in one prompt, persist standing instructions across devices, and manage reminders & recurring tasks from Aegin, WhatsApp, Teams, or Slack.
+* **Top 5 Maker Highlights:**
+  1. **Offline-First & Private:** On-device GGUF + local Knowledge Vault with zero forced cloud lock-in.
+  2. **Multi-LLM Conductor + Specialists:** Combine the best model for each modality in one workflow.
+  3. **Standing Instructions That Sync:** Persistent personal/team rules with deterministic safety validation.
+  4. **Natural-Language Reminders & Tasks:** Exact date/time reminders + sandboxed recurring agent tasks.
+  5. **Works Where You Chat:** Native Assistant UI + bidirectional Teams, WhatsApp, Slack, and Email.
+
+---
+
+### D. 60-Second Demo Video / Reel Script
+* **0:00–0:10 (Hook — Airplane Mode):** Show phone in Airplane Mode. Ask Aegin to summarize a private expense folder in Knowledge Vault. *VO: "Most AI apps die the second you lose signal. Aegin doesn't."*
+* **0:10–0:25 (Multi-LLM Magic):** Attach a room photo + voice note: *"Give me 3 redesign ideas as a numbered list and generate a preview of Option 1."* Show Vision + Audio + Image-Gen specialists feeding one final numbered list + generated image. *VO: "Mix the best AI for vision, audio, and image generation—in one single prompt."*
+* **0:25–0:40 (WhatsApp / Teams + Exact Reminder):** Send a WhatsApp/Teams message: *"Remind me tomorrow at 9 AM to send the Q4 deck."* Show confirmation and proactive delivery. *VO: "Schedule exact reminders and recurring tasks in plain English from Aegin, WhatsApp, or Teams."*
+* **0:40–0:52 (Desktop Pairing & Governance):** Show Mobile paired with Desktop Lead Node + a quick flash of a Human-in-the-Loop approval card and Kill Switch. *VO: "Pair your phone with your Desktop GPU, sync your standing rules automatically, and stay 100% in control."*
+* **0:52–0:60 (Outro / CTA):** Logo + Tagline: *"Reveila-Suite & Aegin. Your AI Doesn't Need a Passport. Or a Signal."*
+
+---
+
+### E. Press Release / Blog Announcement Skeleton
+* **Headline:** *Reveila-Suite & Aegin Launch Sovereign Multi-LLM Agentic Platform Unifying On-Device AI, Multi-Modal Specialists, and Everyday Chat Apps*
+* **Subheadline:** *Built on pure Kotlin Multiplatform, the platform bridges offline mobile assistants, paired desktop GPU nodes, and governed enterprise fleets without vendor lock-in.*
+* **Lead Paragraph:** Summarize who/what/why using the **60-Second Pitch** above.
+* **Body Sections:** Pull any 3–4 blocks from **Section 2 (Core Value Pillars)** + the **Comparison Matrix (Section 3)**.
+* **Founder Quote Placeholder:**
+  > *"Users and enterprises shouldn’t have to choose between privacy, power, and convenience—or bet everything on a single AI vendor,"* said **Charles Lee**, Creator of Reveila-Suite. *"With Reveila and Aegin, your personal assistant runs locally when privacy matters, orchestrates specialist models when tasks get complex, and meets you right inside the apps you already use."*
+* **Boilerplate:**
+  > **About Reveila-Suite & Aegin:** Reveila-Suite is a cross-platform, multi-tenant Agentic AI Execution Fabric built on Clean Hexagonal Architecture and Kotlin Multiplatform. Its flagship application, Aegin, delivers sovereign AI assistance, persistent standing instructions, autonomous task orchestration, and governed multi-channel connectivity across Android, Desktop, and Enterprise Server environments.
+
+---
+
+## 5. Audience-Specific Messaging Angles
+
+| Target Audience | Lead With | Key Proof Points |
+| :--- | :--- | :--- |
+| **Individual Power Users & Privacy Advocates** | Offline-first AI, Desktop GPU pairing, WhatsApp reminders | No cloud lock-in, zero static IP (Wi-Fi + Tailscale), local Knowledge Vault, persistent personal instructions |
+| **Enterprise CISOs & Regulated IT (Healthcare / Finance)** | Sovereign governance, multi-tenant isolation, auditability | Locked tenant safety rules, `SecretManager` zero-trust injection, DLP redaction, HITL approvals, Kill Switch, Flight Recorder |
+| **Developers & AI Builders** | Pure KMP engine, modular tools, multi-LLM orchestration | Zero JVM-only AI SDK bloat (runs natively on Android), MCP-aligned tool discovery, extensible `ReveilaTool` & `LlmProvider` ports |

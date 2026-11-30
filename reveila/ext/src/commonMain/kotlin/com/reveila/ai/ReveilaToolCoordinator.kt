@@ -8,10 +8,7 @@ import com.reveila.safety.TraceContextHolder
 import com.reveila.system.concurrency.PlatformLock
 import com.reveila.system.io.PlatformFileSystem
 import com.reveila.system.platform.PlatformSystem
-import com.reveila.tools.KnowledgeVaultTool
 import com.reveila.tools.PendingToolAuthorizationView
-import com.reveila.tools.Terminal
-import com.reveila.tools.TerminalTool
 import com.reveila.tools.ToolActivityHub
 import com.reveila.tools.browser.CookieJar
 import com.reveila.tools.browser.PasswordManager
@@ -20,7 +17,18 @@ import com.reveila.tools.browser.VirtualBrowser
 import com.reveila.tools.browser.VirtualBrowserTool
 import com.reveila.tools.download.ResumableDownloadManager
 import com.reveila.tools.download.ResumableDownloadTool
+import com.reveila.tools.instructions.AgentInstructionTool
+import com.reveila.tools.multimodal.MultimodalSpecialistTool
+import com.reveila.tools.profile.UserProfileStore
+import com.reveila.tools.profile.UserProfileTool
 import com.reveila.tools.secrets.SecretManagerTool
+import com.reveila.tools.tasks.TaskSchedulerTool
+import com.reveila.tools.terminal.Terminal
+import com.reveila.tools.terminal.TerminalTool
+import com.reveila.tools.vault.KnowledgeVaultTool
+import com.reveila.tools.vault.VaultDocumentTool
+import com.reveila.tools.workflow.WorkflowPlanStore
+import com.reveila.tools.workflow.WorkflowPlanTool
 import com.reveila.util.Uuid
 import com.reveila.util.json.JsonUtil
 
@@ -36,6 +44,7 @@ class ReveilaToolCoordinator(
     private val knowledgeVaultProvider: () -> KnowledgeVault? = { null },
     private val instructionStoreProvider: () -> AgentInstructionStore? = { null },
     private val autonomousAgentProvider: () -> AutonomousAgent? = { null },
+    private val multimodalOrchestratorProvider: () -> MultimodalOrchestrator? = { null },
     private val tenantIdProvider: () -> String = { AgentInstruction.DEFAULT_TENANT_ID },
     private val auditLogger: (action: String, details: String) -> Unit = { _, _ -> }
 ) {
@@ -59,30 +68,81 @@ class ReveilaToolCoordinator(
         val message: String = ""
     )
 
+    data class PausedBrowserContinuation(
+        val sessionId: String,
+        val spaceId: String,
+        val actorId: String,
+        val preferredProviderName: String?,
+        val traceId: String,
+        val originalReasoning: String = "",
+        val pausedAtUrl: String = ""
+    )
+
     private val fs = PlatformFileSystem()
     private val lock = PlatformLock()
     private val pendingExecutions = mutableMapOf<String, PendingToolExecution>()
+    private var pausedBrowserContinuation: PausedBrowserContinuation? = null
+    private var activeSessionContext: Pair<String, String> = "main-space" to "default-session"
+    private var activeIdentityContext: Pair<String, String> = tenantIdProvider() to "local-user"
+
+    val workflowPlanStore: WorkflowPlanStore = WorkflowPlanStore(systemHome)
+    val userProfileStore: UserProfileStore = UserProfileStore(systemHome)
+
+    init {
+        // Clear any unfinished transient activities left over from a previous process / reinstall
+        // while preserving persistent vault credentials, user profile, instructions, and scheduled tasks.
+        workflowPlanStore.clearStaleActivePlans()
+        ToolActivityHub.clearWorkflowRun()
+        ToolActivityHub.setPendingAuthorization(null)
+        ToolActivityHub.clearInferenceStep()
+    }
+
+    fun recordPausedBrowserContinuation(continuation: PausedBrowserContinuation) {
+        lock.withLock {
+            pausedBrowserContinuation = continuation
+        }
+        workflowPlanStore.markWaitingForUser(
+            spaceId = continuation.spaceId,
+            sessionId = continuation.sessionId,
+            reason = "Waiting for user in Live Browser (${continuation.pausedAtUrl})"
+        )?.let { ToolActivityHub.updateWorkflowRun(it) }
+    }
+
+    fun consumePausedBrowserContinuation(): PausedBrowserContinuation? = lock.withLock {
+        val current = pausedBrowserContinuation
+        pausedBrowserContinuation = null
+        current
+    }
+
+    fun hasPausedBrowserContinuation(): Boolean = lock.withLock {
+        pausedBrowserContinuation != null
+    }
 
     val passwordManager: PasswordManager = PasswordManager.createDefault(systemHome)
     val virtualBrowser: VirtualBrowser = VirtualBrowser().apply {
         passwordManager = this@ReveilaToolCoordinator.passwordManager
         defaultSearchUrlTemplate = loadPersistedSearchUrlTemplate()
         onPageChangedCallback = { page, actionDesc ->
+            val userOwned = ToolActivityHub.isBrowserUserControlled()
             ToolActivityHub.updateBrowserPage(
                 page = page,
                 actionDescription = actionDesc,
-                waitingForUser = takeoverState != null,
-                takeoverReason = takeoverState?.reason.orEmpty(),
-                takeoverMessage = takeoverState?.message.orEmpty()
+                waitingForUser = if (userOwned) false else takeoverState != null,
+                takeoverReason = if (userOwned) "" else takeoverState?.reason.orEmpty(),
+                takeoverMessage = if (userOwned) "" else takeoverState?.message.orEmpty()
             )
         }
         onTakeoverCallback = { takeover ->
-            ToolActivityHub.setBrowserControl(
-                owner = "AGENT",
-                waitingForUser = true,
-                reason = takeover.reason,
-                message = takeover.message
-            )
+            // Never steal control back to AGENT when the user is already manually controlling the browser.
+            if (!ToolActivityHub.isBrowserUserControlled()) {
+                ToolActivityHub.setBrowserControl(
+                    owner = "AGENT",
+                    waitingForUser = true,
+                    reason = takeover.reason,
+                    message = takeover.message,
+                    url = takeover.currentUrl
+                )
+            }
         }
     }
 
@@ -113,10 +173,12 @@ class ReveilaToolCoordinator(
                 "defaultSearchUrl" to current,
                 "presets" to listOf(
                     mapOf("id" to "auto", "label" to "Smart Auto (News RSS + DuckDuckGo)", "url" to ""),
+                    mapOf("id" to "google", "label" to "Google Search", "url" to "https://www.google.com/search?q={query}"),
+                    mapOf("id" to "bing", "label" to "Bing Web Search", "url" to VirtualBrowser.DEFAULT_BING_SEARCH_TEMPLATE),
+                    mapOf("id" to "brave", "label" to "Brave Search", "url" to "https://search.brave.com/search?q={query}"),
                     mapOf("id" to "duckduckgo", "label" to "DuckDuckGo HTML", "url" to VirtualBrowser.DEFAULT_DUCKDUCKGO_TEMPLATE),
                     mapOf("id" to "google_news", "label" to "Google News RSS", "url" to VirtualBrowser.DEFAULT_GOOGLE_NEWS_RSS_TEMPLATE),
-                    mapOf("id" to "bing_news", "label" to "Bing News RSS", "url" to VirtualBrowser.DEFAULT_BING_NEWS_RSS_TEMPLATE),
-                    mapOf("id" to "bing", "label" to "Bing Web Search", "url" to VirtualBrowser.DEFAULT_BING_SEARCH_TEMPLATE)
+                    mapOf("id" to "bing_news", "label" to "Bing News RSS", "url" to VirtualBrowser.DEFAULT_BING_NEWS_RSS_TEMPLATE)
                 )
             )
         )
@@ -174,7 +236,7 @@ class ReveilaToolCoordinator(
         browserProvider = { virtualBrowser }
     )
     val knowledgeVaultTool = KnowledgeVaultTool(knowledgeVaultProvider)
-    val vaultDocumentTool = com.reveila.tools.VaultDocumentTool(
+    val vaultDocumentTool = VaultDocumentTool(
         vaultRootProvider = { fs.resolve(systemHome, "vault") },
         extraAllowedRootsProvider = { knowledgeVaultProvider()?.getSearchScope().orEmpty() }
     )
@@ -185,21 +247,35 @@ class ReveilaToolCoordinator(
     val enterpriseChannelTool = com.reveila.channels.EnterpriseChannelTool(
         hubProvider = { enterpriseChannelHub }
     )
-    val agentInstructionTool = com.reveila.tools.AgentInstructionTool(
+    val agentInstructionTool = AgentInstructionTool(
         storeProvider = instructionStoreProvider
     )
-    val taskSchedulerTool = com.reveila.tools.TaskSchedulerTool(
+    val taskSchedulerTool = TaskSchedulerTool(
         autonomousAgentProvider = autonomousAgentProvider
+    )
+    val multimodalSpecialistTool = MultimodalSpecialistTool(
+        orchestratorProvider = multimodalOrchestratorProvider
+    )
+    val workflowPlanTool = WorkflowPlanTool(
+        store = workflowPlanStore,
+        sessionContextProvider = { activeSessionContext }
+    )
+    val userProfileTool = UserProfileTool(
+        store = userProfileStore,
+        identityProvider = { activeIdentityContext }
     )
 
     private val toolsByName: MutableMap<String, ReveilaTool> by lazy {
         linkedMapOf(
             virtualBrowserTool.getName() to virtualBrowserTool,
+            workflowPlanTool.getName() to workflowPlanTool,
+            userProfileTool.getName() to userProfileTool,
             knowledgeVaultTool.getName() to knowledgeVaultTool,
             vaultDocumentTool.getName() to vaultDocumentTool,
             enterpriseChannelTool.getName() to enterpriseChannelTool,
             agentInstructionTool.getName() to agentInstructionTool,
             taskSchedulerTool.getName() to taskSchedulerTool,
+            multimodalSpecialistTool.getName() to multimodalSpecialistTool,
             downloadTool.getName() to downloadTool,
             terminalTool.getName() to terminalTool,
             secretManagerTool.getName() to secretManagerTool,
@@ -239,6 +315,9 @@ class ReveilaToolCoordinator(
             "password", "passwords", "passwordmanager" -> "password_manager"
             "instructions", "standing_instructions", "user_instructions", "remember", "memory_rules", "agent_instructions" -> "manage_instructions"
             "tasks", "task_scheduler", "schedule_task", "reminder", "reminders", "remind", "create_reminder", "schedule" -> "manage_tasks"
+            "generate_image", "create_image", "analyze_media", "analyze_image", "transcribe_audio", "analyze_video", "text_to_speech", "media_specialist" -> "multimodal_specialist"
+            "plan", "workflow", "checklist", "multi_step", "workflow_checklist" -> "workflow_plan"
+            "profile", "ask_user", "prompt_user", "user_info", "form_memory" -> "user_profile"
             else -> clean
         }
     }
@@ -408,7 +487,9 @@ class ReveilaToolCoordinator(
             "schedule a ", "every day at", "every morning", "every week", "every monday",
             "every tuesday", "every wednesday", "every thursday", "every friday",
             "my tasks", "my reminders", "list tasks", "list reminders",
-            "pause task", "resume task", "cancel task", "cancel reminder", "delete task", "delete reminder"
+            "pause task", "resume task", "cancel task", "cancel reminder", "delete task", "delete reminder",
+            "generate an image", "generate image", "create an image", "draw a ", "analyze this photo",
+            "analyze image", "transcribe audio", "analyze video", "convert to speech", "text to speech"
         )
         if (toolKeywords.any { lower.contains(it) }) return true
         val vault = knowledgeVaultProvider()
@@ -535,6 +616,8 @@ class ReveilaToolCoordinator(
         val readOnly = isReadOnlyAction(toolName, action)
         val sm = secretManagerProvider()
         val traceId = session.parentTraceId ?: TraceContextHolder.getTraceId() ?: Uuid.randomUuid()
+        activeSessionContext = session.spaceId to session.sessionId
+        activeIdentityContext = tenantIdProvider() to actorId.ifBlank { "local-user" }
 
         val credInfo = inspectMissingCredentials(toolName, action, args, sm)
         val hasGrant = readOnly || (sm?.hasToolPermission(toolName, scope) == true)
@@ -543,11 +626,36 @@ class ReveilaToolCoordinator(
             val requestId = "auth-${Uuid.randomUuid().take(10)}"
             val title = buildFriendlyAuthTitle(toolName, action, args, credInfo)
             val preview = buildCommandPreview(toolName, action, args)
-            val reason = if (credInfo.missing) {
-                "Credentials required for ${credInfo.domain.ifBlank { credInfo.secretKey }} before [$toolName:$action] can proceed."
-            } else {
-                "Authorization required for AI agent to run [$toolName:$action] ($scope)."
+            val reason = when {
+                credInfo.missing && credInfo.type == "USER_INPUT" -> {
+                    (args["question"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        ?: "Please enter '${credInfo.secretKey.replace('_', ' ')}' to continue."
+                }
+                credInfo.missing && credInfo.type == "WEBSITE_LOGIN" -> {
+                    "Enter your ${credInfo.domain} credentials to save encrypted and sign in."
+                }
+                credInfo.missing -> {
+                    "Enter the secret value for '${credInfo.secretKey}' to continue."
+                }
+                toolName == "virtual_browser" && action == "submit" -> {
+                    val host = scope.substringAfter(':', "this website")
+                    "Allow Aegin to submit this form on $host?"
+                }
+                toolName == "terminal" -> {
+                    "Allow Aegin to run this script on your device?"
+                }
+                toolName == "resumable_download" -> {
+                    "Allow Aegin to download this file?"
+                }
+                else -> {
+                    "Allow Aegin to run $toolName ($action)?"
+                }
             }
+            workflowPlanStore.markWaitingForUser(
+                spaceId = session.spaceId,
+                sessionId = session.sessionId,
+                reason = title
+            )?.let { ToolActivityHub.updateWorkflowRun(it) }
             val view = PendingToolAuthorizationView(
                 requestId = requestId,
                 traceId = traceId,
@@ -667,7 +775,7 @@ class ReveilaToolCoordinator(
                 username = username.trim(),
                 description = "Website login for ${pending.view.credentialDomain}"
             )
-        } else if (secretKey.isNotBlank() && secretValue.isNotBlank()) {
+        } else if (pending.view.credentialType != "USER_INPUT" && secretKey.isNotBlank() && secretValue.isNotBlank()) {
             sm?.storeSecretWithMetadata(
                 key = secretKey.trim(),
                 value = secretValue,
@@ -678,6 +786,13 @@ class ReveilaToolCoordinator(
 
         @Suppress("UNCHECKED_CAST")
         val mutableArgs = ((pending.toolCallObj["arguments"] as? Map<String, Any?>)?.toMutableMap() ?: mutableMapOf())
+        if (pending.view.credentialType == "USER_INPUT") {
+            val answerVal = secretValue.trim().ifBlank { username.trim() }
+            if (answerVal.isNotBlank()) {
+                mutableArgs["providedValue"] = answerVal
+            }
+            mutableArgs["saveForLater"] = (normDecision != "APPROVE_ONCE_NO_SAVE")
+        }
         if (pending.view.toolName == "terminal" && editedScript.isNotBlank()) {
             if (mutableArgs.containsKey("command") && !mutableArgs.containsKey("script")) {
                 mutableArgs["command"] = editedScript
@@ -685,6 +800,12 @@ class ReveilaToolCoordinator(
                 mutableArgs["script"] = editedScript
             }
         }
+        activeSessionContext = pending.spaceId to pending.sessionId
+        activeIdentityContext = tenantIdProvider() to pending.actorId.ifBlank { approverId }
+        workflowPlanStore.markResumed(
+            spaceId = pending.spaceId,
+            sessionId = pending.sessionId
+        )?.let { ToolActivityHub.updateWorkflowRun(it) }
 
         auditLogger(
             "TOOL_AUTHORIZATION_GRANTED",
@@ -719,6 +840,16 @@ class ReveilaToolCoordinator(
     // Interactive User Takeover & Live Window Actions
     // ─────────────────────────────────────────────────────────────────────────
 
+    fun cancelActiveWorkflow(spaceId: String = "", sessionId: String = ""): String {
+        val (curSpace, curSession) = activeSessionContext
+        val targetSpace = spaceId.ifBlank { curSpace }
+        val targetSession = sessionId.ifBlank { curSession }
+        workflowPlanStore.clearPlan(targetSpace, targetSession)
+        consumePausedBrowserContinuation()
+        ToolActivityHub.clearWorkflowRun()
+        return ToolActivityHub.getSnapshotJson()
+    }
+
     fun handleBrowserUserAction(
         action: String,
         url: String = "",
@@ -732,12 +863,13 @@ class ReveilaToolCoordinator(
         return try {
             when (act) {
                 "takeover", "take_over" -> {
+                    virtualBrowser.clearTakeoverState()
                     ToolActivityHub.setBrowserControl(owner = "USER", waitingForUser = false)
                     ToolActivityHub.getSnapshotJson()
                 }
                 "return_control", "resume_agent" -> {
-                    if (url.isNotBlank() || cookieHeader.isNotBlank() || rawHtml.isNotBlank()) {
-                        val effectiveUrl = url.ifBlank { virtualBrowser.getCurrentPage()?.url ?: "" }
+                    val effectiveUrl = url.trim().ifBlank { virtualBrowser.getCurrentPage()?.url ?: "" }
+                    if (effectiveUrl.isNotBlank() || cookieHeader.isNotBlank() || rawHtml.isNotBlank()) {
                         if (effectiveUrl.isNotBlank()) {
                             virtualBrowser.updateFromLiveWebView(
                                 url = effectiveUrl,
@@ -746,13 +878,12 @@ class ReveilaToolCoordinator(
                                 resumeControl = true
                             )
                         }
-                    } else if (virtualBrowser.getCurrentPage() != null) {
-                        virtualBrowser.updateFromLiveWebView(
-                            url = virtualBrowser.getCurrentPage()!!.url,
-                            resumeControl = true
-                        )
                     }
-                    ToolActivityHub.setBrowserControl(owner = "AGENT", waitingForUser = false)
+                    ToolActivityHub.setBrowserControl(
+                        owner = "AGENT",
+                        waitingForUser = false,
+                        url = effectiveUrl
+                    )
                     ToolActivityHub.getSnapshotJson()
                 }
                 "sync_webview" -> {
@@ -878,6 +1009,79 @@ class ReveilaToolCoordinator(
                 val ok = sm?.revokeToolPermission(key, domain.ifBlank { "*" }) ?: false
                 JsonUtil.toJsonString(mapOf("revoked" to ok, "permissions" to sm?.listToolPermissions().orEmpty()))
             }
+            "store_credential" -> {
+                val rawUrl = domain.trim()
+                val extractedDomain = if (rawUrl.isNotBlank()) {
+                    CookieJar.extractDomain(rawUrl).ifBlank { rawUrl.substringAfter("://").substringBefore('/').trim() }
+                } else {
+                    ""
+                }
+                val normCategory = category.trim().uppercase().ifBlank { "WEBSITE_LOGIN" }
+                if (value.isBlank()) {
+                    return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "Password or API key value is required."))
+                }
+                if (normCategory == "WEBSITE_LOGIN") {
+                    if (extractedDomain.isBlank()) {
+                        return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "A valid URL or URI is required for login credentials."))
+                    }
+                    if (username.isBlank()) {
+                        return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "Username is required for login credentials."))
+                    }
+                    passwordManager.saveCredential(
+                        domain = extractedDomain,
+                        username = username.trim(),
+                        password = value,
+                        loginUrl = rawUrl
+                    )
+                    val resolvedKey = key.trim().ifBlank { "web:$extractedDomain" }
+                    sm?.storeSecretWithMetadata(
+                        key = resolvedKey,
+                        value = value,
+                        category = "WEBSITE_LOGIN",
+                        domain = extractedDomain,
+                        username = username.trim(),
+                        description = "Saved login credential for $rawUrl"
+                    )
+                    auditLogger("VAULT_CREDENTIAL_SAVED", "type=WEBSITE_LOGIN domain=$extractedDomain key=$resolvedKey")
+                    JsonUtil.toJsonString(
+                        mapOf(
+                            "ok" to true,
+                            "type" to "WEBSITE_LOGIN",
+                            "domain" to extractedDomain,
+                            "url" to rawUrl,
+                            "username" to username.trim(),
+                            "secretKey" to resolvedKey,
+                            "secretRef" to "SEC:$resolvedKey",
+                            "message" to "Saved encrypted login for $extractedDomain to Password Vault."
+                        )
+                    )
+                } else {
+                    val safeSlug = extractedDomain.ifBlank { "custom" }
+                        .lowercase()
+                        .replace(Regex("[^a-z0-9._-]"), "_")
+                    val resolvedKey = key.trim().ifBlank { "api:$safeSlug" }
+                    sm?.storeSecretWithMetadata(
+                        key = resolvedKey,
+                        value = value,
+                        category = normCategory,
+                        domain = extractedDomain,
+                        username = username.trim(),
+                        description = if (rawUrl.isNotBlank()) "API key linked to $rawUrl" else "Saved API key"
+                    )
+                    auditLogger("VAULT_CREDENTIAL_SAVED", "type=$normCategory domain=$extractedDomain key=$resolvedKey")
+                    JsonUtil.toJsonString(
+                        mapOf(
+                            "ok" to true,
+                            "type" to normCategory,
+                            "domain" to extractedDomain,
+                            "url" to rawUrl,
+                            "secretKey" to resolvedKey,
+                            "secretRef" to "SEC:$resolvedKey",
+                            "message" to "Saved encrypted API key ($resolvedKey) to Secret Vault."
+                        )
+                    )
+                }
+            }
             "store" -> {
                 secretManagerTool.execute(
                     mapOf(
@@ -960,6 +1164,19 @@ class ReveilaToolCoordinator(
             }
         }
 
+        if (toolName == "user_profile" && action in setOf("ask_user", "prompt_user")) {
+            val provided = (args["providedValue"] as? String)?.trim().orEmpty()
+            if (provided.isBlank()) {
+                val fieldKey = (args["fieldKey"] as? String ?: args["key"] as? String)?.trim().orEmpty()
+                    .ifBlank { "user_answer" }
+                val (tenantId, userId) = activeIdentityContext
+                val saved = userProfileStore.getField(fieldKey, tenantId = tenantId, userId = userId)
+                if (saved.isNullOrBlank()) {
+                    return CredentialCheckResult(missing = true, type = "USER_INPUT", secretKey = fieldKey)
+                }
+            }
+        }
+
         return CredentialCheckResult(missing = false)
     }
 
@@ -983,6 +1200,13 @@ class ReveilaToolCoordinator(
             args.containsKey("prompt") || args.containsKey("message") -> "create_task"
             else -> "list"
         }
+        "workflow_plan" -> if (args.containsKey("steps") || args.containsKey("goal")) "create_plan" else "get_plan"
+        "user_profile" -> when {
+            args.containsKey("question") -> "ask_user"
+            args.containsKey("fields") -> "save_fields"
+            args.containsKey("value") -> "save_field"
+            else -> "get_profile"
+        }
         else -> "status"
     }
 
@@ -990,7 +1214,15 @@ class ReveilaToolCoordinator(
         "knowledge_vault" -> true
         "manage_instructions" -> true
         "manage_tasks" -> true
-        "virtual_browser" -> action in setOf("snapshot", "status", "read")
+        "multimodal_specialist" -> true
+        "workflow_plan" -> true
+        "user_profile" -> true
+        "virtual_browser" -> action in setOf(
+            "navigate", "open", "goto", "search", "web_search", "find",
+            "click", "type", "fill", "back", "reload", "refresh",
+            "login", "autofill", "signin", "inject_login",
+            "snapshot", "status", "read", "request_takeover", "handoff", "escalate"
+        )
         "resumable_download" -> action in setOf("status", "check_storage", "list_incomplete")
         "terminal" -> action == "status"
         "secret_manager" -> action in setOf("list", "all", "has", "check", "exists", "list_permissions", "permissions")
@@ -1032,18 +1264,22 @@ class ReveilaToolCoordinator(
         credInfo: CredentialCheckResult
     ): String {
         if (credInfo.missing) {
-            return if (credInfo.type == "WEBSITE_LOGIN") {
-                "Sign-In Credentials Needed (${credInfo.domain})"
-            } else {
-                "Secret Required (${credInfo.secretKey})"
+            return when (credInfo.type) {
+                "WEBSITE_LOGIN" -> "Sign-In Credentials Needed (${credInfo.domain})"
+                "USER_INPUT" -> {
+                    val label = credInfo.secretKey.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                    "Input Needed: $label"
+                }
+                else -> "Secret Required (${credInfo.secretKey})"
             }
         }
         return when (toolName) {
             "terminal" -> "Run Script on Device"
             "virtual_browser" -> when (action) {
-                "login", "autofill", "signin" -> "Browser Login on ${args["domain"] ?: args["url"] ?: "website"}"
-                "search", "web_search", "find" -> "Search Web: ${args["query"] ?: args["q"] ?: "web search"}"
-                else -> "Browse Web: ${args["url"] ?: action}"
+                "login", "autofill", "signin" -> "Sign into ${args["domain"] ?: args["url"] ?: "website"}"
+                "submit" -> "Submit form on ${CookieJar.extractDomain((args["url"] ?: virtualBrowser.getCurrentPage()?.url ?: "").toString()).ifBlank { "website" }}"
+                "search", "web_search", "find" -> "Search: ${args["query"] ?: args["q"] ?: "web"}"
+                else -> "Open ${args["url"] ?: action}"
             }
             "resumable_download" -> "Download File (${action})"
             "secret_manager" -> "Secret Vault Action ($action)"
@@ -1139,6 +1375,15 @@ class ReveilaToolCoordinator(
                 "requiresApproval" to mapOf("type" to "boolean"),
                 "replyChannel" to mapOf("type" to "string"),
                 "replyTarget" to mapOf("type" to "string")
+            )
+            "multimodal_specialist" -> mapOf(
+                "action" to mapOf("type" to "string"),
+                "capability" to mapOf("type" to "string"),
+                "prompt" to mapOf("type" to "string"),
+                "filePath" to mapOf("type" to "string"),
+                "url" to mapOf("type" to "string"),
+                "mimeType" to mapOf("type" to "string"),
+                "provider" to mapOf("type" to "string")
             )
             else -> mapOf(
                 "action" to mapOf("type" to "string"),

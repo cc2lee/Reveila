@@ -12,4 +12,6 @@ interface LlmProvider {
         if (supported.isEmpty()) return false
         return supported.any { it.equals(intentCategory.trim(), ignoreCase = true) }
     }
+    fun getCapabilities(): Set<ModelCapability> = setOf(ModelCapability.TEXT_REASONING)
+    fun supportsCapability(capability: ModelCapability): Boolean = getCapabilities().contains(capability)
 }

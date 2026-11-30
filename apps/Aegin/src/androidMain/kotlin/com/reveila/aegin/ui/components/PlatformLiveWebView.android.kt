@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.reveila.aegin.bridge.BrowserLiveState
+import com.reveila.aegin.bridge.PlatformEngineBridge
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.tools.browser.HtmlParser
 
@@ -132,13 +134,13 @@ actual fun PlatformLiveWebView(
             onCapturedForReturn(state.url, "", state.rawHtml)
             return@LaunchedEffect
         }
-        val activeUrl = wv.url ?: state.url
-        val cookies = try {
-            CookieManager.getInstance().getCookie(activeUrl).orEmpty()
+        try {
+            CookieManager.getInstance().flush()
         } catch (_: Exception) {
-            ""
         }
-        wv.evaluateJavascript("(function(){return document.documentElement ? document.documentElement.outerHTML : '';})();") { resultJson ->
+        val fallbackUrl = wv.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: state.url
+        val captureJs = "(function(){try{return JSON.stringify({url:window.location.href||'',html:(document.documentElement?document.documentElement.outerHTML:'').slice(0,24000)});}catch(e){return JSON.stringify({url:window.location.href||'',html:''});}})();"
+        wv.evaluateJavascript(captureJs) { resultJson ->
             val unescaped = if (resultJson != null && resultJson.startsWith("\"") && resultJson.endsWith("\"") && resultJson.length >= 2) {
                 resultJson.substring(1, resultJson.length - 1)
                     .replace("\\u003C", "<")
@@ -151,7 +153,25 @@ actual fun PlatformLiveWebView(
             } else {
                 ""
             }
-            onCapturedForReturn(activeUrl, cookies, unescaped.ifBlank { state.rawHtml })
+            var capturedUrl = fallbackUrl
+            var capturedHtml = ""
+            if (unescaped.startsWith("{")) {
+                val urlMatch = Regex("\"url\":\"([^\"]+)\"").find(unescaped)
+                val parsedUrl = urlMatch?.groupValues?.getOrNull(1)?.replace("\\/", "/")?.trim().orEmpty()
+                if (parsedUrl.startsWith("http://") || parsedUrl.startsWith("https://")) {
+                    capturedUrl = parsedUrl
+                }
+                val htmlIdx = unescaped.indexOf("\"html\":\"")
+                if (htmlIdx >= 0 && unescaped.endsWith("\"}")) {
+                    capturedHtml = unescaped.substring(htmlIdx + 8, unescaped.length - 2)
+                }
+            }
+            val cookies = try {
+                CookieManager.getInstance().getCookie(capturedUrl).orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            onCapturedForReturn(capturedUrl, cookies, capturedHtml)
         }
     }
 
@@ -172,6 +192,19 @@ actual fun PlatformLiveWebView(
         return
     }
 
+    val sharedDriver = remember(isMiniPreview) {
+        if (!isMiniPreview) PlatformEngineBridge.getLiveBrowserDriver() else null
+    }
+    DisposableEffect(sharedDriver) {
+        sharedDriver?.uiProgressListener = { p -> loadProgress = p }
+        onDispose {
+            sharedDriver?.uiProgressListener = null
+            if (sharedDriver != null) {
+                (webViewRef?.parent as? android.view.ViewGroup)?.removeView(webViewRef)
+            }
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         if (loadProgress in 1..99) {
             LinearProgressIndicator(
@@ -186,7 +219,8 @@ actual fun PlatformLiveWebView(
                 .weight(1f)
                 .fillMaxWidth(),
             factory = { ctx ->
-                WebView(ctx).apply {
+                val shared = sharedDriver?.getOrCreateSharedWebViewForUi()
+                val wv = shared ?: WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.useWideViewPort = true
@@ -216,8 +250,9 @@ actual fun PlatformLiveWebView(
                             return false
                         }
                     }
-                    webViewRef = this
                 }
+                webViewRef = wv
+                wv
             },
             update = { wv ->
                 webViewRef = wv
@@ -233,6 +268,9 @@ actual fun PlatformLiveWebView(
 
                 val inlineHtml = resolveRenderedHtmlIfFeedOrLocal(state)
                 val sig = "${state.url}|${state.updatedAtMs}|${state.rawHtml.hashCode()}|${inlineHtml != null}"
+                fun normalizeForCompare(u: String?): String =
+                    u.orEmpty().trim().substringBefore('#').trimEnd('/').lowercase()
+                val sameLivePage = state.url.isNotBlank() && normalizeForCompare(wv.url) == normalizeForCompare(state.url)
                 if (sig != lastLoadedSignature && !isInteractive) {
                     lastLoadedSignature = sig
                     if (inlineHtml != null) {
@@ -240,7 +278,7 @@ actual fun PlatformLiveWebView(
                             wv.setInitialScale(0)
                         }
                         wv.loadDataWithBaseURL(state.url.ifBlank { "https://localhost" }, inlineHtml, "text/html", "utf-8", null)
-                    } else if (state.url.isNotBlank() && wv.url != state.url) {
+                    } else if (state.url.isNotBlank() && !sameLivePage) {
                         if (isMiniPreview) {
                             wv.setInitialScale(55)
                         }

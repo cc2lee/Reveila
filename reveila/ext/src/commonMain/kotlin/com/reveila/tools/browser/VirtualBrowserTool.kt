@@ -15,6 +15,7 @@ class VirtualBrowserTool(
     override fun getDescription(): String {
         return """
             PRIMARY tool for all web searches, news briefs, headlines, weather, and reading/interacting with web pages in the background. Always prefer this tool over terminal for any online lookup.
+            IMPORTANT: When the user explicitly names a website or URL (e.g., "open weather.com and check Toronto"), ALWAYS call `navigate` to that website first rather than substituting a generic `search`.
             Commands:
             - search: { "action": "search", "query": "latest technology news", "search_url": "optional custom search URL or template with {query}" } (searches the web and returns result links and snippets)
             - navigate: { "action": "navigate", "url": "https://example.com" }
@@ -81,7 +82,8 @@ class VirtualBrowserTool(
                     val autoSubmit = (args["submit"] as? Boolean) ?: (args["auto_submit"] as? Boolean) ?: true
                     val formTarget = (args["form"] as? String) ?: (args["target"] as? String)
                     browser.autofillLogin(domain, formTarget, autoSubmit)
-                    "Credentials securely auto-filled and submitted.\n\n" + browser.getPageSnapshotForLlm()
+                    val outcome = browser.lastLoginOutcomeMessage.ifBlank { "Credentials securely auto-filled and submitted." }
+                    "$outcome\n\n" + browser.getPageSnapshotForLlm()
                 }
 
                 "back" -> {
@@ -102,7 +104,9 @@ class VirtualBrowserTool(
                         TakeoverReason.MANUAL_TAKEOVER
                     }
                     val message = (args["message"] as? String) ?: "User takeover requested by autonomous browser agent."
-                    val state = browser.requestUserTakeover(reason, message)
+                    val targetUrl = (args["url"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        ?: (args["domain"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+                    val state = browser.requestUserTakeover(reason, message, targetUrl)
                     "USER TAKEOVER INITIATED:\nStatus: ${state.status}\nReason: ${state.reason}\nMessage: ${state.message}\nCurrent URL: ${state.currentUrl}\nSession ID: ${state.activeSessionId}"
                 }
 

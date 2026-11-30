@@ -6,6 +6,7 @@ open class LlmResponse {
     var usage: Usage? = null
     var toolCalls: List<ToolCall>? = null
     var requestId: String? = null
+    var attachments: List<MediaAttachment> = emptyList()
 
     constructor()
 
@@ -14,12 +15,14 @@ open class LlmResponse {
         finishReason: String?,
         usage: Usage?,
         toolCalls: List<ToolCall>?,
-        requestId: String?
+        requestId: String?,
+        attachments: List<MediaAttachment> = emptyList()
     ) {
         this.content = content
         this.finishReason = finishReason
         this.usage = usage
         this.toolCalls = toolCalls
         this.requestId = requestId
+        this.attachments = attachments
     }
 }

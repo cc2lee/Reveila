@@ -30,9 +30,9 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addCorsMappings(@NonNull CorsRegistry registry) {
-        // ADR: Allow cross-origin requests from the Vue development server (port 5173)
+        // Allow cross-origin requests from local Aegin WasmJS dev servers
         registry.addMapping("/api/**")
-                .allowedOrigins("http://localhost:5173")
+                .allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*")
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
                 .allowCredentials(true);
@@ -48,22 +48,26 @@ public class WebConfig implements WebMvcConfigurer {
         if (systemHome == null) {
             systemHome = System.getenv("REVEILA_HOME");
         }
-        
+
         java.nio.file.Path webDistPath;
         if (systemHome != null) {
-            // Priority 1: Check for 'web' folder in Reveila Home
+            // Priority 1: Check for 'web' folder in Reveila Home (external override)
             webDistPath = java.nio.file.Path.of(String.valueOf(systemHome)).resolve("web").toAbsolutePath().normalize();
             if (!java.nio.file.Files.exists(webDistPath)) {
-                // Priority 2: Fallback to development source tree
-                webDistPath = java.nio.file.Path.of(String.valueOf(systemHome)).resolve("../../web/vue-project/dist/").toAbsolutePath().normalize();
+                // Priority 2: Fallback to Aegin WasmJS production build in development tree
+                webDistPath = java.nio.file.Path.of(String.valueOf(systemHome))
+                        .resolve("../../apps/Aegin/build/dist/wasmJs/productionExecutable/")
+                        .toAbsolutePath().normalize();
             }
         } else {
-            // Ultimate Fallback
-            webDistPath = java.nio.file.Path.of("./web/vue-project/dist/").toAbsolutePath().normalize();
+            // Development fallback
+            webDistPath = java.nio.file.Path.of("./apps/Aegin/build/dist/wasmJs/productionExecutable/")
+                    .toAbsolutePath().normalize();
         }
 
+        // Priority 3: Bundled Aegin WasmJS static assets packaged inside the Spring Boot JAR (classpath:/static/)
         registry.addResourceHandler("/**")
-                .addResourceLocations("file:" + webDistPath.toString() + "/")
+                .addResourceLocations("file:" + webDistPath.toString() + "/", "classpath:/static/")
                 .setCachePeriod(0)
                 .resourceChain(true);
     }

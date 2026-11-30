@@ -92,7 +92,9 @@ import com.reveila.aegin.ui.components.LargeDownloadTakeoverDialog
 import com.reveila.aegin.ui.components.LargeTerminalTakeoverDialog
 import com.reveila.aegin.ui.components.LiveToolMiniCardsPanel
 import com.reveila.aegin.ui.components.MiniBrowserCard
+import com.reveila.aegin.ui.components.CredentialVaultInputDialog
 import com.reveila.aegin.ui.components.VaultScopeSelectorDialog
+import com.reveila.aegin.ui.components.ActiveWorkflowChecklistBanner
 import com.reveila.aegin.ui.components.WaitingForUserBanner
 import com.reveila.aegin.ui.mascot.AeginMascotMode
 import com.reveila.aegin.ui.mascot.AeginRobotDogMascot
@@ -175,6 +177,7 @@ fun HomeScreen(
     var initializedTaskEvents by remember { mutableStateOf(false) }
 
     var showSummarizeScopeDialog by remember { mutableStateOf(false) }
+    var showCredentialVaultDialog by remember { mutableStateOf(false) }
     var vaultScopeDialogMode by remember { mutableStateOf("SUMMARIZE") } // "SUMMARIZE" | "ANALYZE" | "PIN"
     var pinnedVaultScopePaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var pinnedVaultScopeLabels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1311,6 +1314,18 @@ fun HomeScreen(
         }
 
         // ─────────────────────────────────────────────────────────────────────
+        // 3.55. ACTIVE MULTI-STEP WORKFLOW CHECKLIST
+        // ─────────────────────────────────────────────────────────────────────
+        ActiveWorkflowChecklistBanner(
+            workflow = toolSnapshot.workflow,
+            onCancelWorkflow = {
+                scope.launch {
+                    toolSnapshot = AeginBridge.cancelActiveWorkflow(spaceId = normalizedSpaceId)
+                }
+            }
+        )
+
+        // ─────────────────────────────────────────────────────────────────────
         // 3.6. HIGH-VISIBILITY WAITING FOR USER INPUT / AUTHORIZATION BANNER
         // ─────────────────────────────────────────────────────────────────────
         WaitingForUserBanner(
@@ -1349,18 +1364,33 @@ fun HomeScreen(
                     }
                 }
             },
-            onOpenBrowserWindow = { activeLargeWindow = ActiveLargeToolWindow.BROWSER },
+            onOpenBrowserWindow = {
+                activeLargeWindow = ActiveLargeToolWindow.BROWSER
+                scope.launch {
+                    toolSnapshot = if (toolSnapshot.browser.waitingForUser) {
+                        AeginBridge.browserUserAction("takeover")
+                    } else {
+                        AeginBridge.getToolActivitySnapshot()
+                    }
+                }
+            },
             onOpenTerminalWindow = { activeLargeWindow = ActiveLargeToolWindow.TERMINAL }
         )
 
         // ─────────────────────────────────────────────────────────────────────
         // 4. CONVERSATION STREAM + MUSE-INSPIRED HERO EMPTY STATE
         // ─────────────────────────────────────────────────────────────────────
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .widthIn(max = 820.dp)
+                .fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1370,44 +1400,60 @@ fun HomeScreen(
                 val isSummary = msg.sender == "summary"
 
                 if (isSummary) {
-                    // Compacted Earlier Conversation Summary Banner
+                    // Collapsible Earlier Conversation Summary Banner (collapsed by default)
+                    var summaryExpanded by remember(msg.id) { mutableStateOf(false) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(theme.cardAlt.copy(alpha = 0.72f))
                             .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            .clickable { summaryExpanded = !summaryExpanded }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            AeginVectorIcon(
-                                type = AeginIconType.SPARKLES,
-                                tint = theme.cyan,
-                                size = 13.dp
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AeginVectorIcon(
+                                    type = AeginIconType.SPARKLES,
+                                    tint = theme.cyan,
+                                    size = 13.dp
+                                )
+                                Text(
+                                    text = "Earlier Conversation Summary",
+                                    color = theme.cyan,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
                             Text(
-                                text = "Earlier Conversation Summary",
-                                color = theme.cyan,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                text = if (summaryExpanded) "▾" else "▸",
+                                color = theme.subText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        FormattedChatText(
-                            text = msg.text,
-                            baseColor = theme.subText,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            onOpenUrl = { clickedUrl ->
-                                activeLargeWindow = ActiveLargeToolWindow.BROWSER
-                                scope.launch {
-                                    toolSnapshot = AeginBridge.browserUserAction("navigate", url = clickedUrl)
+                        if (summaryExpanded) {
+                            FormattedChatText(
+                                text = msg.text,
+                                baseColor = theme.subText,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                onOpenUrl = { clickedUrl ->
+                                    activeLargeWindow = ActiveLargeToolWindow.BROWSER
+                                    scope.launch {
+                                        toolSnapshot = AeginBridge.browserUserAction("navigate", url = clickedUrl)
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 } else if (isUser) {
                     // User Message Bubble (Right-aligned, asymmetric Muse pill)
@@ -1760,13 +1806,16 @@ fun HomeScreen(
             }
         }
 
+        } // end centered conversation stream Box
+
         // ─────────────────────────────────────────────────────────────────────
         // 5. QUICK SUGGESTION CHIPS + FLOATING PILL COMPOSER + RECENT SPACES STRIP
         // ─────────────────────────────────────────────────────────────────────
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(theme.navBarBg)
+                .background(theme.navBarBg),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
         Box(
             modifier = Modifier
@@ -1776,6 +1825,7 @@ fun HomeScreen(
         )
         Column(
             modifier = Modifier
+                .widthIn(max = 820.dp)
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
                 .padding(horizontal = 14.dp)
@@ -1844,6 +1894,21 @@ fun HomeScreen(
                         )
                         else -> Text(text = "⚠️", fontSize = 15.sp)
                     }
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                // Zero-Trust Password Vault Credential Input Button
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(theme.cardAlt)
+                        .border(1.dp, theme.glassBorder, CircleShape)
+                        .clickable { showCredentialVaultDialog = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(text = "🔐", fontSize = 14.sp)
                 }
 
                 OutlinedTextField(
@@ -2473,6 +2538,22 @@ fun HomeScreen(
                             cookieHeader = cookieHeader,
                             rawHtml = rawHtml
                         )
+                        val resumed = AeginBridge.resumeAfterBrowserTakeover()
+                        if (resumed != null) {
+                            toolSnapshot = AeginBridge.getToolActivitySnapshot()
+                            if (resumed.answer.isNotBlank()) {
+                                messages.add(
+                                    ChatMessage(
+                                        id = "browser-resume-${Clock.System.now().toEpochMilliseconds()}",
+                                        sender = "agent",
+                                        text = resumed.answer,
+                                        modeBadge = "Resumed"
+                                    )
+                                )
+                                persistCurrentThreadMessages()
+                            }
+                            syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName)
+                        }
                     }
                 },
                 onNavigateUrl = { url ->
@@ -2546,6 +2627,19 @@ fun HomeScreen(
 
         ActiveLargeToolWindow.NONE -> Unit
     }
+
+    CredentialVaultInputDialog(
+        visible = showCredentialVaultDialog,
+        initialUrl = toolSnapshot.browser.url.takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty(),
+        onDismiss = { showCredentialVaultDialog = false },
+        onSavedAndReferenceInChat = { safeRefPrompt, receiptMsg ->
+            prompt = if (prompt.isBlank()) safeRefPrompt else "$prompt\n$safeRefPrompt"
+            activeProcessNote = receiptMsg
+        },
+        onSavedOnly = { receiptMsg ->
+            activeProcessNote = receiptMsg
+        }
+    )
 
     VaultScopeSelectorDialog(
         visible = showSummarizeScopeDialog,

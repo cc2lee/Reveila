@@ -42,10 +42,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.reveila.aegin.bridge.BrowserLiveState
 import com.reveila.aegin.ui.theme.LocalAeginColors
-import com.reveila.ai.GanttChartSpec
-import com.reveila.ai.GanttTaskItem
-import com.reveila.ai.MarkdownTableSpec
-import com.reveila.ai.ResponsePresentationService
 
 @Composable
 private fun MiniCardHeader(
@@ -453,7 +449,7 @@ fun MermaidDiagramMiniCard(
     var showRawSource by remember { mutableStateOf(false) }
     val title = "Mermaid ${diagramType.replaceFirstChar { it.uppercase() }}"
     val htmlPayload = remember(source, title) {
-        ResponsePresentationService.buildMermaidViewerHtml(
+        AeginPresentationParser.buildMermaidViewerHtml(
             mermaidSource = source,
             title = title,
             isDark = true

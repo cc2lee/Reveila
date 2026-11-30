@@ -31,9 +31,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reveila.aegin.ui.theme.LocalAeginColors
-import com.reveila.ai.GanttChartSpec
-import com.reveila.ai.MarkdownTableSpec
-import com.reveila.ai.ResponsePresentationService
 
 private sealed interface ChatBlock {
     data class Heading(val level: Int, val text: String) : ChatBlock
@@ -73,12 +70,12 @@ private fun parseChatBlocks(raw: String): List<ChatBlock> {
         val trimmedBody = body.trim()
         if (trimmedBody.isEmpty()) return
         if (cleanLang == "mermaid" || cleanLang == "gantt" || trimmedBody.startsWith("gantt\n", ignoreCase = true)) {
-            val ganttSpec = ResponsePresentationService.parseMermaidGantt(trimmedBody)
+            val ganttSpec = AeginPresentationParser.parseMermaidGantt(trimmedBody)
             if (ganttSpec != null) {
                 blocks.add(ChatBlock.GanttBlock(ganttSpec, trimmedBody))
                 return
             }
-            val diagramType = ResponsePresentationService.detectMermaidType(trimmedBody)
+            val diagramType = AeginPresentationParser.detectMermaidType(trimmedBody)
             blocks.add(ChatBlock.MermaidBlock(diagramType, trimmedBody))
             return
         }
@@ -125,7 +122,7 @@ private fun parseChatBlocks(raw: String): List<ChatBlock> {
                     tableLines.add(lines[j])
                     j++
                 }
-                val parsedTable = ResponsePresentationService.parseMarkdownTable(tableLines)
+                val parsedTable = AeginPresentationParser.parseMarkdownTable(tableLines)
                 if (parsedTable != null) {
                     flushParagraph()
                     blocks.add(ChatBlock.TableBlock(parsedTable))
