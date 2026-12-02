@@ -792,7 +792,7 @@ fun TasksScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "No active tasks scheduled",
+                                    text = "No Active Tasks Scheduled",
                                     color = theme.text,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
@@ -897,7 +897,7 @@ fun TasksScreen(
                 TasksTabSection.APPROVALS -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Waiting for Approval (${waitingApprovalTasks.size})",
+                            text = "Waiting For Approval (${waitingApprovalTasks.size})",
                             color = theme.text,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -1071,7 +1071,7 @@ fun TasksScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("What should Aegin do?", color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("What Should Aegin Do?", color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = taskPromptInput,
                         onValueChange = { taskPromptInput = it },

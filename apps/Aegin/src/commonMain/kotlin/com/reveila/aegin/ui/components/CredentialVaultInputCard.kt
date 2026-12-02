@@ -155,7 +155,7 @@ fun CredentialVaultInputDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "🔐 Save Credential to Password Vault",
+                        text = "🔐 Save Credential To Password Vault",
                         color = theme.text,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
@@ -258,7 +258,7 @@ fun CredentialVaultInputDialog(
                 OutlinedTextField(
                     value = keyName,
                     onValueChange = { keyName = it },
-                    label = { Text("Secret Key Name (optional)") },
+                    label = { Text("Secret Key Name (Optional)") },
                     placeholder = { Text("Auto-derived from URL if blank (e.g. api:stripe.com)", fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),

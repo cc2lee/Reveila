@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -151,11 +152,16 @@ data class AeginTypographyTokens(
     fun toMaterialTypography(): Typography {
         val base = Typography()
         val bodyScale = (bodySize.value / 14f).coerceIn(0.8f, 1.35f)
+        val centeredLineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both
+        )
         fun TextStyle.scaled(weightOverride: FontWeight? = null): TextStyle = copy(
             fontFamily = this@AeginTypographyTokens.fontFamily,
             fontWeight = weightOverride ?: fontWeight,
             fontSize = if (fontSize.isSp) (fontSize.value * bodyScale).sp else fontSize,
-            lineHeight = if (lineHeight.isSp) (lineHeight.value * bodyScale).sp else lineHeight
+            lineHeight = if (lineHeight.isSp) (lineHeight.value * bodyScale).sp else lineHeight,
+            lineHeightStyle = centeredLineHeightStyle
         )
 
         return Typography(
@@ -175,7 +181,8 @@ data class AeginTypographyTokens(
             labelMedium = base.labelMedium.scaled(),
             labelSmall = base.labelSmall.copy(
                 fontFamily = fontFamily,
-                fontSize = labelSize
+                fontSize = labelSize,
+                lineHeightStyle = centeredLineHeightStyle
             )
         )
     }
@@ -283,11 +290,11 @@ object AeginThemeConfigLoader {
         val defaultPreset = AeginBrandPreset(
             id = DEFAULT_PRESET_ID,
             displayName = "Aegin Default",
-            description = "Signature Reveila obsidian & ember palette",
+            description = "Signature Reveila obsidian & glacial teal palette",
             dark = ResolvedAeginTheme(
                 presetId = DEFAULT_PRESET_ID,
                 displayName = "Aegin Default",
-                description = "Signature Reveila obsidian & ember palette",
+                description = "Signature Reveila obsidian & glacial teal palette",
                 isDark = true,
                 colors = DarkAeginColors,
                 pillButton = defaultPillButtonStyle(DarkAeginColors),
@@ -296,7 +303,7 @@ object AeginThemeConfigLoader {
             light = ResolvedAeginTheme(
                 presetId = DEFAULT_PRESET_ID,
                 displayName = "Aegin Default",
-                description = "Signature Reveila obsidian & ember palette",
+                description = "Signature Reveila obsidian & glacial teal palette",
                 isDark = false,
                 colors = LightAeginColors,
                 pillButton = defaultPillButtonStyle(LightAeginColors),
@@ -470,6 +477,27 @@ object AeginThemeConfigLoader {
     }
 
     fun defaultPillButtonStyle(colors: AeginColors): AeginPillButtonStyle {
+        if (!colors.isDark) {
+            return AeginPillButtonStyle(
+                enabledBackground = colors.cardAlt,
+                enabledText = colors.text,
+                enabledIcon = colors.subText,
+                enabledBorder = colors.border,
+                selectedBackground = colors.cyan.copy(alpha = 0.22f),
+                selectedText = colors.text,
+                selectedIcon = colors.cyan,
+                selectedBorder = colors.cyan,
+                disabledBackground = colors.surfaceElevated,
+                disabledText = colors.mutedText,
+                disabledIcon = colors.mutedText,
+                disabledBorder = colors.border.copy(alpha = 0.7f),
+                primaryEnabledBackground = colors.primary,
+                primaryEnabledBackgroundEnd = colors.primaryEnd,
+                primaryEnabledText = colors.onPrimary,
+                primaryDisabledBackground = colors.surfaceElevated,
+                primaryDisabledText = colors.mutedText
+            )
+        }
         val disabledAlpha = 0.42f
         return AeginPillButtonStyle(
             enabledBackground = colors.card,

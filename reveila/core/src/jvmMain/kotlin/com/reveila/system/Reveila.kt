@@ -40,6 +40,7 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
     private var standalone: Boolean = true
     private val isRunningFlag: AtomicBoolean = AtomicBoolean(false)
     private val localhostUrlString: String = "http://localhost/"
+    private var clusterPluginPulseListener: com.reveila.cluster.ClusterPulseListener? = null
 
     override fun isRunning(): Boolean = isRunningFlag.get()
 
@@ -67,6 +68,11 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
 
         val startMsg = "Shutting down Reveila..."
         logger?.info(startMsg)
+
+        clusterPluginPulseListener?.let { listener ->
+            getClusterService()?.removePulseListener(listener)
+        }
+        clusterPluginPulseListener = null
 
         // Stop the executor from taking new tasks
         startExecutor?.shutdownNow()
@@ -170,19 +176,37 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
 
         // PHASE 3: EXECUTION
         val provisioner = createLibraryProvisioner()
+        val pluginProvisioner = createPluginProvisioner()
+        val activePlugins = ArrayList(pluginMetaObjects)
+
+        // Reconcile any owner-selected plugins declared in `plugin.selected`
+        val ownerSelectedIds = PluginProvisioner.parseSelectedPluginIds(this.properties)
+        if (ownerSelectedIds.isNotEmpty()) {
+            provisionSelectedPlugins(ownerSelectedIds, pluginProvisioner, activePlugins)
+        }
+
         if (!standalone) {
             val bootstrapNames = setOf(Constants.REMOTE_REVEILA, Constants.CLUSTER_SERVICE)
             val bootstrapComponents = sortMetaObjects(finalComponentList.filter { it.getName() in bootstrapNames })
             val remainingComponents = finalComponentList.filter { it.getName() !in bootstrapNames }
 
             // 3a. Start cluster bootstrap core (remote.reveila -> ClusterService)
-            startComponents(Constants.COMPONENT, bootstrapComponents, timeoutSeconds, provisioner)
+            startComponents(Constants.COMPONENT, bootstrapComponents, timeoutSeconds, provisioner, pluginProvisioner)
 
             val clusterSvc = getClusterService()
             val citizenProfileJson = if (clusterSvc != null && clusterSvc.role == com.reveila.cluster.NodeRole.WORKER) {
                 clusterSvc.fetchComputeProfileFromLeader()
             } else {
                 null
+            }
+
+            // Reconcile plugins assigned by the Cluster Lead for this Worker node
+            if (clusterSvc != null && clusterSvc.role == com.reveila.cluster.NodeRole.WORKER) {
+                val leadAssignedIds = clusterSvc.fetchAssignedPluginsFromLeader()
+                if (leadAssignedIds.isNotEmpty()) {
+                    val clusterPluginProvisioner = createPluginProvisioner(clusterSvc.leaderUrl)
+                    provisionSelectedPlugins(leadAssignedIds, clusterPluginProvisioner, activePlugins)
+                }
             }
 
             if (!citizenProfileJson.isNullOrBlank()) {
@@ -193,29 +217,35 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
                 val profileMetaObjects = Configuration(citizenProfileJson).getMetaObjects()
                     .filter { it.getName() !in bootstrapNames }
                 val sortedProfile = sortMetaObjects(profileMetaObjects)
-                startComponents(Constants.COMPONENT, sortedProfile, timeoutSeconds, provisioner)
+                startComponents(Constants.COMPONENT, sortedProfile, timeoutSeconds, provisioner, pluginProvisioner)
+
+                val sortedPlugins = sortMetaObjects(activePlugins)
+                startComponents(Constants.PLUGIN, sortedPlugins, timeoutSeconds, provisioner, pluginProvisioner)
                 clusterSvc?.refreshLocalServices()
                 clusterSvc?.sendHeartbeat()
             } else {
                 val sortedRemaining = sortMetaObjects(remainingComponents)
-                startComponents(Constants.COMPONENT, sortedRemaining, timeoutSeconds, provisioner)
+                startComponents(Constants.COMPONENT, sortedRemaining, timeoutSeconds, provisioner, pluginProvisioner)
 
-                val sortedPlugins = sortMetaObjects(pluginMetaObjects)
-                startComponents(Constants.PLUGIN, sortedPlugins, timeoutSeconds, provisioner)
+                val sortedPlugins = sortMetaObjects(activePlugins)
+                startComponents(Constants.PLUGIN, sortedPlugins, timeoutSeconds, provisioner, pluginProvisioner)
                 clusterSvc?.refreshLocalServices()
             }
         } else {
             // Standalone execution: start all components & plugins in dependency-aware order
             val sortedComponents = sortMetaObjects(finalComponentList)
-            startComponents(Constants.COMPONENT, sortedComponents, timeoutSeconds, provisioner)
+            startComponents(Constants.COMPONENT, sortedComponents, timeoutSeconds, provisioner, pluginProvisioner)
 
-            val sortedPlugins = sortMetaObjects(pluginMetaObjects)
-            startComponents(Constants.PLUGIN, sortedPlugins, timeoutSeconds, provisioner)
+            val sortedPlugins = sortMetaObjects(activePlugins)
+            startComponents(Constants.PLUGIN, sortedPlugins, timeoutSeconds, provisioner, pluginProvisioner)
 
             getClusterService()?.refreshLocalServices()
         }
 
         isRunningFlag.set(true)
+        if (!standalone) {
+            attachClusterPluginPulseListener(getClusterService())
+        }
         logStartupCompletion(beginTime)
 
         logger?.info("${getDisplayName(this.properties)} is running...")
@@ -604,12 +634,173 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
         )
     }
 
+    open fun createPluginProvisioner(overrideLeaderUrl: String? = null): PluginProvisioner {
+        val sysHome = this.properties.getProperty(Constants.SYSTEM_HOME)?.takeIf { it.isNotBlank() } ?: "."
+        val pluginsDir = PluginProvisioner.resolvePluginsDir(this.properties)
+        val poolUrl = this.properties.getProperty(Constants.PLUGIN_POOL_URL)?.takeIf { it.isNotBlank() }
+        val downloadBaseUrl = this.properties.getProperty(Constants.DOWNLOAD_BASE_URL)?.takeIf { it.isNotBlank() }
+        val leaderUrl = overrideLeaderUrl?.takeIf { it.isNotBlank() }
+            ?: getClusterService()?.leaderUrl?.takeIf { it.isNotBlank() }
+            ?: this.properties.getProperty(Constants.CLUSTER_LEADER_URL)?.takeIf { it.isNotBlank() }
+        return PluginProvisioner(
+            systemHomeDir = File(sysHome),
+            pluginsDir = pluginsDir,
+            poolUrl = poolUrl,
+            downloadBaseUrl = downloadBaseUrl,
+            clusterLeaderUrl = leaderUrl,
+            logger = logger
+        )
+    }
+
+    /**
+     * Lists plugins published in the configured Community/Enterprise Plugin Pool (or Cluster Lead mirror).
+     */
+    @JvmOverloads
+    open fun listPoolPlugins(forceRefresh: Boolean = false): List<PluginCatalogEntry> {
+        return createPluginProvisioner().fetchCatalog(forceRefresh)
+    }
+
+    /**
+     * Lists plugins currently installed locally under `${plugin.local.dir}`.
+     */
+    open fun listInstalledPlugins(): List<InstalledPluginRecord> {
+        return createPluginProvisioner().listInstalled()
+    }
+
+    /**
+     * Installs (or updates) a plugin selected by the instance owner from the configured Plugin Pool,
+     * verifies SHA-256, enforces `configs/global-perimeter.json`, and hot-starts (or hot-upgrades) it
+     * if the engine is running.
+     */
+    @JvmOverloads
+    @Throws(Exception::class)
+    open fun installAndStartPlugin(
+        pluginId: String,
+        force: Boolean = false,
+        overrideLeaderUrl: String? = null
+    ): PluginInstallResult {
+        val pluginProvisioner = createPluginProvisioner(overrideLeaderUrl)
+        val result = pluginProvisioner.installPlugin(pluginId, force)
+        val manifestFile = result.manifestFile
+        if (isRunningFlag.get() && manifestFile != null && manifestFile.exists()) {
+            val config = Configuration(manifestFile.readText(Charsets.UTF_8))
+            val metaObjects = config.getMetaObjects().onEach { it.isPlugin = true }
+            val ctx = systemContext
+            val needsReload = result.downloaded || force ||
+                metaObjects.any { m -> m.getName()?.let { ctx?.getProxy(it) } == null }
+            if (needsReload) {
+                for (mObj in metaObjects) {
+                    val name = mObj.getName() ?: continue
+                    val oldProxy = ctx?.getProxy(name)
+                    if (oldProxy is SystemProxy) {
+                        try {
+                            oldProxy.stop()
+                        } catch (e: Exception) {
+                            logger?.warning("Failed to stop previous version of plugin [$name] during hot-upgrade: ${e.message}")
+                        }
+                        ctx.remove(oldProxy)
+                        startedProxies?.remove(oldProxy)
+                        platformAdapter?.unregisterAutoCall(name)
+                    }
+                }
+                val timeoutSeconds = this.properties.getProperty(Constants.COMPONENT_START_TIMEOUT, "60")
+                    ?.toLongOrNull() ?: 60L
+                startComponents(Constants.PLUGIN, metaObjects, timeoutSeconds, createLibraryProvisioner(), pluginProvisioner)
+                getClusterService()?.refreshLocalServices()
+            }
+        }
+        return result
+    }
+
+    private fun attachClusterPluginPulseListener(clusterSvc: ClusterService?) {
+        if (clusterSvc == null) return
+        val listener = object : com.reveila.cluster.ClusterPulseListener {
+            override fun onPulse(pulse: com.reveila.cluster.ClusterPulse) {
+                if (pulse.channel != Constants.CLUSTER_CHANNEL_PLUGIN) return
+                if (!isRunningFlag.get()) return
+                if (clusterSvc.role != com.reveila.cluster.NodeRole.WORKER) return
+                val exec = startExecutor ?: return
+                exec.execute {
+                    reconcileClusterAssignedPlugins(clusterSvc)
+                }
+            }
+        }
+        clusterPluginPulseListener = listener
+        clusterSvc.addPulseListener(listener)
+    }
+
+    /**
+     * Live (zero-restart) Enterprise Cluster reconciliation: fetches plugins assigned by the
+     * Cluster Lead for this Worker node and hot-installs or hot-upgrades any missing/newer versions.
+     */
+    open fun reconcileClusterAssignedPlugins(clusterSvc: ClusterService? = getClusterService()) {
+        if (clusterSvc == null || clusterSvc.role != com.reveila.cluster.NodeRole.WORKER) return
+        val assignedIds = clusterSvc.fetchAssignedPluginsFromLeader()
+        if (assignedIds.isEmpty()) return
+        logger?.info("🔄 Received cluster plugin pulse — reconciling ${assignedIds.size} assigned plugin(s) from Lead Node...")
+        for (pluginId in assignedIds) {
+            try {
+                installAndStartPlugin(pluginId, force = false, overrideLeaderUrl = clusterSvc.leaderUrl)
+            } catch (e: Exception) {
+                logger?.warning("Failed to reconcile Lead-assigned plugin [$pluginId]: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Stops a running plugin proxy (if loaded) and removes its local JAR and manifest.
+     */
+    @Synchronized
+    open fun uninstallAndStopPlugin(pluginId: String): Boolean {
+        val ctx = systemContext
+        val existingProxy = ctx?.getProxy(pluginId)
+        if (existingProxy is SystemProxy) {
+            try {
+                existingProxy.stop()
+            } catch (e: Exception) {
+                logger?.warning("Failed to stop plugin [$pluginId] before uninstall: ${e.message}")
+            }
+            ctx.remove(existingProxy)
+            startedProxies?.remove(existingProxy)
+            platformAdapter?.unregisterAutoCall(pluginId)
+            getClusterService()?.unregisterLocalService(pluginId)
+        }
+        return createPluginProvisioner().uninstallPlugin(pluginId)
+    }
+
+    private fun provisionSelectedPlugins(
+        pluginIds: List<String>,
+        pluginProvisioner: PluginProvisioner,
+        activePlugins: MutableList<MetaObject>
+    ) {
+        val existingNames = activePlugins.mapNotNull { it.getName()?.lowercase() }.toMutableSet()
+        for (pluginId in pluginIds) {
+            try {
+                val res = pluginProvisioner.installPlugin(pluginId, force = false)
+                val manifestFile = res.manifestFile
+                if (manifestFile != null && manifestFile.exists()) {
+                    val parsed = Configuration(manifestFile.readText(Charsets.UTF_8)).getMetaObjects()
+                    for (mObj in parsed) {
+                        val name = mObj.getName()?.lowercase() ?: continue
+                        if (existingNames.add(name)) {
+                            mObj.isPlugin = true
+                            activePlugins.add(mObj)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                logger?.warning("Failed to provision selected plugin [$pluginId] from pool: ${e.message}")
+            }
+        }
+    }
+
     @Throws(Exception::class)
     private fun startComponents(
         tag: String,
         metaObjectList: List<MetaObject>?,
         timeoutSeconds: Long,
-        provisioner: LibraryProvisioner? = null
+        provisioner: LibraryProvisioner? = null,
+        pluginProvisioner: PluginProvisioner? = null
     ) {
         if (metaObjectList.isNullOrEmpty()) return
 
@@ -651,11 +842,14 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
 
             if (!Constants.COMPONENT.equals(type, ignoreCase = true)) {
                 try {
-                    var pluginsRootDir = this.properties.getProperty("plugin.local.dir")
-                    if (pluginsRootDir.isNullOrBlank()) {
-                        pluginsRootDir = this.properties.getProperty(Constants.SYSTEM_HOME + File.separator + "plugins")
+                    val pluginsRootDir = PluginProvisioner.resolvePluginsDir(this.properties)
+                    var pluginFolder = File(pluginsRootDir, compName)
+                    if (pluginProvisioner != null) {
+                        val ensured = pluginProvisioner.ensurePluginArtifact(mObj)
+                        if (ensured != null) {
+                            pluginFolder = ensured
+                        }
                     }
-                    val pluginFolder = File(pluginsRootDir, compName)
                     if (pluginFolder.exists() && pluginFolder.isDirectory) {
                         val loader = RuntimeUtil.createPluginClassLoader(pluginFolder.absolutePath, parentLoader)
                         proxy.setClassLoader(loader)

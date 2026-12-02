@@ -252,8 +252,9 @@ public class SettingsController {
         
         // 2. Export manifest to Centralized Repository (Filesystem)
         String repoPath = reveila.getSystemContext().getProperties().getProperty("plugin.repository.path");
-        if (repoPath != null) {
-            Path dir = Path.of(String.valueOf(repoPath));
+        if (repoPath != null && !repoPath.isBlank()) {
+            String expandedRepo = repoPath.replace("${system.home}", systemHome.toString());
+            Path dir = Path.of(expandedRepo);
             if (!Files.exists(dir)) Files.createDirectories(dir);
             
             Path manifestPath = dir.resolve(String.valueOf(plugin.getPluginId()) + "-manifest.json");
@@ -261,12 +262,110 @@ public class SettingsController {
             System.out.println("Sovereign Registry: Exported DB metadata to " + manifestPath);
         }
 
+        // 3. If a target cluster role is specified, propagate assignment through the native cluster
+        if (plugin.getTargetClusterRole() != null && !plugin.getTargetClusterRole().isBlank()) {
+            com.reveila.cluster.ClusterService clusterService = reveila.getClusterService();
+            if (clusterService != null) {
+                clusterService.assignPlugins(
+                        "ROLE:" + plugin.getTargetClusterRole().trim(),
+                        java.util.List.of(plugin.getPluginId()),
+                        true
+                );
+            }
+        }
+
         return ResponseEntity.ok(saved);
+    }
+
+    /**
+     * Browse available plugins from the configured Community / Enterprise Plugin Pool (or Cluster Lead mirror).
+     */
+    @GetMapping("/plugins/pool")
+    public ResponseEntity<List<Map<String, Object>>> listPluginPool(
+            @RequestParam(defaultValue = "false") boolean refresh
+    ) {
+        List<Map<String, Object>> entries = reveila.listPoolPlugins(refresh).stream()
+                .map(com.reveila.system.PluginCatalogEntry::toMap)
+                .toList();
+        return ResponseEntity.ok(entries);
+    }
+
+    /**
+     * List plugins currently installed locally on this Reveila node.
+     */
+    @GetMapping("/plugins/installed")
+    public ResponseEntity<List<Map<String, Object>>> listInstalledPlugins() {
+        List<Map<String, Object>> records = reveila.listInstalledPlugins().stream()
+                .map(com.reveila.system.InstalledPluginRecord::toMap)
+                .toList();
+        return ResponseEntity.ok(records);
+    }
+
+    /**
+     * Select and install a plugin from the Plugin Pool into this instance (SHA-256 verified,
+     * local global-perimeter.json enforced, hot-started into the running engine).
+     */
+    @PostMapping("/plugins/install")
+    public ResponseEntity<Map<String, Object>> installPluginFromPool(@RequestBody Map<String, Object> body) {
+        Object rawId = body != null ? body.get("pluginId") : null;
+        String pluginId = rawId != null ? String.valueOf(rawId).trim() : "";
+        if (pluginId.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("ok", false, "error", "pluginId is required"));
+        }
+        boolean force = body.get("force") instanceof Boolean b && b;
+        try {
+            com.reveila.system.PluginInstallResult res = reveila.installAndStartPlugin(pluginId, force);
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("ok", true);
+            payload.put("pluginId", res.getPluginId());
+            payload.put("version", res.getVersion());
+            payload.put("sha256", res.getSha256());
+            payload.put("downloaded", res.getDownloaded());
+            payload.put("perimeterEnforced", res.getPerimeterEnforced());
+            payload.put("message", res.getMessage());
+            return ResponseEntity.ok(payload);
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "ok", false,
+                    "error", e.getMessage() != null ? e.getMessage() : "Plugin installation failed"
+            ));
+        }
+    }
+
+    /**
+     * Cluster Lead API: Assign selected pool plugins to cluster workers by target
+     * ("ALL", "ROLE:<role>", "POWER:<tier>", or "NODE:<nodeId>").
+     */
+    @SuppressWarnings("unchecked")
+    @PostMapping("/plugins/assign")
+    public ResponseEntity<Map<String, Object>> assignPluginsToCluster(@RequestBody Map<String, Object> body) {
+        com.reveila.cluster.ClusterService clusterService = reveila.getClusterService();
+        if (clusterService == null) {
+            return ResponseEntity.badRequest().body(Map.of("ok", false, "error", "ClusterService is not active."));
+        }
+        String target = body != null && body.get("target") != null ? String.valueOf(body.get("target")) : "ALL";
+        List<String> pluginIds = new java.util.ArrayList<>();
+        if (body != null && body.get("pluginIds") instanceof List<?> rawList) {
+            for (Object item : rawList) {
+                if (item != null && !String.valueOf(item).isBlank()) {
+                    pluginIds.add(String.valueOf(item).trim());
+                }
+            }
+        }
+        Map<String, Object> result = clusterService.assignPlugins(target, pluginIds, true);
+        return ResponseEntity.ok(result);
     }
 
     @DeleteMapping("/plugins/{pluginId}")
     public ResponseEntity<Void> deletePlugin(@PathVariable String pluginId) {
-        if (pluginId != null) pluginRepository.deleteById(pluginId);
+        if (pluginId != null) {
+            reveila.uninstallAndStopPlugin(pluginId);
+            try {
+                pluginRepository.deleteById(pluginId);
+            } catch (Exception ignored) {
+                // DB may be unavailable in standalone/zero-DB mode
+            }
+        }
         return ResponseEntity.ok().build();
     }
 

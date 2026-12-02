@@ -6,15 +6,18 @@ A zero-ad-budget, solo-developer playbook for promoting **Reveila-Suite & Aegin*
 
 ---
 
-## 1. Strategic Positioning: Pick One Sharp Wedge First
+## 1. Strategic Positioning: Scale AI Operations — Not Just Models
 
-Do not compete head-on with OpenAI or Google on broad consumer ads. Win high-intent niches that **actively distrust cloud-only AI**:
+The last 3 years were about scaling LLMs; **the next 10 years are about scaling AI operations inside real businesses.** Do not compete head-on with OpenAI or Google on broad consumer ads or model training. Position **Reveila-Suite** as an **infinitely extensible, cloud-ready dynamic Business OS fabric** (cloud or on-premises) built to scale AI-powered applications across **infrastructure, capabilities, economics, and governance**—and win three compounding wedges:
 
 1. **Wedge #1 — Local-First Power Users & Self-Hosters (Fastest Installs & Early Cash)**
-   * **Hook:** *Offline-first AI on Android + Desktop GPU pairing over Wi-Fi/Tailscale + Multi-LLM (Vision/Audio/Image-Gen) + WhatsApp/Teams reminders—with zero cloud lock-in.*
+   * **Hook:** *Offline-first AI on Android + Desktop GPU pairing + Smart Performance-Cost Auto-Routing (\$0 local GGUF + right-sized cloud specialists) + WhatsApp/Teams reminders—with zero cloud lock-in.*
    * **Communities:** `r/LocalLLaMA`, `r/selfhosted`, `r/homelab`, `r/androidapps`, `r/Kotlin`, Hacker News (`Show HN`), Local-LLM YouTube & Discord communities.
 2. **Wedge #2 — Regulated SMBs & Enterprise IT (Highest Revenue per Deal)**
-   * **Motion:** Bottom-up adoption. Engineers adopt **Aegin Personal** first, then introduce **Reveila Enterprise** at work for multi-tenant isolation, locked `TENANT` safety rules, HITL approvals, DLP redaction, and Flight Recorder compliance.
+   * **Motion:** Bottom-up adoption. Engineers adopt **Aegin Personal** first, then deploy **Reveila Enterprise** as a cloud or on-premises **Business OS** for multi-tenant isolation, smart AI cost governance, locked `TENANT` safety rules, HITL approvals, DLP redaction, Flight Recorder compliance, and zero-restart Cluster Lead plugin fleet upgrades.
+3. **Wedge #3 — Solo Developers & Indie Software Publishers (Open Marketplace Flywheel)**
+   * **Hook:** *Build on a pre-baked Business OS instead of rebuilding auth, secrets, clustering, and multi-LLM plumbing. Publish JVM/MCP plugins to the Reveila Community Plugin Pool so instance owners worldwide can discover, verify (SHA-256), and install your software like an app store.*
+   * **Flywheel:** More solo developers → richer vertical business plugins (CRM, accounting, DevOps, compliance, local tools) → higher value for every Reveila Business OS owner → larger addressable audience for developers.
 
 ---
 
@@ -52,8 +55,9 @@ Keep **BYOK + Local GGUF** so you never subsidize users' cloud token bills out o
 | Tier | Suggested Pricing | What's Included | Billing / Tax |
 | :--- | :--- | :--- | :--- |
 | **Aegin Personal (Free)** | **$0** | Standalone Android/Desktop, on-device GGUF, Spaces, Knowledge Vault, BYOK (Gemini/OpenAI), basic standing instructions | Free (distribution & word-of-mouth engine) |
-| **Aegin Pro (Power User)** | **$9/mo** or **$79/yr**<br>*(+ **$99 Founding Lifetime** capped at 100–200 seats)* | Multi-device **Desktop Lead + Mobile Cluster** sync, **Conductor + Specialists** multi-LLM orchestration, **WhatsApp / Teams / Slack** channels, unlimited recurring tasks & reminders | **Google Play Billing** (Android) + **Lemon Squeezy or Paddle** (Desktop/Web—handles global VAT/sales tax automatically) |
-| **Reveila Enterprise (Self-Hosted)** | **$29–$49/user/mo** or **$5k–$15k/yr site license** | `app.edition=enterprise`: Multi-tenant PostgreSQL, locked `TENANT` safety rules, dual-model governance audit, DLP, CISO Flight Recorder compliance export, SSO/OIDC, priority support | Direct invoice / Stripe + offline `RVL1` site license |
+| **Aegin Pro (Power User)** | **$9/mo** or **$79/yr**<br>*(+ **$99 Founding Lifetime** capped at 100–200 seats)* | Multi-device **Desktop Lead + Mobile Cluster** sync, **Multi-Model Intelligence Hub & Smart Performance-Cost Auto-Routing**, **WhatsApp / Teams / Slack** channels, unlimited recurring tasks & reminders | **Google Play Billing** (Android) + **Lemon Squeezy or Paddle** (Desktop/Web—handles global VAT/sales tax automatically) |
+| **Reveila Enterprise (Cloud / On-Prem Business OS)** | **$29–$49/user/mo** or **$5k–$15k/yr site license** | `app.edition=enterprise`: Cloud or on-prem dynamic Business OS, multi-tenant PostgreSQL, locked `TENANT` safety rules, dual-model governance audit, DLP, Flight Recorder compliance export, private plugin registry & zero-restart Cluster Lead fleet upgrades, SSO/OIDC | Direct invoice / Stripe + offline `RVL1` site license |
+| **Reveila Software Marketplace (Ecosystem)** | **Free** for open-source plugins · **10–15% platform fee** on paid/verified commercial plugins | Community Plugin Pool (`plugin.pool.url` / `catalog.json`) where solo developers publish JVM/MCP business plugins; optional verified publisher signing, featured placement, and private enterprise catalog syndication | Merchant of Record payout split (developer keeps 85–90%) |
 
 ### Two Solo-Dev Cash-Flow Accelerators
 1. **Founding Member Lifetime License ($79–$99, capped at 100–200 users):**

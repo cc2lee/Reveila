@@ -850,8 +850,9 @@ fun SettingsScreen(
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.Black
                             )
+                            val fileCountLabel = if (vaultDocCount == 1) "1 file" else "$vaultDocCount files"
                             Text(
-                                text = "Background AI: ${AeginDisplayMapper.providerDisplayName(workerProvider)} • $vaultDocCount files ($vaultChunkCount sections)",
+                                text = "Background AI: ${AeginDisplayMapper.providerDisplayName(workerProvider)} • Knowledge Folder: $fileCountLabel",
                                 color = theme.subText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1287,12 +1288,12 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(12.dp)
                         ) {
-                            Text("DOCUMENTS", fontSize = 10.sp, fontWeight = FontWeight.Black, color = theme.subText)
+                            Text("Documents", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
                                 text = "$vaultDocCount",
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Black,
-                                color = theme.success
+                                color = theme.text
                             )
                         }
                         Column(
@@ -1302,12 +1303,12 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(12.dp)
                         ) {
-                            Text("INDEXED SECTIONS", fontSize = 10.sp, fontWeight = FontWeight.Black, color = theme.subText)
+                            Text("Indexed Sections", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
                                 text = "$vaultChunkCount",
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Black,
-                                color = theme.accent
+                                color = theme.text
                             )
                         }
                     }
@@ -1319,7 +1320,7 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(theme.primaryGradient)
+                                .background(resolvedTheme.pillButton.primaryEnabledBrush)
                                 .clickable(enabled = !isVaultScanning) { handleSaveAndScanVault() }
                                 .pillMinWidthAtLeastHeight()
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
@@ -1329,12 +1330,12 @@ fun SettingsScreen(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = Color.White
+                                    color = resolvedTheme.pillButton.primaryEnabledText
                                 )
                             } else {
                                 Text(
-                                    text = "Save & re-index",
-                                    color = Color.White,
+                                    text = "Save & Re-Index",
+                                    color = resolvedTheme.pillButton.primaryEnabledText,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp,
                                     maxLines = 1,
@@ -1375,21 +1376,13 @@ fun SettingsScreen(
                     ) {
                         browserSearchPresets.forEach { preset ->
                             val selected = browserSearchUrlDraft.trim() == preset.url
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (selected) theme.cyan.copy(alpha = 0.2f) else theme.inputBg)
-                                    .border(1.dp, if (selected) theme.cyan else theme.border, CircleShape)
-                                    .clickable { browserSearchUrlDraft = preset.url }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                            ) {
-                                Text(
-                                    text = preset.label,
-                                    color = if (selected) theme.cyan else theme.text,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            AeginPillButton(
+                                text = preset.label,
+                                onClick = { browserSearchUrlDraft = preset.url },
+                                selected = selected,
+                                variant = AeginPillButtonVariant.SURFACE,
+                                fontSize = 11.sp
+                            )
                         }
                     }
                     OutlinedTextField(
@@ -1417,7 +1410,7 @@ fun SettingsScreen(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(theme.cloudGradient)
+                            .background(resolvedTheme.pillButton.primaryEnabledBrush)
                             .clickable(enabled = !isSavingBrowserSearch) {
                                 scope.launch {
                                     isSavingBrowserSearch = true
@@ -1439,12 +1432,13 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                            .pillMinWidthAtLeastHeight()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (isSavingBrowserSearch) "Saving..." else "Save Search URL",
-                            color = Color.White,
+                            color = resolvedTheme.pillButton.primaryEnabledText,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 12.sp
                         )
@@ -1504,7 +1498,7 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(theme.card)
-                        .border(1.dp, theme.warning, RoundedCornerShape(12.dp))
+                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
                         .padding(16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1512,7 +1506,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
                             text = "Suspend Execution",
-                            color = theme.warning,
+                            color = theme.text,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1529,7 +1523,10 @@ fun SettingsScreen(
                         onCheckedChange = { handleToggleSuspend(it) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = theme.warning
+                            checkedTrackColor = theme.primary,
+                            uncheckedThumbColor = theme.subText,
+                            uncheckedTrackColor = theme.inputBg,
+                            uncheckedBorderColor = theme.border
                         )
                     )
                 }
@@ -1564,7 +1561,10 @@ fun SettingsScreen(
                         onCheckedChange = { toggleBiometrics(it) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = theme.cyan
+                            checkedTrackColor = theme.primary,
+                            uncheckedThumbColor = theme.subText,
+                            uncheckedTrackColor = theme.inputBg,
+                            uncheckedBorderColor = theme.border
                         )
                     )
                 }
@@ -1576,7 +1576,7 @@ fun SettingsScreen(
                         .background(theme.card)
                         .border(1.dp, theme.border, RoundedCornerShape(12.dp))
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = "Privacy & Safety Portal",
@@ -1590,22 +1590,13 @@ fun SettingsScreen(
                         fontSize = 13.sp,
                         lineHeight = 18.sp
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, theme.accent, RoundedCornerShape(8.dp))
-                            .clickable { onOpenSecurityPortal() }
-                            .padding(12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Open Privacy & Safety Portal",
-                            color = theme.accent,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp
-                        )
-                    }
+                    AeginPillButton(
+                        text = "Open Privacy & Safety Portal",
+                        onClick = { onOpenSecurityPortal() },
+                        variant = AeginPillButtonVariant.SURFACE,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
@@ -1736,7 +1727,7 @@ fun SettingsScreen(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(theme.cloudGradient)
+                            .background(resolvedTheme.pillButton.primaryEnabledBrush)
                             .clickable {
                                 scope.launch {
                                     try {
@@ -1745,9 +1736,9 @@ fun SettingsScreen(
                                         val stats = AeginBridge.getVaultStats()
                                         vaultDocCount = stats.documentCount
                                         vaultChunkCount = stats.chunkCount
-                                        showAlert("Index sync", "Personal Knowledge Folder scan completed successfully.")
+                                        showAlert("Index Sync", "Personal Knowledge Folder scan completed successfully.")
                                     } catch (e: Exception) {
-                                        showAlert("Scan failed", e.message ?: "Error triggering scan")
+                                        showAlert("Scan Failed", e.message ?: "Error triggering scan")
                                     }
                                 }
                             }
@@ -1757,7 +1748,7 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = "Force Re-Scan Now",
-                            color = Color.White,
+                            color = resolvedTheme.pillButton.primaryEnabledText,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -1771,13 +1762,13 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(theme.card)
-                        .border(1.dp, theme.danger, RoundedCornerShape(12.dp))
+                        .border(1.dp, theme.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = "Reset Application Environment",
-                        color = theme.danger,
+                        color = theme.text,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1789,18 +1780,21 @@ fun SettingsScreen(
                     )
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(theme.danger)
+                            .clip(CircleShape)
+                            .background(theme.danger.copy(alpha = 0.14f))
+                            .border(1.dp, theme.danger.copy(alpha = 0.55f), CircleShape)
                             .clickable { showConfirmResetDialog = true }
-                            .padding(12.dp),
+                            .pillMinWidthAtLeastHeight()
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "RESET EVERYTHING",
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp
+                            text = "Reset Everything",
+                            color = theme.danger,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -2074,7 +2068,7 @@ fun SettingsScreen(
     if (showConfirmResetDialog) {
         AlertDialog(
             onDismissRequest = { showConfirmResetDialog = false },
-            title = { Text("Confirm destructive reset") },
+            title = { Text("Confirm Destructive Reset") },
             text = {
                 Text("Are you absolutely sure you want to reset the environment? All configuration parameters will clear.")
             },
@@ -2090,16 +2084,16 @@ fun SettingsScreen(
                                 vaultDocCount = 0
                                 vaultChunkCount = 0
                                 showAlert(
-                                    "Reset complete",
+                                    "Reset Complete",
                                     "Application reset complete. Configuration parameters have been cleared."
                                 )
                             } catch (e: Exception) {
-                                showAlert("Reset warning", e.message ?: "Reset executed.")
+                                showAlert("Reset Warning", e.message ?: "Reset executed.")
                             }
                         }
                     }
                 ) {
-                    Text("Reset platform", color = theme.danger)
+                    Text("Reset Platform", color = theme.danger)
                 }
             },
             dismissButton = {
@@ -2332,9 +2326,9 @@ private fun ProviderSelectorRow(
                                     .clip(CircleShape)
                                     .background(
                                         when {
-                                            isLoading -> Color(0xFF94A3B8)
-                                            isVerified -> Color(0xFF22C55E)
-                                            else -> Color(0xFFF59E0B)
+                                            isLoading -> theme.mutedText
+                                            isVerified -> theme.success
+                                            else -> theme.warning
                                         }
                                     )
                             )
@@ -2345,21 +2339,18 @@ private fun ProviderSelectorRow(
             }
 
             if (showEditButton && selectedProvider != "Disable" && selectedProvider != "Auto" && selectedProvider != "Custom") {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0EA5E9))
-                        .clickable { onOpenEditModal() }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Text("Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+                AeginPillButton(
+                    text = "Edit",
+                    onClick = { onOpenEditModal() },
+                    variant = AeginPillButtonVariant.PRIMARY,
+                    fontSize = 12.sp
+                )
             }
         }
         if (!isLoading && selectedProvider != "Disable" && selectedProvider != "Auto" && selectedProvider != "Custom" && !isVerified) {
             Text(
                 text = "'$selectedProvider' is not verified yet — configure and pass Test connection under AI Setup, or choose Auto.",
-                color = Color(0xFFF59E0B),
+                color = theme.warning,
                 fontSize = 11.sp
             )
         }
@@ -2581,9 +2572,9 @@ private fun AiSetupCard(
                                 .clip(CircleShape)
                                 .background(
                                     when {
-                                        isTested -> Color(0xFF22C55E)
-                                        isConfigured -> Color(0xFFF59E0B)
-                                        else -> Color(0xFFEF4444)
+                                        isTested -> theme.success
+                                        isConfigured -> theme.warning
+                                        else -> theme.danger
                                     }
                                 )
                         )
@@ -2592,28 +2583,24 @@ private fun AiSetupCard(
                 Text("▼", color = theme.subText, fontSize = 12.sp)
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (activeModel != null) Color(0xFF0EA5E9) else theme.border)
-                    .clickable(enabled = activeModel != null) {
-                        if (activeModel != null) onOpenEditModal(activeModel.name)
-                    }
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Text("Edit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
+            AeginPillButton(
+                text = "Edit",
+                onClick = { if (activeModel != null) onOpenEditModal(activeModel.name) },
+                enabled = activeModel != null,
+                variant = AeginPillButtonVariant.PRIMARY,
+                fontSize = 12.sp
+            )
         }
 
         if (activeModel != null) {
             val statusText = when {
-                isTested -> "Ready to use"
-                isConfigured -> "Test required"
-                else -> "Setup required"
+                isTested -> "Ready To Use"
+                isConfigured -> "Test Required"
+                else -> "Setup Required"
             }
             val statusColor = when {
                 isTested -> theme.success
-                isConfigured -> Color(0xFFF59E0B)
+                isConfigured -> theme.warning
                 else -> theme.danger
             }
 
@@ -2817,40 +2804,25 @@ private fun AiSetupCard(
             }
 
             if (activeModel != null && isConfigured) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, if (isTested) theme.success else theme.cyan, RoundedCornerShape(8.dp))
-                        .clickable(enabled = !isTestingThis) { onTestConnection(activeModel.name) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = when {
-                            isTestingThis -> "Testing..."
-                            isTested -> "✓ Re-test"
-                            else -> "🧪 Test connection"
-                        },
-                        color = if (isTested) theme.success else theme.cyan,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, theme.primary, RoundedCornerShape(8.dp))
-                    .clickable { onOpenAddNewModal() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = "➕ New",
-                    color = theme.primary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                AeginPillButton(
+                    text = when {
+                        isTestingThis -> "Testing..."
+                        isTested -> "✓ Re-Test"
+                        else -> "Test Connection"
+                    },
+                    onClick = { onTestConnection(activeModel.name) },
+                    enabled = !isTestingThis,
+                    variant = AeginPillButtonVariant.SURFACE,
+                    fontSize = 12.sp
                 )
             }
+
+            AeginPillButton(
+                text = "+ New",
+                onClick = { onOpenAddNewModal() },
+                variant = AeginPillButtonVariant.SURFACE,
+                fontSize = 12.sp
+            )
         }
     }
 
@@ -2915,18 +2887,19 @@ private fun AiSetupCard(
             )
         }
 
+        val savePillStyle = LocalAeginTheme.current.pillButton
         Box(
             modifier = Modifier
                 .clip(CircleShape)
-                .background(theme.primaryGradient)
+                .background(savePillStyle.primaryEnabledBrush)
                 .clickable { onSaveConfiguration() }
                 .pillMinWidthAtLeastHeight()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Save AI configuration",
-                color = Color.White,
+                text = "Save AI Configuration",
+                color = savePillStyle.primaryEnabledText,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 13.sp,
                 maxLines = 1,
@@ -3256,7 +3229,7 @@ private fun EditProviderDialog(
             } else {
                 if (isAddingNewProvider) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("PROVIDER NAME", color = theme.text, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        Text("Provider Name", color = theme.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = editData.name,
                             onValueChange = { onEditDataChange(editData.copy(name = it)) },
@@ -3520,7 +3493,7 @@ private fun EditProviderDialog(
                                     }
                                     .padding(horizontal = 10.dp, vertical = 12.dp)
                             ) {
-                                Text("CYCLE", color = theme.text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("Cycle", color = theme.text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -3530,7 +3503,7 @@ private fun EditProviderDialog(
             if (!isDeviceModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "ENDPOINT URL",
+                        text = "Endpoint URL",
                         color = theme.text,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black
@@ -3674,11 +3647,11 @@ private fun EditProviderDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = theme.cyan)
-                        Text("Testing connection...", color = theme.cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Testing Connection...", color = theme.cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     Text(
-                        text = "🧪 Test connection",
+                        text = "🧪 Test Connection",
                         color = if (canTestConnection) theme.cyan else theme.subText,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.sp,
@@ -3692,16 +3665,17 @@ private fun EditProviderDialog(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val modalPillStyle = LocalAeginTheme.current.pillButton
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(theme.primaryGradient)
+                        .background(modalPillStyle.primaryEnabledBrush)
                         .clickable(enabled = !isTestingConnection) { onSave() }
                         .pillMinWidthAtLeastHeight()
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Save", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Save", color = modalPillStyle.primaryEnabledText, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Box(
                     modifier = Modifier
@@ -3720,13 +3694,14 @@ private fun EditProviderDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, theme.danger, RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
+                        .background(theme.danger.copy(alpha = 0.12f))
+                        .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
                         .clickable { onRequestDelete() }
-                        .padding(12.dp),
+                        .padding(11.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("🗑️ Delete Provider", color = theme.danger, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Delete Provider", color = theme.danger, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
@@ -3760,7 +3735,7 @@ private fun AppearanceThemeCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "APPEARANCE & BRAND THEME",
+                    text = "Appearance & Brand Theme",
                     color = theme.subText,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -3941,7 +3916,7 @@ private fun ProactiveAlertChannelsCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "PROACTIVE ALERTS & CHANNELS",
+                        text = "Proactive Alerts & Channels",
                         color = theme.subText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -4372,7 +4347,7 @@ private fun GovernancePolicyEditorCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "GOVERNANCE POLICY",
+                        text = "Governance Policy",
                         color = theme.subText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -4592,7 +4567,7 @@ private fun DesktopCompanionPairingCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CLUSTER & NODE CONNECTION",
+                    text = "Cluster & Node Connection",
                     color = theme.subText,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -4607,7 +4582,7 @@ private fun DesktopCompanionPairingCard(
             }
             val isLinked = pairedStatus.isServerRunning || pairedStatus.mode == "MOBILE_PAIRED"
             Text(
-                text = if (isLinked) "CLUSTER ACTIVE" else "STANDALONE",
+                text = if (isLinked) "Cluster Active" else "Standalone",
                 color = if (isLinked) theme.success else theme.mutedText,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -4657,7 +4632,7 @@ private fun DesktopCompanionPairingCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "CLUSTER JOIN CODE (PASTE ON EDGE / WORKER)",
+                        text = "Cluster Join Code (Paste On Edge / Worker)",
                         color = theme.subText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black

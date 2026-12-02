@@ -2,7 +2,7 @@
 
 ## 1. Monorepo Module Map
 
-Reveila-Suite is a **Kotlin Multiplatform (KMP) + Spring Boot** sovereign AI platform. All legacy frontend experiments (`web/vue-project` and `apps/expo`) have been retired in favor of **Aegin**, the unified Compose Multiplatform application.
+Reveila-Suite is a **cloud-ready, dynamic Business OS** built on **Kotlin Multiplatform (KMP) + Spring Boot** that runs identically in the cloud, on-premises, on desktop workstations, and on mobile edge devices. Rather than acting as a simple agentic orchestrator, it embeds an **Integrated Multi-Model AI Intelligence Hub** (with smart performance-cost auto-routing across local and cloud models) alongside an **Open Community Plugin Pool & Software Marketplace** ([ADR-0028](../ADR/0028%20Community%20Plugin%20Pool%20and%20Sovereign%20Distribution.md)). All legacy frontend experiments (`web/vue-project` and `apps/expo`) have been retired in favor of **Aegin**, the unified Compose Multiplatform application.
 
 ```text
 Reveila-Suite/
@@ -51,3 +51,10 @@ See [Unified Cluster Deployment Architecture.md](./Unified%20Cluster%20Deploymen
   - `GET /api/cluster/updates/files/{fileName}` — Token-authenticated, path-traversal-safe 64 KB streaming download with `X-Reveila-SHA256`.
   - `GET /` — Optionally serves staged Aegin WasmJS Web UI from `<systemHome>/web-ui/`.
 - **Client Verification (`AeginUpdateClient`)**: Checks paired Cluster Lead first, falls back to upstream static hosting (GitHub Releases / R2 / S3), and enforces **Ed25519 signature + SHA-256 checksum** verification before accepting any artifact.
+
+## 5. Integrated AI Intelligence Hub & Open Plugin Marketplace
+
+- **Integrated Multi-Model AI Intelligence Hub (`reveila:ext`)**: Combines `TaskCapabilityRouter` + `AutoModelRouter` to automatically select the best performance-cost AI model per task (from \$0 local GGUF models to fast low-cost cloud tiers and frontier reasoning/multimodal specialists) based on capability floor, token pricing, live latency, and health.
+- **Open Community Plugin Pool (`PluginProvisioner`)**: Supports two complementary modes ([ADR-0028](../ADR/0028%20Community%20Plugin%20Pool%20and%20Sovereign%20Distribution.md)):
+  - **Public Open Marketplace**: Solo developers publish JVM/MCP plugins to a shared `catalog.json` (`plugin.pool.url`); instance owners shop and hot-install selected plugins with SHA-256 verification and forced local `global-perimeter.json` enforcement.
+  - **Enterprise Cluster Automated Upgrades**: Cluster Leads (Spring `ClusterController` or `DesktopClusterHttpServer`) mirror artifacts at `/api/cluster/plugins/*`, assign plugins by target (`ALL`, `ROLE:*`, `POWER:*`, `NODE:*`), and broadcast `reveila_plugin_updates` pulses for zero-restart automated upgrades across member nodes.

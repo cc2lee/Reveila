@@ -590,9 +590,9 @@ fun HomeScreen(
         prompt = ""
         isThinking = true
         activeInferenceStepLabel = when {
-            isAutoMode -> "Step 1 • Routing request"
-            isLocalMode -> "Step 1 • Preparing local context"
-            else -> "Step 1 • Reasoning ($cloudProviderName)"
+            isAutoMode -> "Routing request..."
+            isLocalMode -> "Preparing local context..."
+            else -> "Reasoning ($cloudProviderName)..."
         }
         activeProcessNote = when {
             isAutoMode -> "Choosing the best AI for your request..."
@@ -685,7 +685,7 @@ fun HomeScreen(
                     if (streamedText.isNotEmpty()) {
                         streamedText.toString()
                     } else {
-                        activeInferenceStepLabel = "Step 1 • Reasoning"
+                        activeInferenceStepLabel = "Reasoning..."
                         mascotController.onCoordinatingWithModel(cloudProviderName.ifBlank { "AI Model" })
                         val (ans, _) = AeginBridge.askAgentInSpace(
                             prompt = trimmed,
@@ -999,10 +999,10 @@ fun HomeScreen(
                     if (isStatusExpanded) isStatusExpanded = false
                     if (isMenuExpanded) isMenuExpanded = false
                 }
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 0.dp)
         ) {
             val isWideDesktop = maxWidth >= 600.dp
-            val headerMascotSize = if (isWideDesktop) 72.dp else 54.dp
+            val headerMascotSize = if (isWideDesktop) 64.dp else 50.dp
             val isLeadNode = pairedClusterStatus.mode == "DESKTOP_LEAD" || pairedClusterStatus.isServerRunning
             val isClusterMember = !isLeadNode && pairedClusterStatus.mode == "MOBILE_PAIRED"
             val isClusterHealthy = when {
@@ -1137,7 +1137,7 @@ fun HomeScreen(
                 ) {
                     AeginVectorIcon(
                         type = if (theme.isDark) AeginIconType.SUN else AeginIconType.MOON,
-                        tint = if (theme.isDark) theme.warning else theme.accent,
+                        tint = theme.text,
                         size = 18.dp,
                         strokeWidth = 1.65.dp
                     )
@@ -1168,6 +1168,109 @@ fun HomeScreen(
                 }
             }
         }
+
+        // Tight status / "Powered by Reveila" line seated directly under the centered icon,
+        // above the header section's bottom divider line.
+        val backendInferenceStep = toolSnapshot.inference
+            .takeIf { it.active && it.label.isNotBlank() }
+            ?.label
+        val runningTaskStep = inFlightTasks
+            .firstOrNull { it.status == "RUNNING" && it.currentStep.isNotBlank() }
+            ?.let { AeginDisplayMapper.taskStep(it.currentStep, isSuspended = false) }
+        val isPillActive = isThinking || backendInferenceStep != null || runningTaskStep != null
+        val overlayPillText = when {
+            backendInferenceStep != null -> backendInferenceStep
+            isThinking && activeInferenceStepLabel.isNotBlank() -> activeInferenceStepLabel
+            isThinking -> "Reasoning..."
+            runningTaskStep != null -> runningTaskStep
+            else -> "Powered by Reveila"
+        }
+        val glowColor = if (isLocalMode) theme.primary else theme.cyan
+        val letterColor = if (theme.isDark) Color.White else Color(0xFF0B1220)
+        val innerHaloColor = if (theme.isDark) glowColor.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.98f)
+        val outerBloomColor = if (theme.isDark) glowColor.copy(alpha = 0.70f) else glowColor.copy(alpha = 0.55f)
+        val pillHorizontalMist = Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Transparent,
+                0.10f to (if (theme.isDark) Color.Black.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.65f)),
+                0.90f to (if (theme.isDark) Color.Black.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.65f)),
+                1.0f to Color.Transparent
+            )
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 0.dp, bottom = 3.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 276.dp)
+                    .clip(CircleShape)
+                    .background(pillHorizontalMist)
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AnimatedContent(
+                    targetState = isPillActive to overlayPillText,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+                    },
+                    label = "reveila_status_strip_pill"
+                ) { (active, labelText) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (active) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(9.dp),
+                                strokeWidth = 1.4.dp,
+                                color = glowColor
+                            )
+                        }
+                        Box {
+                            Text(
+                                text = labelText,
+                                color = outerBloomColor,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                letterSpacing = if (active) 0.15.sp else 0.35.sp,
+                                style = TextStyle(
+                                    shadow = Shadow(
+                                        color = outerBloomColor,
+                                        offset = Offset.Zero,
+                                        blurRadius = 16f
+                                    )
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = labelText,
+                                color = letterColor,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                letterSpacing = if (active) 0.15.sp else 0.35.sp,
+                                style = TextStyle(
+                                    shadow = Shadow(
+                                        color = innerHaloColor,
+                                        offset = Offset.Zero,
+                                        blurRadius = 6f
+                                    )
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1639,7 +1742,7 @@ fun HomeScreen(
                                             .padding(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
                                         Text(
-                                            text = "⚡ Automate as Task",
+                                            text = "⚡ Automate As Task",
                                             color = theme.cyan,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
@@ -1695,117 +1798,6 @@ fun HomeScreen(
             }
         }
 
-        // ─────────────────────────────────────────────────────────────────────
-        // 4.5. DEDICATED NON-OVERLAPPING "POWERED BY REVEILA" / ACTIVE STEP STRIP
-        // Visually separated from chat messages by a subtle hairline divider so
-        // system status is never mistaken for chat content.
-        // ─────────────────────────────────────────────────────────────────────
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(theme.glassBorder.copy(alpha = 0.55f))
-        )
-
-        val backendInferenceStep = toolSnapshot.inference
-            .takeIf { it.active && it.label.isNotBlank() }
-            ?.label
-        val runningTaskStep = inFlightTasks
-            .firstOrNull { it.status == "RUNNING" && it.currentStep.isNotBlank() }
-            ?.let { AeginDisplayMapper.taskStep(it.currentStep, isSuspended = false) }
-        val isPillActive = isThinking || backendInferenceStep != null || runningTaskStep != null
-        val overlayPillText = when {
-            backendInferenceStep != null -> backendInferenceStep
-            isThinking && activeInferenceStepLabel.isNotBlank() -> activeInferenceStepLabel
-            isThinking -> "Reasoning..."
-            runningTaskStep != null -> runningTaskStep
-            else -> "Powered by Reveila"
-        }
-        val glowColor = if (isLocalMode) theme.primary else theme.cyan
-        val letterColor = if (theme.isDark) Color.White else Color(0xFF0B1220)
-        val innerHaloColor = if (theme.isDark) glowColor.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.98f)
-        val outerBloomColor = if (theme.isDark) glowColor.copy(alpha = 0.70f) else glowColor.copy(alpha = 0.55f)
-        val pillHorizontalMist = Brush.horizontalGradient(
-            colorStops = arrayOf(
-                0.0f to Color.Transparent,
-                0.10f to (if (theme.isDark) Color.Black.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.72f)),
-                0.90f to (if (theme.isDark) Color.Black.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.72f)),
-                1.0f to Color.Transparent
-            )
-        )
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 0.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 276.dp)
-                    .clip(CircleShape)
-                    .background(pillHorizontalMist)
-                    .padding(horizontal = 18.dp, vertical = 3.dp)
-            ) {
-                AnimatedContent(
-                    targetState = isPillActive to overlayPillText,
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
-                    },
-                    label = "reveila_status_strip_pill"
-                ) { (active, labelText) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (active) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(9.dp),
-                                strokeWidth = 1.4.dp,
-                                color = glowColor
-                            )
-                        }
-                        Box {
-                            Text(
-                                text = labelText,
-                                color = outerBloomColor,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                letterSpacing = if (active) 0.15.sp else 0.35.sp,
-                                style = TextStyle(
-                                    shadow = Shadow(
-                                        color = outerBloomColor,
-                                        offset = Offset.Zero,
-                                        blurRadius = 16f
-                                    )
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = labelText,
-                                color = letterColor,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                letterSpacing = if (active) 0.15.sp else 0.35.sp,
-                                style = TextStyle(
-                                    shadow = Shadow(
-                                        color = innerHaloColor,
-                                        offset = Offset.Zero,
-                                        blurRadius = 6f
-                                    )
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         } // end centered conversation stream Box
 
         // ─────────────────────────────────────────────────────────────────────
@@ -1839,147 +1831,27 @@ fun HomeScreen(
                 onDispatchShortcut = { key, shortcutPrompt -> dispatchKnowledgeShortcut(key, shortcutPrompt) }
             )
 
-            // Floating Pill Composer Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(theme.card)
-                    .border(
-                        width = 1.dp,
-                        color = if (prompt.isNotBlank()) {
-                            if (isLocalMode) theme.primary.copy(alpha = 0.6f) else theme.cyan.copy(alpha = 0.6f)
-                        } else {
-                            theme.glassBorder
-                        },
-                        shape = RoundedCornerShape(28.dp)
-                    )
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Quick Mode Toggle Badge inside composer
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                isAutoMode -> theme.success.copy(alpha = 0.16f)
-                                isLocalMode -> theme.primary.copy(alpha = 0.16f)
-                                isCloudMode -> theme.cyan.copy(alpha = 0.16f)
-                                else -> theme.warning.copy(alpha = 0.16f)
-                            }
-                        )
-                        .clickable { toggleQuickMode() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        isAutoMode -> AeginVectorIcon(
-                            type = AeginIconType.BOLT,
-                            tint = theme.success,
-                            size = 16.dp,
-                            strokeWidth = 1.8.dp
-                        )
-                        isLocalMode -> AeginVectorIcon(
-                            type = AeginIconType.DEVICE,
-                            tint = theme.primary,
-                            size = 16.dp,
-                            strokeWidth = 1.8.dp
-                        )
-                        isCloudMode -> AeginVectorIcon(
-                            type = AeginIconType.CLOUD,
-                            tint = theme.cyan,
-                            size = 16.dp,
-                            strokeWidth = 1.8.dp
-                        )
-                        else -> Text(text = "⚠️", fontSize = 15.sp)
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                // Zero-Trust Password Vault Credential Input Button
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(theme.cardAlt)
-                        .border(1.dp, theme.glassBorder, CircleShape)
-                        .clickable { showCredentialVaultDialog = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = "🔐", fontSize = 14.sp)
-                }
-
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = {
-                        prompt = it
-                        mascotController.onUserInputActive(it.isNotBlank())
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .onFocusChanged {
-                            if (it.isFocused) {
-                                isStatusExpanded = false
-                                isMenuExpanded = false
-                            }
-                        },
-                    placeholder = {
-                        Text(
-                            text = when {
-                                isAutoMode -> "Ask Aegin (Auto)..."
-                                isLocalMode -> "Ask Aegin (Local)..."
-                                isClusterMode -> "Ask Aegin (Cluster)..."
-                                isCloudMode -> "Ask Aegin ($cloudProviderName)..."
-                                else -> "Configure AI Model in Studio..."
-                            },
-                            color = theme.subText,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { dispatchPrompt(prompt) }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = theme.text,
-                        unfocusedTextColor = theme.text,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent
-                    )
-                )
-
-                val canSend = prompt.isNotBlank() && !isThinking
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (canSend) {
-                                if (isLocalMode) theme.primaryGradient else theme.cloudGradient
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(
-                                        theme.surfaceElevated,
-                                        theme.surfaceElevated
-                                    )
-                                )
-                            }
-                        )
-                        .clickable(enabled = canSend) { dispatchPrompt(prompt) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AeginVectorIcon(
-                        type = AeginIconType.SEND,
-                        tint = if (canSend) Color.White else theme.subText,
-                        size = 18.dp
-                    )
-                }
-            }
+            // Floating Pill Composer Bar (extracted to keep HomeScreen DEX register count well below ART limits)
+            HomeFloatingComposerBar(
+                prompt = prompt,
+                onPromptChange = {
+                    prompt = it
+                    mascotController.onUserInputActive(it.isNotBlank())
+                },
+                onFocusInput = {
+                    isStatusExpanded = false
+                    isMenuExpanded = false
+                },
+                isAutoMode = isAutoMode,
+                isLocalMode = isLocalMode,
+                isClusterMode = isClusterMode,
+                isCloudMode = isCloudMode,
+                cloudProviderName = cloudProviderName,
+                isThinking = isThinking,
+                onToggleQuickMode = { toggleQuickMode() },
+                onOpenCredentialVault = { showCredentialVaultDialog = true },
+                onSend = { dispatchPrompt(prompt) }
+            )
 
             // Compact Horizontal Strip: 3 Most Recent Spaces + "•••" (All Spaces)
             val recentSpaces = remember(allPersistedSpaces.toList(), normalizedSpaceId, activeSpaceName) {
@@ -2928,6 +2800,146 @@ private fun IntelligenceLayerTile(
                 lineHeight = 13.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeFloatingComposerBar(
+    prompt: String,
+    onPromptChange: (String) -> Unit,
+    onFocusInput: () -> Unit,
+    isAutoMode: Boolean,
+    isLocalMode: Boolean,
+    isClusterMode: Boolean,
+    isCloudMode: Boolean,
+    cloudProviderName: String,
+    isThinking: Boolean,
+    onToggleQuickMode: () -> Unit,
+    onOpenCredentialVault: () -> Unit,
+    onSend: () -> Unit
+) {
+    val theme = LocalAeginColors.current
+    val resolvedTheme = LocalAeginTheme.current
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(theme.card)
+            .border(
+                width = 1.dp,
+                color = if (prompt.isNotBlank()) {
+                    if (isLocalMode) theme.primary.copy(alpha = 0.6f) else theme.cyan.copy(alpha = 0.6f)
+                } else {
+                    theme.glassBorder
+                },
+                shape = RoundedCornerShape(28.dp)
+            )
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val composerActionModifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(theme.cardAlt)
+            .border(1.dp, theme.glassBorder, CircleShape)
+
+        // Quick Mode Toggle Badge inside composer
+        Box(
+            modifier = composerActionModifier.clickable(onClick = onToggleQuickMode),
+            contentAlignment = Alignment.Center
+        ) {
+            val modeIcon = when {
+                isAutoMode -> AeginIconType.BOLT
+                isLocalMode -> AeginIconType.DEVICE
+                isCloudMode -> AeginIconType.CLOUD
+                else -> AeginIconType.SETTINGS
+            }
+            AeginVectorIcon(
+                type = modeIcon,
+                tint = theme.text,
+                size = 16.dp,
+                strokeWidth = 1.8.dp
+            )
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // Zero-Trust Password Vault Credential Input Button
+        Box(
+            modifier = composerActionModifier.clickable(onClick = onOpenCredentialVault),
+            contentAlignment = Alignment.Center
+        ) {
+            AeginVectorIcon(
+                type = AeginIconType.LOCK,
+                tint = theme.text,
+                size = 16.dp,
+                strokeWidth = 1.8.dp
+            )
+        }
+
+        OutlinedTextField(
+            value = prompt,
+            onValueChange = onPromptChange,
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged {
+                    if (it.isFocused) onFocusInput()
+                },
+            placeholder = {
+                Text(
+                    text = when {
+                        isAutoMode -> "Ask Aegin (Auto)..."
+                        isLocalMode -> "Ask Aegin (Local)..."
+                        isClusterMode -> "Ask Aegin (Cluster)..."
+                        isCloudMode -> "Ask Aegin ($cloudProviderName)..."
+                        else -> "Configure AI Model in Studio..."
+                    },
+                    color = theme.subText,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { onSend() }),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = theme.text,
+                unfocusedTextColor = theme.text,
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent
+            )
+        )
+
+        val canSend = prompt.isNotBlank() && !isThinking
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(
+                    if (canSend) {
+                        if (isLocalMode) resolvedTheme.pillButton.primaryEnabledBrush else theme.cloudGradient
+                    } else {
+                        Brush.linearGradient(
+                            listOf(
+                                theme.surfaceElevated,
+                                theme.surfaceElevated
+                            )
+                        )
+                    }
+                )
+                .clickable(enabled = canSend, onClick = onSend),
+            contentAlignment = Alignment.Center
+        ) {
+            AeginVectorIcon(
+                type = AeginIconType.SEND,
+                tint = if (canSend) resolvedTheme.pillButton.primaryEnabledText else theme.subText,
+                size = 18.dp
             )
         }
     }

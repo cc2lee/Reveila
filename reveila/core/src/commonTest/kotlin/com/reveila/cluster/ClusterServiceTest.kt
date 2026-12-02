@@ -76,6 +76,11 @@ class ClusterServiceTest {
                 "dispatchService" -> service.dispatchService(args[0] as String)
                 "getNodeDirectory" -> service.getNodeDirectory()
                 "getComputeProfile" -> service.getComputeProfile(args.getOrNull(0) as? String)
+                "getAssignedPlugins" -> service.getAssignedPlugins(
+                    args.getOrNull(0) as? String,
+                    args.getOrNull(1) as? String,
+                    args.getOrNull(2) as? String
+                )
                 "handleLeaderClaim" -> service.handleLeaderClaim(args[0] as Map<String, Any?>)
                 "handleLeaderAnnouncement" -> service.handleLeaderAnnouncement(args[0] as Map<String, Any?>)
                 "receivePulse" -> service.receivePulse(args[0] as Map<String, Any?>)
@@ -660,5 +665,48 @@ class ClusterServiceTest {
         mobileClient.tick()
         assertEquals(NodeRole.WORKER, mobileClient.role)
         assertFalse(mobileClient.leaderReachable)
+    }
+
+    @Test
+    fun leadAssignsPluginsToWorkersByTargetAndBroadcastsPulse() {
+        val now = 20_000L
+        val net = InMemoryClusterNetwork()
+        val leadUrl = "http://lead:8080"
+        val seeds = listOf(leadUrl)
+
+        val lead = createNode(
+            net, "lead-1", leadUrl, seeds, { now },
+            extraProps = mapOf(Constants.CLUSTER_LEADER_URL to leadUrl)
+        )
+        lead.start()
+        assertEquals(NodeRole.LEAD, lead.role)
+
+        val workerHigh = createNode(
+            net, "worker-high", "http://worker-high:8080", seeds, { now },
+            extraProps = mapOf(
+                Constants.CLUSTER_ROLE to "ANALYTICS",
+                Constants.CLUSTER_COMPUTE_POWER to "HIGH"
+            )
+        )
+        val receivedChannels = mutableListOf<String>()
+        workerHigh.addPulseListener(object : ClusterPulseListener {
+            override fun onPulse(pulse: ClusterPulse) {
+                receivedChannels.add(pulse.channel)
+            }
+        })
+        workerHigh.start()
+
+        lead.assignPlugins("ALL", listOf("CommonAuditPlugin"))
+        lead.assignPlugins("ROLE:ANALYTICS", listOf("SqlReportPlugin"))
+        lead.assignPlugins("POWER:HIGH", listOf("GpuVisionPlugin"))
+        lead.assignPlugins("NODE:worker-high", listOf("CustomNodePlugin"))
+        lead.assignPlugins("ROLE:OTHER", listOf("ExcludedPlugin"))
+
+        val assigned = workerHigh.fetchAssignedPluginsFromLeader()
+        assertEquals(
+            setOf("CommonAuditPlugin", "SqlReportPlugin", "GpuVisionPlugin", "CustomNodePlugin"),
+            assigned.toSet()
+        )
+        assertTrue(receivedChannels.contains(Constants.CLUSTER_CHANNEL_PLUGIN))
     }
 }

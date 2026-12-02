@@ -64,15 +64,119 @@ class HeadlessChromiumDriver(
 
     override fun isAvailable(): Boolean = !closed && File(executablePath).exists()
 
-    fun isVisibleTakeoverActive(): Boolean = visibleTakeoverActive.get() && process?.isAlive == true
+    fun isVisibleTakeoverActive(): Boolean {
+        if (!visibleTakeoverActive.get()) return false
+        if (process?.isAlive == true) return true
+        return debugPort > 0 && listOpenCdpPages(debugPort).isNotEmpty()
+    }
 
     fun browserDisplayName(): String {
         val lower = executablePath.lowercase()
         return when {
             lower.contains("msedge") || lower.contains("microsoft edge") -> "Microsoft Edge"
+            lower.contains("brave") -> "Brave"
+            lower.contains("vivaldi") -> "Vivaldi"
+            lower.contains("opera") -> "Opera"
             lower.contains("chrome") && !lower.contains("chromium") -> "Google Chrome"
             else -> "Chromium"
         }
+    }
+
+    /**
+     * Brings the currently open visible browser window to the OS foreground (even if minimized
+     * or behind Aegin Desktop, where CDP `Page.bringToFront` alone is blocked by OS focus locks).
+     */
+    fun bringVisibleWindowToFront() {
+        runCatching { sendCdp("Page.bringToFront", emptyMap(), timeoutMs = 2_500L) }
+        val pid = runCatching { process?.takeIf { it.isAlive }?.pid() }.getOrNull() ?: -1L
+        val os = System.getProperty("os.name").orEmpty().lowercase()
+        Thread({
+            runCatching {
+                when {
+                    os.contains("win") -> {
+                        val procName = File(executablePath).nameWithoutExtension
+                        // Find the browser main window (direct PID if alive, otherwise latest window of that browser)
+                        val ps = """
+                            Add-Type -TypeDefinition '
+                            using System;
+                            using System.Runtime.InteropServices;
+                            public class WinFocus {
+                                [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+                                [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+                                [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+                            }';
+                            ${'$'}p = if ($pid -gt 0) { Get-Process -Id $pid -ErrorAction SilentlyContinue } else { ${'$'}null };
+                            ${'$'}h = if (${'$'}p -and ${'$'}p.MainWindowHandle -ne 0) { ${'$'}p.MainWindowHandle } else {
+                                (Get-Process -Name '$procName' -ErrorAction SilentlyContinue | Where-Object { ${'$'}_.MainWindowHandle -ne 0 } | Sort-Object StartTime -Descending | Select-Object -First 1).MainWindowHandle
+                            };
+                            if (${'$'}h -and ${'$'}h -ne 0) {
+                                if ([WinFocus]::IsIconic(${'$'}h)) { [WinFocus]::ShowWindowAsync(${'$'}h, 9) | Out-Null }
+                                else { [WinFocus]::ShowWindowAsync(${'$'}h, 5) | Out-Null }
+                                [WinFocus]::SetForegroundWindow(${'$'}h) | Out-Null
+                            }
+                        """.trimIndent().replace("\n", " ")
+                        ProcessBuilder("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
+                            .start()
+                            .waitFor(4, TimeUnit.SECONDS)
+                    }
+                    os.contains("mac") -> {
+                        val appName = browserDisplayName()
+                        val script = if (pid > 0) {
+                            "tell application \"System Events\" to set frontmost of first process whose unix id is $pid to true"
+                        } else {
+                            "tell application \"$appName\" to activate"
+                        }
+                        ProcessBuilder("osascript", "-e", script).start().waitFor(3, TimeUnit.SECONDS)
+                    }
+                    else -> {
+                        if (pid > 0) {
+                            ProcessBuilder("xdotool", "search", "--pid", pid.toString(), "windowactivate")
+                                .start().waitFor(3, TimeUnit.SECONDS)
+                        }
+                    }
+                }
+            }
+        }, "reveila-browser-focus").apply { isDaemon = true }.start()
+    }
+
+    private fun listOpenCdpPages(port: Int): List<Map<String, Any?>> {
+        if (port <= 0) return emptyList()
+        return runCatching {
+            val req = java.net.http.HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:$port/json/list"))
+                .timeout(Duration.ofSeconds(2))
+                .GET()
+                .build()
+            val resp = httpClient.send(req, java.net.http.HttpResponse.BodyHandlers.ofString())
+            if (resp.statusCode() != 200 || resp.body().isBlank()) return@runCatching emptyList()
+            JsonUtil.parseJsonStringToList(resp.body()).mapNotNull { item ->
+                @Suppress("UNCHECKED_CAST")
+                val map = item as? Map<String, Any?>
+                if (map?.get("type") == "page") map else null
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun activateCdpTab(port: Int, targetId: String): Boolean {
+        if (port <= 0 || targetId.isBlank()) return false
+        return runCatching {
+            val req = java.net.http.HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:$port/json/activate/$targetId"))
+                .timeout(Duration.ofSeconds(2))
+                .GET()
+                .build()
+            val resp = httpClient.send(req, java.net.http.HttpResponse.BodyHandlers.ofString())
+            resp.statusCode() in 200..299
+        }.getOrDefault(false)
+    }
+
+    private fun normalizeUrlForTabMatch(raw: String): String {
+        return raw.trim()
+            .lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .trimEnd('/')
     }
 
     @Synchronized
@@ -112,12 +216,39 @@ class HeadlessChromiumDriver(
         if (!isAvailable()) return false
         val targetUrl = url.trim().ifBlank { lastSnapshot?.url.orEmpty().ifBlank { "about:blank" } }
 
-        // If already open in visible mode, just navigate/focus the existing visible window
-        if (visibleTakeoverActive.get() && process?.isAlive == true) {
-            if (targetUrl.startsWith("http", ignoreCase = true)) {
-                runCatching { sendCdp("Page.navigate", mapOf("url" to targetUrl), timeoutMs = 8_000L) }
-                runCatching { sendCdp("Page.bringToFront", emptyMap(), timeoutMs = 3_000L) }
+        // If already open in visible mode, reuse existing tab (never spawn duplicate tabs!) and focus OS window
+        if (visibleTakeoverActive.get() && (process?.isAlive == true || (debugPort > 0 && listOpenCdpPages(debugPort).isNotEmpty()))) {
+            val openPages = listOpenCdpPages(debugPort)
+            val desiredNorm = normalizeUrlForTabMatch(targetUrl)
+            val matchingTab = if (desiredNorm.isNotBlank() && desiredNorm != "about:blank") {
+                openPages.firstOrNull { page ->
+                    val tabNorm = normalizeUrlForTabMatch((page["url"] as? String).orEmpty())
+                    tabNorm == desiredNorm || (tabNorm.isNotBlank() && tabNorm.startsWith("$desiredNorm/"))
+                }
+            } else {
+                openPages.firstOrNull()
             }
+
+            if (matchingTab != null) {
+                val tabId = (matchingTab["id"] as? String).orEmpty()
+                val tabWs = (matchingTab["webSocketDebuggerUrl"] as? String).orEmpty()
+                activateCdpTab(debugPort, tabId)
+                if (tabWs.isNotBlank() && webSocket == null) {
+                    runCatching { connectWebSocketTo(tabWs) }
+                }
+            } else if (targetUrl.startsWith("http", ignoreCase = true)) {
+                val firstTab = openPages.firstOrNull()
+                val tabId = (firstTab?.get("id") as? String).orEmpty()
+                val tabWs = (firstTab?.get("webSocketDebuggerUrl") as? String).orEmpty()
+                if (tabId.isNotBlank()) activateCdpTab(debugPort, tabId)
+                if (tabWs.isNotBlank() && webSocket == null) {
+                    runCatching { connectWebSocketTo(tabWs) }
+                }
+                if (webSocket != null) {
+                    runCatching { sendCdp("Page.navigate", mapOf("url" to targetUrl), timeoutMs = 8_000L) }
+                }
+            }
+            bringVisibleWindowToFront()
             return true
         }
 
@@ -582,37 +713,120 @@ class HeadlessChromiumDriver(
             }
 
             val os = System.getProperty("os.name").orEmpty().lowercase()
+            val defaultBrowserHint = detectOsDefaultBrowserHint(os)
             val candidates = when {
                 os.contains("win") -> {
                     val pf = System.getenv("ProgramFiles") ?: "C:\\Program Files"
                     val pf86 = System.getenv("ProgramFiles(x86)") ?: "C:\\Program Files (x86)"
                     val localApp = System.getenv("LOCALAPPDATA") ?: ""
-                    listOf(
+                    val edgePaths = listOf(
+                        "$pf86\\Microsoft\\Edge\\Application\\msedge.exe",
+                        "$pf\\Microsoft\\Edge\\Application\\msedge.exe"
+                    )
+                    val chromePaths = listOf(
                         "$pf\\Google\\Chrome\\Application\\chrome.exe",
                         "$pf86\\Google\\Chrome\\Application\\chrome.exe",
-                        "$localApp\\Google\\Chrome\\Application\\chrome.exe",
-                        "$pf86\\Microsoft\\Edge\\Application\\msedge.exe",
-                        "$pf\\Microsoft\\Edge\\Application\\msedge.exe",
-                        "$localApp\\Chromium\\Application\\chrome.exe"
+                        "$localApp\\Google\\Chrome\\Application\\chrome.exe"
+                    )
+                    val bravePaths = listOf(
+                        "$pf\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+                        "$localApp\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
+                    )
+                    val vivaldiPaths = listOf(
+                        "$localApp\\Vivaldi\\Application\\vivaldi.exe",
+                        "$pf\\Vivaldi\\Application\\vivaldi.exe"
+                    )
+                    val chromiumPaths = listOf("$localApp\\Chromium\\Application\\chrome.exe")
+                    prioritizeByDefaultHint(
+                        hint = defaultBrowserHint,
+                        groups = listOf(
+                            "edge" to edgePaths,
+                            "chrome" to chromePaths,
+                            "brave" to bravePaths,
+                            "vivaldi" to vivaldiPaths,
+                            "chromium" to chromiumPaths
+                        )
                     )
                 }
-                os.contains("mac") -> listOf(
-                    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-                    "/Applications/Chromium.app/Contents/MacOS/Chromium"
+                os.contains("mac") -> prioritizeByDefaultHint(
+                    hint = defaultBrowserHint,
+                    groups = listOf(
+                        "edge" to listOf("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                        "chrome" to listOf("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                        "brave" to listOf("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+                        "vivaldi" to listOf("/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"),
+                        "chromium" to listOf("/Applications/Chromium.app/Contents/MacOS/Chromium")
+                    )
                 )
-                else -> listOf(
-                    "/usr/bin/chromium",
-                    "/usr/bin/chromium-browser",
-                    "/usr/bin/google-chrome",
-                    "/usr/bin/google-chrome-stable",
-                    "/snap/bin/chromium"
+                else -> prioritizeByDefaultHint(
+                    hint = defaultBrowserHint,
+                    groups = listOf(
+                        "edge" to listOf("/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"),
+                        "chrome" to listOf("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"),
+                        "brave" to listOf("/usr/bin/brave-browser"),
+                        "vivaldi" to listOf("/usr/bin/vivaldi"),
+                        "chromium" to listOf("/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium")
+                    )
                 )
             }
 
             val found = candidates.firstOrNull { it.isNotBlank() && File(it).exists() }
             cachedBinaryPath = found
             return found
+        }
+
+        private fun prioritizeByDefaultHint(
+            hint: String,
+            groups: List<Pair<String, List<String>>>
+        ): List<String> {
+            val preferred = groups.filter { it.first == hint }.flatMap { it.second }
+            val rest = groups.filter { it.first != hint }.flatMap { it.second }
+            return preferred + rest
+        }
+
+        /**
+         * Reads the OS default HTTPS browser preference so Aegin uses the user's preferred
+         * Chromium-based browser (Edge, Chrome, Brave, Vivaldi, Chromium) first before falling back.
+         */
+        private fun detectOsDefaultBrowserHint(osLower: String): String {
+            return runCatching {
+                val raw = when {
+                    osLower.contains("win") -> {
+                        val p = ProcessBuilder(
+                            "reg", "query",
+                            "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+                            "/v", "ProgId"
+                        ).redirectErrorStream(true).start()
+                        val out = p.inputStream.bufferedReader().readText()
+                        p.waitFor(2, TimeUnit.SECONDS)
+                        out
+                    }
+                    osLower.contains("mac") -> {
+                        val p = ProcessBuilder(
+                            "sh", "-c",
+                            "defaults read com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers 2>/dev/null | grep -A2 'https' | head -n 5"
+                        ).redirectErrorStream(true).start()
+                        val out = p.inputStream.bufferedReader().readText()
+                        p.waitFor(2, TimeUnit.SECONDS)
+                        out
+                    }
+                    else -> {
+                        val p = ProcessBuilder("xdg-settings", "get", "default-web-browser")
+                            .redirectErrorStream(true).start()
+                        val out = p.inputStream.bufferedReader().readText()
+                        p.waitFor(2, TimeUnit.SECONDS)
+                        out
+                    }
+                }.lowercase()
+                when {
+                    raw.contains("edge") -> "edge"
+                    raw.contains("brave") -> "brave"
+                    raw.contains("vivaldi") -> "vivaldi"
+                    raw.contains("chromium") -> "chromium"
+                    raw.contains("chrome") -> "chrome"
+                    else -> ""
+                }
+            }.getOrDefault("")
         }
 
         @Synchronized

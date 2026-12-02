@@ -143,4 +143,13 @@ class AeginThemeConfigTest {
         assertEquals(DarkAeginColors.bg, malformed.resolve(isDark = true).colors.bg)
         assertEquals(LightAeginColors.bg, malformed.resolve(isDark = false).colors.bg)
     }
+
+    @Test
+    fun lightThemeDefaultPillButtonStyle_usesDistinctSurfacesAndBorders() {
+        val pill = AeginThemeConfigLoader.defaultPillButtonStyle(LightAeginColors)
+        assertEquals(LightAeginColors.cardAlt, pill.enabledBackground)
+        assertEquals(LightAeginColors.border, pill.enabledBorder)
+        assertEquals(LightAeginColors.surfaceElevated, pill.disabledBackground)
+        assertEquals(LightAeginColors.mutedText, pill.disabledText)
+    }
 }

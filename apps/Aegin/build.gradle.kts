@@ -302,6 +302,12 @@ compose.desktop {
             description = "Aegin Sovereign AI Multiplatform Client"
             vendor = "Reveila"
             modules("java.base", "java.desktop", "java.logging", "java.xml", "jdk.unsupported")
+            windows {
+                iconFile.set(project.file("src/desktopMain/resources/aegin_icon.ico"))
+            }
+            linux {
+                iconFile.set(project.file("src/desktopMain/resources/aegin_icon.png"))
+            }
         }
     }
 }

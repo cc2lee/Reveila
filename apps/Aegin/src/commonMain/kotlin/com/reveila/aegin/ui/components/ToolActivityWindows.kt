@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,7 +67,9 @@ import com.reveila.aegin.bridge.PendingToolAuthState
 import com.reveila.aegin.bridge.TerminalLiveState
 import com.reveila.aegin.bridge.ToolHubSnapshot
 import com.reveila.aegin.bridge.WorkflowLiveState
+import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginOrbAvatar
+import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 
 private val AeginToolBubbleShape = RoundedCornerShape(
@@ -338,7 +341,7 @@ fun WaitingForUserBanner(
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
-                            text = "⏳ INPUT REQUIRED • WAITING FOR YOU",
+                            text = "⏳ Input Required • Waiting For You",
                             color = Color.Black,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black
@@ -627,7 +630,7 @@ fun WaitingForUserBanner(
                 Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(dotGlow))
                 Column {
                     Text(
-                        text = "⏳ BROWSER NEEDS YOUR HELP",
+                        text = "⏳ Browser Needs Your Help",
                         color = theme.warning,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Black
@@ -1086,17 +1089,50 @@ private fun LargeToolWindowFrame(
 ) {
     val theme = LocalAeginColors.current
     val isUser = controlOwner == "USER"
+    var isMaximized by remember { mutableStateOf(false) }
+
+    val centeredPillTextStyle = TextStyle(
+        fontSize = 11.sp,
+        lineHeight = 13.sp,
+        fontWeight = FontWeight.ExtraBold,
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both
+        )
+    )
+    val centeredGlyphStyle = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 13.sp,
+        fontWeight = FontWeight.Bold,
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both
+        )
+    )
+    val frameShape = if (isMaximized) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp)
+
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.88f)
-                .clip(RoundedCornerShape(22.dp))
+                .then(
+                    if (isMaximized) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier
+                            .fillMaxWidth(0.92f)
+                            .fillMaxHeight(0.86f)
+                    }
+                )
+                .clip(frameShape)
                 .background(theme.bg)
-                .border(1.5.dp, if (isUser) theme.cyan else theme.glassBorder, RoundedCornerShape(22.dp))
+                .border(
+                    width = if (isMaximized) 0.dp else 1.5.dp,
+                    color = if (isMaximized) Color.Transparent else if (isUser) theme.cyan else theme.glassBorder,
+                    shape = frameShape
+                )
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1121,9 +1157,13 @@ private fun LargeToolWindowFrame(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Box(
                         modifier = Modifier
+                            .height(32.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isUser) Brush.linearGradient(listOf(theme.success, theme.success))
@@ -1132,15 +1172,16 @@ private fun LargeToolWindowFrame(
                             .clickable {
                                 if (isUser) onReturnControl() else onTakeOver()
                             }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (isUser) "🤖 Return Control to AI" else "✋ Take Over Control",
                             color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            style = centeredPillTextStyle
                         )
                     }
+                    // Minimize back to inline mini-card in chat stream
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -1150,7 +1191,53 @@ private fun LargeToolWindowFrame(
                             .clickable { onClose() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("✕", color = theme.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Box(
+                            modifier = Modifier
+                                .width(11.dp)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(theme.text)
+                        )
+                    }
+                    // Maximize to fill viewport / Restore centered card
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (isMaximized) theme.cyan.copy(alpha = 0.16f) else theme.card)
+                            .border(
+                                1.dp,
+                                if (isMaximized) theme.cyan.copy(alpha = 0.55f) else theme.glassBorder,
+                                CircleShape
+                            )
+                            .clickable { isMaximized = !isMaximized },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (isMaximized) 9.dp else 11.dp)
+                                .border(
+                                    width = 1.6.dp,
+                                    color = if (isMaximized) theme.cyan else theme.text,
+                                    shape = RoundedCornerShape(2.dp)
+                                )
+                        )
+                    }
+                    // Close (vector X icon, pixel-centered)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { onClose() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.CLOSE,
+                            tint = theme.text,
+                            size = 13.dp
+                        )
                     }
                 }
             }
@@ -1364,7 +1451,7 @@ fun LargeTerminalTakeoverDialog(
             value = workingDirDraft,
             onValueChange = { workingDirDraft = it },
             enabled = isUser,
-            label = { Text("Working Directory (optional)", fontSize = 11.sp) },
+            label = { Text("Working Directory (Optional)", fontSize = 11.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             colors = OutlinedTextFieldDefaults.colors(

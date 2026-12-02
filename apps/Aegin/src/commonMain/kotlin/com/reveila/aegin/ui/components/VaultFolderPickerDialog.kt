@@ -208,7 +208,7 @@ fun VaultFolderPickerDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "SELECTED FOLDER",
+                        text = "Selected Folder",
                         color = theme.subText,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Black
@@ -239,7 +239,7 @@ fun VaultFolderPickerDialog(
 
             // Existing Folders List
             Text(
-                text = "FOLDERS (${currentParent.uppercase()})",
+                text = "Folders ($currentParent)",
                 color = theme.subText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
@@ -334,7 +334,7 @@ fun VaultFolderPickerDialog(
 
             // Create New Folder Section
             Text(
-                text = "NEW FOLDER",
+                text = "New Folder",
                 color = theme.subText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
@@ -368,7 +368,7 @@ fun VaultFolderPickerDialog(
                     modifier = Modifier
                         .height(52.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(theme.accent)
+                        .background(theme.primary)
                         .clickable {
                             val targetName = newFolderName.trim().ifBlank { "Reveila" }
                             scope.launch {

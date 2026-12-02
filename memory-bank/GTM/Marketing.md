@@ -9,18 +9,21 @@
 ## 1. Taglines & Headlines
 
 ### Hero Taglines
-* **Primary:** *Your AI Doesn’t Need a Passport. Or a Signal.*
-* **Multi-LLM Angle:** *Stop Settling for One AI. Orchestrate the Best Model for Every Modality.*
-* **Enterprise Angle:** *Sovereign Agentic AI — Governed by Default, Private by Architecture.*
+* **Primary:** *Scale AI Operations — Not Just Models.*
+* **Sovereign / Edge Angle:** *Your AI Doesn’t Need a Passport. Or a Signal.*
+* **Business OS Angle:** *Beyond an Agent Orchestrator. An Infinitely Extensible Business OS Fabric — Cloud or On-Prem.*
+* **Intelligence Hub & Cost Angle:** *One AI Intelligence Hub. Best Performance-Cost Model for Every Task — Automatically.*
+* **Open Ecosystem Angle:** *An Open Business OS & Software Marketplace Built for Solo Developers and Enterprises Alike.*
+* **Enterprise Angle:** *Sovereign Agentic AI — Governed by Default, Built to Scale.*
 * **Everyday User Angle:** *One Private AI Assistant Across Your Phone, Desktop, WhatsApp, and Teams.*
 
 ### Elevator Pitches
-* **One-Liner (15 words):**
-  > **Reveila-Suite & Aegin** is a sovereign, multi-LLM AI assistant and autonomous agent platform that runs across your devices and chat apps—even offline.
+* **One-Liner (20 words):**
+  > **Reveila-Suite & Aegin** is an infinitely extensible, cloud-ready Business OS fabric built to **scale AI operations**—from one device to global enterprise fleets.
 * **30-Second Pitch (Personal / Power User):**
-  > Most AI apps lock you into one cloud vendor, forget your rules once chat scrolls away, and stop working the moment you lose signal. **Aegin (powered by Reveila-Suite)** puts you back in control: run private on-device AI offline, pair your phone with your Desktop GPU over Wi-Fi or Tailscale, combine specialized LLMs (Vision, Audio, Video, Image Generation, and Reasoning) in a single prompt, and manage reminders, recurring tasks, and private documents in plain English—from the app, WhatsApp, or Microsoft Teams.
+  > Most AI apps lock you into one cloud vendor, charge frontier prices for simple tasks, and die the moment you lose signal. **Aegin (powered by Reveila-Suite)** puts you back in control: run private on-device AI offline, automatically route each task to the best performance-cost model (free local GGUF or the right cloud specialist for Vision, Audio, Video, Image Gen, and Reasoning), install community-built plugins like an app store under your own local security perimeter, and scale effortlessly from your phone to a paired Desktop GPU and chat apps like WhatsApp or Microsoft Teams.
 * **60-Second Pitch (Enterprise / B2B):**
-  > Enterprises want autonomous AI agents, but CISOs can’t afford shadow prompts, credential leaks, or vendor lock-in. **Reveila-Suite** is a pure Kotlin Multiplatform Agentic AI Execution Fabric that deploys identically on mobile edge devices, desktops, and headless cloud/on-prem servers. Every agent operates inside strict tenant/user boundaries with encrypted secret injection (`SecretManager`), deterministic Data Loss Prevention (DLP), Human-in-the-Loop (HITL) approval gates, a one-click Kill Switch, and a tamper-evident Flight Recorder—while orchestrating both local and cloud specialist LLMs for every task.
+  > The last 3 years were about scaling LLMs; **the next 10 years are about scaling AI operations inside real businesses.** Most agent orchestrators break the moment you move from one demo to hundreds of workflows—token bills explode, tool prompts overflow, and governance stalls. **Reveila-Suite** is a cloud-ready, infinitely extensible **Business OS fabric** (cloud or on-premises) with an **Integrated Multi-Model AI Intelligence Hub**, smart performance-cost auto-routing, two-stage Tool RAG, zero-trust secret injection, HITL approvals, Flight Recorder auditing, and zero-restart Cluster Lead fleet upgrades—built from Day 1 to scale AI operations safely and economically.
 
 ---
 
@@ -30,9 +33,9 @@
 * **Headline:** *Your AI works even when the internet doesn’t.*
 * **Copy:** Built on a pure Kotlin Multiplatform engine with native on-device GGUF inference and local databases, Aegin answers questions, searches your private Knowledge Vault, and enforces your standing rules even in airplane mode—keeping sensitive documents, voice memos, and credentials strictly on your hardware.
 
-### Pillar 2: "Conductor + Specialists" Multi-LLM Orchestration
-* **Headline:** *Use the best AI for each step—in a single prompt.*
-* **Copy:** No single LLM is best at everything. Reveila lets your Main Worker LLM act as a **Conductor**, automatically delegating photos to a Vision specialist, voice notes to on-device Whisper, video to a Video model, and visuals to an Image Generation model—then synthesizing one unified answer with zero vendor lock-in.
+### Pillar 2: Integrated Multi-Model AI Intelligence Hub & Smart Performance-Cost Auto-Routing
+* **Headline:** *The best performance-cost AI model for every task—chosen automatically.*
+* **Copy:** No single LLM is best—or most economical—for everything. Reveila embeds a **Multi-Model AI Intelligence Hub** directly inside the Business OS. Its **Smart Auto-Router (`TaskCapabilityRouter` + `AutoModelRouter`)** evaluates every task's capability floor, per-model token cost, live latency, and privacy needs—running routine transforms at \$0 on-device, routing mid-tier work to fast low-cost cloud models, and orchestrating frontier reasoning and modality specialists (Vision, Audio, Video, Image Generation) only when needed, with zero vendor lock-in.
 
 ### Pillar 3: Persistent Standing Instructions (With Defense-in-Depth Safety)
 * **Headline:** *Tell it once. It remembers everywhere—until you say otherwise.*
@@ -50,14 +53,24 @@
 * **Headline:** *Autonomy you can actually audit, trust, and stop.*
 * **Copy:** Save website logins and API keys via a dedicated URL-linked Password Vault card—never in plain-text chat. Autonomous agents receive only masked `SEC:` / `REF:` handles and inject credentials blindly at runtime, backed by Human-in-the-Loop approval cards, per-task and global Kill Switches, dual-model safety auditing, DLP redaction, and a Flight Recorder causal audit trail.
 
+### Pillar 7: Built to Scale AI Operations — An Infinitely Extensible Business OS
+* **Headline:** *The next 10 years are about scaling AI operations, not just LLMs.*
+* **Copy:** Lightweight agent scripts break the moment real business volume arrives. Reveila is a **cloud-ready, horizontally extensible Business OS** (cloud or on-premises) engineered to scale AI operations across four dimensions simultaneously: **Infrastructure** (1 phone/desktop → self-healing Lead/Worker clusters with zero-restart fleet upgrades), **Capabilities** (hot-deploy plugins + two-stage Tool RAG scaling from 5 to thousands of tools), **Economics** (\$0 local GGUF + smart performance-cost auto-routing so 10× volume ≠ 10× token spend), and **Governance** (multi-tenant isolation, `global-perimeter.json`, blind secrets, HITL, Kill Switch, and Flight Recorder).
+
+### Pillar 8: Open Community Ecosystem & Software-Focused Marketplace
+* **Headline:** *An open app-store ecosystem for governed business software and AI tools.*
+* **Copy:** Designed like an open software marketplace (comparable to the Android ecosystem), Reveila lets solo developers and vendors publish JVM/MCP plugins to a shared community pool. Individual instance owners browse and hot-install the exact tools they want—protected by SHA-256 verification and forced local `global-perimeter.json` security caps—while Enterprise Cluster Leads curate private catalogs and push zero-restart automated upgrades across member nodes.
+
 ---
 
 ## 3. Side-by-Side Comparison Matrix
 
-| Capability | Typical Single-Vendor Cloud AI | Reveila-Suite & Aegin |
+| Capability | Typical Single-Vendor Cloud AI / Agent Wrapper | Reveila-Suite & Aegin (Dynamic Business OS) |
 | :--- | :--- | :--- |
+| **Platform Scope & Deployment** | Cloud-only chat app or thin prompt-chaining script | **Cloud-ready dynamic Business OS** running identically in **Cloud, On-Premises, Desktop, or Mobile** |
 | **Offline / Private Execution** | Fails without internet; data sent to one cloud | **Offline-first** on-device GGUF + local Knowledge Vault |
-| **Multi-LLM Orchestration** | Locked to one vendor's model family | **Conductor + Specialists** (mix Local + Gemini + OpenAI + Vision/Audio/Image-Gen) |
+| **AI Intelligence Hub & Cost Routing** | Locked to one vendor; pays frontier prices for trivial tasks | **Multi-Model Intelligence Hub** with **Smart Performance-Cost Auto-Routing** (\$0 local → cost-optimal cloud → frontier specialists) |
+| **Open Ecosystem & Marketplace** | Closed SaaS integrations or hard-coded developer scripts | **Open Community Plugin Pool & Software Marketplace** (opt-in shopping for individuals + zero-restart Lead upgrades for enterprises) |
 | **Standing Instructions** | Lost when chat window rolls over | **Persistent & scoped** (Tenant / User / Space), synced across devices + safety-enforced |
 | **Reminders & Recurring Tasks** | Limited or requires third-party glue | **Native natural-language scheduler** (exact date/time reminders + sandboxed recurring tasks) |
 | **Connected Chat Apps** | Siloed inside one web/mobile app | **Bidirectional** Assistant UI + **Teams, WhatsApp, Slack, Email** |
@@ -168,6 +181,6 @@
 
 | Target Audience | Lead With | Key Proof Points |
 | :--- | :--- | :--- |
-| **Individual Power Users & Privacy Advocates** | Offline-first AI, Desktop GPU pairing, WhatsApp reminders | No cloud lock-in, zero static IP (Wi-Fi + Tailscale), local Knowledge Vault, persistent personal instructions |
-| **Enterprise CISOs & Regulated IT (Healthcare / Finance)** | Sovereign governance, multi-tenant isolation, auditability | Locked tenant safety rules, `SecretManager` zero-trust injection, DLP redaction, HITL approvals, Kill Switch, Flight Recorder |
-| **Developers & AI Builders** | Pure KMP engine, modular tools, multi-LLM orchestration | Zero JVM-only AI SDK bloat (runs natively on Android), MCP-aligned tool discovery, extensible `ReveilaTool` & `LlmProvider` ports |
+| **Individual Power Users & Privacy Advocates** | Offline-first AI, smart cost-saving auto-routing, open plugin store | \$0 local GGUF + auto performance-cost cloud routing, zero static IP (Wi-Fi + Tailscale), opt-in community plugin catalog, persistent personal instructions |
+| **Enterprise CISOs & Regulated IT (Healthcare / Finance)** | Cloud-ready or on-prem Business OS, sovereign governance, fleet control | Cloud/on-prem/air-gapped deployment, locked tenant safety rules, `SecretManager` zero-trust injection, DLP, HITL, Kill Switch, Flight Recorder, zero-restart Cluster Lead plugin upgrades |
+| **Solo Developers & Software Publishers** | Dynamic Business OS + Open Software Marketplace | Pure KMP core, pre-baked enterprise plumbing, publish JVM/MCP plugins once to the community pool to reach Desktop & Server owners, extensible `ReveilaTool` & `LlmProvider` ports |

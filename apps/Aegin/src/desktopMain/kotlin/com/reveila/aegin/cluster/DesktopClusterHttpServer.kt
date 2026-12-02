@@ -89,6 +89,12 @@ class DesktopClusterHttpServer(
         httpServer.createContext("/api/cluster/updates/files/") { exchange ->
             handleUpdateArtifactDownload(exchange)
         }
+        httpServer.createContext("/api/cluster/plugins/catalog") { exchange ->
+            handlePluginCatalog(exchange)
+        }
+        httpServer.createContext("/api/cluster/plugins/files/") { exchange ->
+            handlePluginArtifactDownload(exchange)
+        }
         httpServer.createContext("/") { exchange ->
             handleStaticWebUi(exchange)
         }
@@ -436,6 +442,91 @@ class DesktopClusterHttpServer(
             }
         } catch (e: Exception) {
             sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Web UI error"))))
+        }
+    }
+
+    private fun handlePluginCatalog(exchange: HttpExchange) {
+        try {
+            if (!"GET".equals(exchange.requestMethod, ignoreCase = true)) {
+                sendJson(exchange, 405, """{"error":"Method not allowed"}""")
+                return
+            }
+            if (!verifyClusterToken(exchange)) {
+                sendJson(exchange, 403, """{"error":"Forbidden: invalid cluster token"}""")
+                return
+            }
+            val sysHome = resolveSystemHomeDir()
+            val stagedCatalog = File(sysHome, "downloads/plugins/catalog.json")
+            if (stagedCatalog.exists() && stagedCatalog.isFile) {
+                sendJson(exchange, 200, stagedCatalog.readText(Charsets.UTF_8))
+                return
+            }
+            val plugins = engine.listInstalledPlugins().map { rec ->
+                linkedMapOf<String, Any?>(
+                    "pluginId" to rec.pluginId,
+                    "displayName" to rec.pluginId,
+                    "version" to rec.version,
+                    "sha256" to rec.sha256,
+                    "jarName" to rec.jarName
+                )
+            }
+            sendJson(exchange, 200, JsonUtil.toJsonString(mapOf("plugins" to plugins)))
+        } catch (e: Exception) {
+            sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Plugin catalog error"))))
+        }
+    }
+
+    private fun handlePluginArtifactDownload(exchange: HttpExchange) {
+        try {
+            if (!"GET".equals(exchange.requestMethod, ignoreCase = true)) {
+                sendJson(exchange, 405, """{"error":"Method not allowed"}""")
+                return
+            }
+            if (!verifyClusterToken(exchange)) {
+                sendJson(exchange, 403, """{"error":"Forbidden: invalid cluster token"}""")
+                return
+            }
+            val relPath = exchange.requestURI.path
+                .removePrefix("/api/cluster/plugins/files/")
+                .trimStart('/')
+            val parts = relPath.split("/").filter { it.isNotBlank() }
+            if (parts.size != 2 || parts.any { it == "." || it == ".." || it.contains("..") }) {
+                sendJson(exchange, 400, """{"error":"Invalid plugin artifact path"}""")
+                return
+            }
+            val (pluginId, fileName) = parts
+            val sysHome = resolveSystemHomeDir()
+            val candidates = listOf(
+                File(sysHome, "downloads/plugins/$pluginId/$fileName"),
+                File(sysHome, "plugins/$pluginId/$fileName"),
+                File(sysHome, "configs/plugins/$fileName")
+            )
+            val target = candidates.firstOrNull { it.exists() && it.isFile }
+            if (target == null) {
+                sendJson(exchange, 404, """{"error":"Plugin artifact not found"}""")
+                return
+            }
+            val contentType = if (fileName.endsWith(".json", ignoreCase = true)) {
+                "application/json; charset=utf-8"
+            } else {
+                "application/java-archive"
+            }
+            exchange.responseHeaders.set("Content-Type", contentType)
+            exchange.sendResponseHeaders(200, target.length())
+            exchange.responseBody.use { out ->
+                target.inputStream().use { input -> input.copyTo(out, bufferSize = 64 * 1024) }
+            }
+        } catch (e: Exception) {
+            sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Plugin artifact download error"))))
+        }
+    }
+
+    private fun resolveSystemHomeDir(): File {
+        val fromCtx = engine.systemContext?.properties?.getProperty("system.home")?.takeIf { it.isNotBlank() }
+        return if (fromCtx != null) {
+            File(fromCtx)
+        } else {
+            File(System.getProperty("user.home"), ".reveila/aegin-home")
         }
     }
 

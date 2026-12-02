@@ -1,28 +1,34 @@
-# Reveila-Suite: Platform Overview, Sovereign Agentic Architecture & Competitive Positioning
+# Reveila-Suite: The Business OS Fabric Built to Scale AI Operations
 
-> **One Multiplatform Core. Pre-Baked Enterprise Plumbing. Governed Autonomous AI.**
-> Built on **Kotlin Multiplatform (`reveila:core`, `reveila:ext`)**, **Guarded Sandbox Runtimes (`reveila:rt`)**, and **Non-Disruptive Server & Edge Adapters (`spring:core`, `apps:Aegin`)**, Reveila turns ideas—and existing enterprise software—into secure, multi-platform, AI-native applications in days instead of quarters.
+> **Scale AI Operations — Not Just Models. Cloud or On-Premises.**
+> Built on **Kotlin Multiplatform (`reveila:core`, `reveila:ext`)**, **Guarded Sandbox Runtimes (`reveila:rt`)**, and **Non-Disruptive Server & Edge Adapters (`spring:core`, `apps:Aegin`)**, Reveila is an **infinitely extensible, cloud-ready dynamic Business OS** combining an **Integrated Multi-Model AI Intelligence Hub**, **Smart Performance-Cost Auto-Routing**, and an **Open Community Software Marketplace**—built to scale AI-powered applications from a single device to global enterprise fleets.
 
-**Companion Guide:** Ready to build? See [Reveila Developer Guide & Tutorials](./Reveila%20Developer%20Guide%20%26%20Tutorials.md).
+**Companion Guides:** Ready to build? See [Reveila Developer Guide & Tutorials](./Reveila%20Developer%20Guide%20%26%20Tutorials.md) and [ADR-0028: Community Plugin Pool & Sovereign Distribution](../ADR/0028%20Community%20Plugin%20Pool%20and%20Sovereign%20Distribution.md).
 
 ---
 
-## 1. Executive Introduction: Why Reveila Is a Game Changer for Rapid Application Development
+## 1. Executive Introduction: Beyond an Agentic Orchestrator — A Dynamic Business OS
 
-Modern engineering teams face an uncomfortable trade-off when building software—especially AI-enabled software:
+Most AI frameworks stop at chaining prompts or orchestrating Python scripts. Real businesses and developers need far more than an agent loop—and face an uncomfortable trade-off:
 
-* **Build from scratch or wire raw LLM libraries together**, and you spend months rebuilding foundational infrastructure every real system needs: component lifecycle, dependency injection, encrypted secret storage, permission boundaries, audit logs, REST gateways, multi-device sync, offline fallbacks, and container sandboxing.
-* **Adopt cloud-only AI SDKs**, and you inherit privacy liabilities, unpredictable API bills, vendor lock-in, and zero offline survivability.
+* **Build from scratch or stitch raw AI libraries together**, and you spend months rebuilding foundational OS plumbing: component lifecycle, dependency injection, encrypted secret storage, RBAC, audit trails, REST gateways, multi-node clustering, offline survivability, and container sandboxing.
+* **Adopt single-vendor cloud AI SDKs**, and you inherit privacy liabilities, runaway token bills from using one oversized model for every task, vendor lock-in, and zero on-premises control.
 * **Bolt AI agents onto legacy systems**, and teams either risk dangerous prompt-to-action execution or are forced into disruptive, multi-quarter rewrites.
 
-**Reveila-Suite eliminates that trade-off.** It pairs a **Universal Execution Fabric** with a **Sovereign Agentic AI Engine** so teams launch from Day 1 on an already-wired, production-hardened runtime:
+**Reveila-Suite is beyond a simple Agentic AI Orchestrator—it is an infinitely extensible, cloud-ready dynamic Business OS** built for the defining challenge of the next decade: **scaling AI operations in real businesses** (not just scaling LLMs). It runs identically in the **cloud, on-premises, air-gapped VPCs, desktops, or mobile edge devices** and scales AI-powered applications across four reinforcing dimensions:
 
-| Traditional AI / App Stack | With Reveila-Suite |
+1. **Infrastructure & Fleet Scale (Dynamic Business OS Fabric):** Runs identically from a single edge device to self-healing Lead/Worker clusters (`ClusterService`), with compute-tier profiles (`LOW`/`MEDIUM`/`HIGH`/`SUPER`), multi-tenant RBAC, scheduled autonomous workers, non-disruptive legacy wrapping, and zero-restart Lead-driven fleet upgrades.
+2. **Capability & Ecosystem Scale (Open Community Software Marketplace):** Hot-deployable isolated plugins (`PluginProvisioner` + Community Plugin Pool) combined with two-stage **Tool RAG (`DynamicToolProvider`)** allow organizations and solo developers to expand AI-powered business software indefinitely—without bloating LLM context or redeploying core systems.
+3. **Economic Scale (Integrated Multi-Model AI Intelligence Hub + Smart Performance-Cost Auto-Routing):** `TaskCapabilityRouter` + `AutoModelRouter` automatically select the optimal model for every single task by balancing capability floor, per-model token pricing, live latency, health, and privacy—keeping routine tasks at \$0 on-device and reserving expensive frontier models strictly for deep reasoning so 10× operational volume never means 10× API spend.
+4. **Governance & Trust Scale:** Security scales *automatically* with autonomy via multi-tenant isolation, forced `global-perimeter.json` intersection, blind `SecretManager` injection, Dual-Model Governance Audits, HITL approvals, Kill Switch, and Flight Recorder forensic trails.
+
+| Traditional AI / App Stack | With Reveila-Suite (Dynamic Business OS) |
 | :--- | :--- |
-| Stitch together 8–12 libraries (DI, config, DB repos, secrets vault, REST API, RAG vector store, tool sandboxes, LLM wrappers). | **Pre-baked core platform** (`reveila:core` + `reveila:ext`) wired declaratively from `system-home` configs. |
+| Thin prompt-chaining or agent library; you still build the entire business app, auth, cluster, and ops stack. | **Cloud-ready Business OS** (`reveila:core` + `reveila:ext`) with pre-baked lifecycle, cluster fabric, RBAC, secrets, REST gateway, and hot-deploy plugins—cloud or on-prem. |
 | Separate server backend, mobile logic, and desktop agent codebases. | **Write core logic once in Kotlin Multiplatform (`commonMain`)** targeting JVM/Spring Boot, Android, Apple (iOS/macOS), Windows (`mingwX64`), and Linux (`linuxX64`). |
 | Unbounded `@tool` functions executing arbitrary code directly inside host memory. | **Security Perimeters, JIT tokens, Blinded Secrets, Dual-Model Audits, Human-In-The-Loop (HITL) approvals, and gVisor Docker sandboxes.** |
-| AI tools locked into a single cloud model or provider. | **Hybrid Edge + Cloud routing (`TaskCapabilityRouter`)**: private on-device `LocalLlamaProvider` (GGUF) for fast offline turns, automatic escalation to Cloud (`OpenAiLlmProvider`, `GeminiLlmProvider`, OpenAI-compatible endpoints) for live retrieval or complex synthesis. |
+| Single-model vendor lock-in or manual model switching with unpredictable API bills. | **Integrated Multi-Model Intelligence Hub + Smart Performance-Cost Auto-Routing**: \$0 on-device `LocalLlamaProvider` for local transforms, automatic cost-optimal cloud routing (`OpenAI`, `Gemini`, OpenAI-compatible) for live retrieval & deep reasoning. |
+| Closed, hard-coded integrations that require full redeploys. | **Open Community Plugin Pool & Software Marketplace** (`PluginProvisioner`, SHA-256 verification, `global-perimeter.json` enforcement, plus zero-restart Cluster Lead upgrades). |
 | Legacy monoliths left untouched or rewritten from scratch. | **Non-disruptive wrapping**: expose existing Java/Spring/service components over a unified Proxy Bus and `/api/components/{componentName}/invoke` without rewriting callers. |
 
 ---
@@ -101,15 +107,22 @@ Reveila treats LLM output and third-party plugins as **untrusted intent until va
 * **Pure-Config Agent Workflows & Tool Controls:** Add scheduled autonomous jobs by dropping JSON into `tasks/*.json` (like [daily-news.json](../../system-home/standard/tasks/daily-news.json)), tune hybrid routing in [capabilities.json](../../system-home/standard/configs/capabilities.json), and toggle plugin tool availability, model size floors (`min_parameter_size_b`), or routing keywords purely in `configs/plugins/*.json`.
 * **Built-In Model Tuning (`PromptTemplateRegistry`):** Adapts automatically across local GGUF models (`Qwen 2.5`, `Gemma 2`, `Llama 3`, `Phi-3`, `Mistral`) and Cloud APIs (`OpenAI`, `Gemini`, local OpenAI-compatible servers) using markdown frontmatter templates under `configs/templates/prompts/`. Small local models (`<= 2.2B`) automatically stay on lightweight `CONVERSATIONAL` prompting unless a turn clearly requires tools.
 
+### 2.5 Open Community Ecosystem & Software-Focused Marketplace
+
+Reveila is architected as an **open, community-driven software ecosystem** (similar to the Android app ecosystem) powered by `PluginProvisioner`, `ClusterService`, and `MetadataRegistry`:
+
+* **Public Open Marketplace (Individual / Community Mode):** Solo developers and software vendors publish JVM/MCP plugins (`.jar` + JSON manifest + SHA-256 digest) to a shared plugin pool (`plugin.pool.url` / `catalog.json`). Instance owners browse the catalog and explicitly choose which software plugins to install and hot-start on their Desktop or Server—with mandatory SHA-256 verification and automatic `configs/global-perimeter.json` enforcement so third-party software can never escalate privileges.
+* **Enterprise Automated Fleet Distribution (Cluster Lead Mode):** In enterprise deployments (cloud or on-premises), the Cluster Lead curates approved plugins, mirrors artifacts over LAN/VPC (`/api/cluster/plugins/*`), and assigns plugins by target (`ALL`, `ROLE:*`, `POWER:*`, `NODE:*`). Running Worker nodes receive `reveila_plugin_updates` pulses and automatically hot-upgrade to newer verified versions with zero downtime.
+
 ---
 
 ## 3. Agentic AI, Legacy Integration & Competitive Comparison
 
-### 3.1 The Sovereign Agentic AI Fabric
+### 3.1 The Integrated AI Intelligence Hub (Multi-Model & Performance-Cost Auto-Routing)
 
-Reveila's AI layer (`reveila:ext`) delivers **bounded, observable autonomy**:
+Rather than treating AI as an external add-on, Reveila embeds an **Integrated Multi-Model AI Intelligence Hub** (`reveila:ext`) directly inside the Business OS:
 
-* **Hybrid Edge-to-Cloud Routing (`TaskCapabilityRouter` + `AutoModelRouter`):** Maps tasks across 6 categories (`LOCAL_TEXT_TRANSFORM`, `LOCAL_STRUCTURED_EXTRACT`, `LOCAL_DEVICE_ACTION`, `CLOUD_LIVE_RETRIEVAL`, `CLOUD_DEEP_REASONING`, `CLOUD_MULTI_STEP_AGENT`) and scores capable providers by **capability floor**, per-model pricing (`Model.Pricing` / `Cost.Per1MTokens` in `llm.json`), live EWMA latency, and failure telemetry — keeping local summarization private at \$0 while ensuring deep reasoning always picks a frontier-capable model.
+* **Smart Performance-Cost Auto-Routing (`TaskCapabilityRouter` + `AutoModelRouter`):** Automatically chooses the best performance-cost AI model for every task. It classifies intents across 6 categories (`LOCAL_TEXT_TRANSFORM`, `LOCAL_STRUCTURED_EXTRACT`, `LOCAL_DEVICE_ACTION`, `CLOUD_LIVE_RETRIEVAL`, `CLOUD_DEEP_REASONING`, `CLOUD_MULTI_STEP_AGENT`) and scores eligible providers by **capability floor**, per-model pricing (`Model.Pricing` / `Cost.Per1MTokens` in `llm.json`), live EWMA latency, and health telemetry—keeping private/routine work at \$0 on-device, routing mid-tier work to fast low-cost cloud models, and reserving frontier models strictly for deep reasoning or complex multi-step workflows.
 * **Hardware-Validated Local GGUF Selection (`ModelTierCatalog` + `DesktopHardwareProbe`):** Automatically inspects RAM, free disk space, CPU cores, and GPU/VRAM (Apple Silicon unified memory, NVIDIA `nvidia-smi`, Windows 64-bit GPU VRAM, Linux `rocm-smi`) to recommend the right local GGUF model and step down automatically when VRAM or disk space is constrained.
 * **Bounded Agentic Execution Loop ([AgenticFabric.kt](../../reveila/ext/src/commonMain/kotlin/com/reveila/ai/AgenticFabric.kt)):** Orchestrates iterative reasoning (`COMPLETED`, `TOOL CALL`, `ESCALATE`, `INSUFFICIENT CONTEXT`, `FAILED`) within `aiLoopLimit`, supports both prompt-structured JSON `"tool-call"` envelopes and native OpenAI/Gemini `tool_calls`, suppresses repetition loops (`AiResponseValidator`), and persists session checkpoints across HITL approvals.
 * **Minimal General Tools + Sandboxed Vault Persistence (`ReveilaToolCoordinator` & `VaultDocumentTool`):**

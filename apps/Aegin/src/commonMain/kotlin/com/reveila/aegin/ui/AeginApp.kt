@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,7 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reveila.aegin.bridge.AeginBridge
@@ -159,6 +162,16 @@ fun AeginApp(
                 colorScheme = materialScheme,
                 typography = materialTypography
             ) {
+                // Prevent Material 3's 24.sp bodyLarge lineHeight from pushing smaller button/pill
+                // labels toward the bottom of their containers when lineHeight isn't explicitly set.
+                val defaultCenteredTextStyle = materialTypography.bodyLarge.copy(
+                    lineHeight = TextUnit.Unspecified,
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.Both
+                    )
+                )
+                CompositionLocalProvider(LocalTextStyle provides defaultCenteredTextStyle) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -277,6 +290,7 @@ fun AeginApp(
                         }
                     }
                 }
+                } // end LocalTextStyle CompositionLocalProvider
             }
         }
     }
@@ -446,7 +460,7 @@ private fun AeginAdaptiveNavSidebar(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "SPACES",
+                text = "Spaces",
                 color = theme.subText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,

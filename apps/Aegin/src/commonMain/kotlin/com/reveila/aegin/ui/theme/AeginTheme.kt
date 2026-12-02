@@ -33,6 +33,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -43,7 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.compose.resources.imageResource
 import reveila_suite.apps.aegin.generated.resources.Res
 import reveila_suite.apps.aegin.generated.resources.app_icon
 
@@ -63,16 +64,16 @@ data class AeginColors(
     val tabBar: Color,
     val navBarBg: Color,
     val inputBg: Color,
-    val primary: Color = Color(0xFFFF6B2C),
-    val primaryEnd: Color = Color(0xFFFF9F43),
+    val primary: Color = Color(0xFF1289A3),
+    val primaryEnd: Color = Color(0xFF1BA1BD),
     val onPrimary: Color = Color.White,
     val success: Color = Color(0xFF10B981),
-    val accent: Color = Color(0xFF4F46E5),
-    val accentEnd: Color = Color(0xFF06B6D4),
+    val accent: Color = Color(0xFF1698B5),
+    val accentEnd: Color = Color(0xFF2BB6D4),
     val violet: Color = Color(0xFF8B5CF6),
-    val warning: Color = Color(0xFFF59E0B),
-    val danger: Color = Color(0xFFEF4444),
-    val cyan: Color = Color(0xFF06B6D4)
+    val warning: Color = Color(0xFFD4962A),
+    val danger: Color = Color(0xFFD94B4B),
+    val cyan: Color = Color(0xFF22A8C4)
 ) {
     val primaryGradient: Brush
         get() = Brush.linearGradient(listOf(primary, primaryEnd))
@@ -96,36 +97,46 @@ data class AeginColors(
 
 val DarkAeginColors = AeginColors(
     isDark = true,
-    bg = Color(0xFF060911),
-    card = Color(0xFF101726),
-    cardAlt = Color(0xFF182236),
-    surfaceElevated = Color(0xFF1E293B),
+    bg = Color(0xFF070B12),
+    card = Color(0xFF0F1624),
+    cardAlt = Color(0xFF162033),
+    surfaceElevated = Color(0xFF1E2B42),
     text = Color(0xFFF8FAFC),
     subText = Color(0xFF94A3B8),
     mutedText = Color(0xFF64748B),
-    border = Color(0xFF1E293B),
-    glassBorder = Color(0x24FFFFFF),
-    headerBg = Color(0xFF060911),
-    tabBar = Color(0xFF0D1322),
-    navBarBg = Color(0xFF0B101D),
-    inputBg = Color(0xFF0D1424)
+    border = Color(0xFF1F2D45),
+    glassBorder = Color(0x28FFFFFF),
+    headerBg = Color(0xFF070B12),
+    tabBar = Color(0xFF0C1220),
+    navBarBg = Color(0xFF0A101B),
+    inputBg = Color(0xFF0C1321)
 )
 
 val LightAeginColors = AeginColors(
     isDark = false,
-    bg = Color(0xFFF8FAFC),
+    bg = Color(0xFFE8EEF5),
     card = Color(0xFFFFFFFF),
-    cardAlt = Color(0xFFEFF3F8),
-    surfaceElevated = Color(0xFFE2E8F0),
-    text = Color(0xFF0F172A),
-    subText = Color(0xFF475569),
-    mutedText = Color(0xFF64748B),
-    border = Color(0xFFCBD5E1),
-    glassBorder = Color(0x380F172A),
-    headerBg = Color(0xFFE6ECF5),
-    tabBar = Color(0xFFE2E8F0),
-    navBarBg = Color(0xFFE6ECF5),
-    inputBg = Color(0xFFFFFFFF)
+    cardAlt = Color(0xFFDCE5F0),
+    surfaceElevated = Color(0xFFCBD6E4),
+    text = Color(0xFF0B1220),
+    subText = Color(0xFF334155),
+    mutedText = Color(0xFF475569),
+    border = Color(0xFF94A3B8),
+    glassBorder = Color(0x5C0F172A),
+    headerBg = Color(0xFFDAE3EF),
+    tabBar = Color(0xFFD0DBE9),
+    navBarBg = Color(0xFFDAE3EF),
+    inputBg = Color(0xFFFFFFFF),
+    primary = Color(0xFF0C6478),
+    primaryEnd = Color(0xFF0E7C94),
+    onPrimary = Color.White,
+    success = Color(0xFF047857),
+    accent = Color(0xFF0C6478),
+    accentEnd = Color(0xFF0E7C94),
+    violet = Color(0xFF6D28D9),
+    warning = Color(0xFFB45309),
+    danger = Color(0xFFB91C1C),
+    cyan = Color(0xFF0C6478)
 )
 
 val LocalAeginColors = staticCompositionLocalOf { DarkAeginColors }
@@ -272,10 +283,12 @@ fun AeginOrbAvatar(
             }
         }
 
+        val appIconBitmap = imageResource(Res.drawable.app_icon)
         Image(
-            painter = painterResource(Res.drawable.app_icon),
+            bitmap = appIconBitmap,
             contentDescription = "Aegin",
             contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.High,
             modifier = Modifier
                 .size(size)
                 .graphicsLayer {
@@ -306,6 +319,7 @@ enum class AeginIconType {
     SEND,
     SPARKLES,
     VAULT,
+    LOCK,
     SHIELD,
     PLUS,
     THREAD,
@@ -411,6 +425,41 @@ fun AeginVectorIcon(
                     close()
                 }
                 drawPath(p, color = tint, style = stroke)
+            }
+
+            AeginIconType.LOCK -> {
+                // Crisp geometric padlock (shackle + rounded body + keyhole)
+                val shackle = Path().apply {
+                    moveTo(w * 0.31f, h * 0.45f)
+                    lineTo(w * 0.31f, h * 0.33f)
+                    arcTo(
+                        rect = Rect(w * 0.31f, h * 0.14f, w * 0.69f, h * 0.52f),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 180f,
+                        forceMoveTo = false
+                    )
+                    lineTo(w * 0.69f, h * 0.45f)
+                }
+                drawPath(shackle, color = tint, style = stroke)
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.19f, h * 0.45f),
+                    size = Size(w * 0.62f, h * 0.43f),
+                    cornerRadius = CornerRadius(w * 0.11f, w * 0.11f),
+                    style = stroke
+                )
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.065f,
+                    center = Offset(w * 0.50f, h * 0.63f)
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.50f, h * 0.67f),
+                    end = Offset(w * 0.50f, h * 0.76f),
+                    strokeWidth = sw * 0.9f,
+                    cap = StrokeCap.Round
+                )
             }
 
             AeginIconType.SHIELD -> {

@@ -87,6 +87,7 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
     private val nodesById: MutableMap<String, ClusterNodeInfo> = LinkedHashMap()
     private val routingTable: MutableMap<String, MutableSet<String>> = LinkedHashMap() // serviceName -> Set<baseUrl>
     private val presetProfiles: MutableMap<ComputePower, String> = LinkedHashMap()
+    private val pluginAssignmentsByTarget: MutableMap<String, MutableSet<String>> = LinkedHashMap()
     private val dispatchRoundRobinCounters: MutableMap<String, Int> = LinkedHashMap()
 
     // Background scheduler
@@ -1262,6 +1263,108 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
         } catch (e: Exception) {
             logger.warning("Failed to fetch compute profile ($myPower) from Lead Node $targetLeader: ${e.message}")
             null
+        }
+    }
+
+    /**
+     * Lead Node API: Assigns one or more plugin IDs from the Plugin Pool to a cluster target
+     * (`"ALL"`, `"ROLE:<role>"`, `"POWER:<tier>"`, or `"NODE:<nodeId>"`) and optionally broadcasts
+     * a native pulse on [Constants.CLUSTER_CHANNEL_PLUGIN].
+     */
+    @kotlin.jvm.JvmOverloads
+    fun assignPlugins(
+        target: String,
+        pluginIds: List<String>,
+        broadcast: Boolean = true
+    ): Map<String, Any?> {
+        val normalizedTarget = normalizePluginTarget(target)
+        val cleanedPlugins = pluginIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        lock.withLock {
+            if (cleanedPlugins.isEmpty()) {
+                pluginAssignmentsByTarget.remove(normalizedTarget)
+            } else {
+                pluginAssignmentsByTarget[normalizedTarget] = LinkedHashSet(cleanedPlugins)
+            }
+        }
+        if (broadcast) {
+            publishPulse(
+                channel = Constants.CLUSTER_CHANNEL_PLUGIN,
+                payload = "$normalizedTarget:${cleanedPlugins.joinToString(",")}"
+            )
+        }
+        return linkedMapOf(
+            "target" to normalizedTarget,
+            "pluginIds" to cleanedPlugins,
+            "broadcast" to broadcast
+        )
+    }
+
+    /**
+     * Returns all plugin IDs assigned by this Lead Node to a requesting worker matching
+     * its [targetNodeId], [targetClusterRole], and [targetComputePower] (plus global `"ALL"` assignments).
+     */
+    @kotlin.jvm.JvmOverloads
+    fun getAssignedPlugins(
+        targetNodeId: String? = null,
+        targetClusterRole: String? = null,
+        targetComputePower: String? = null
+    ): Map<String, Any?> {
+        val resolved = LinkedHashSet<String>()
+        lock.withLock {
+            pluginAssignmentsByTarget["ALL"]?.let { resolved.addAll(it) }
+            targetClusterRole?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()?.let { r ->
+                pluginAssignmentsByTarget["ROLE:$r"]?.let { resolved.addAll(it) }
+            }
+            ComputePower.parseOrNull(targetComputePower)?.let { p ->
+                pluginAssignmentsByTarget["POWER:${p.name}"]?.let { resolved.addAll(it) }
+            }
+            targetNodeId?.trim()?.takeIf { it.isNotEmpty() }?.let { id ->
+                pluginAssignmentsByTarget["NODE:$id"]?.let { resolved.addAll(it) }
+            }
+        }
+        return linkedMapOf(
+            "pluginIds" to resolved.toList()
+        )
+    }
+
+    /**
+     * Called by a Worker/Citizen node after joining the Lead Node (or on a plugin pulse)
+     * to retrieve the list of pool plugin IDs assigned to this node.
+     */
+    fun fetchAssignedPluginsFromLeader(): List<String> {
+        val (targetLeader, activeTransport, myId, myRole, myPower) = lock.withLock {
+            listOf(leaderUrl ?: configuredLeaderUrl, transport, nodeId, clusterRole, computePower.name)
+        }
+        val leader = targetLeader as? String
+        val tx = activeTransport as? ClusterTransport
+        if (leader.isNullOrBlank() || leader == nodeUrl || tx == null) {
+            return emptyList()
+        }
+        return try {
+            val raw = tx.invokeClusterMethod(
+                leader,
+                "getAssignedPlugins",
+                arrayOf(myId, myRole, myPower)
+            )
+            val map = raw as? Map<*, *> ?: return emptyList()
+            val list = map["pluginIds"] as? List<*> ?: return emptyList()
+            list.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+        } catch (e: Exception) {
+            logger.warning("Failed to fetch assigned plugins from Lead Node $leader: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun normalizePluginTarget(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.equals("ALL", ignoreCase = true) || trimmed == "*") {
+            return "ALL"
+        }
+        val upperPrefix = trimmed.substringBefore(':').uppercase()
+        return when (upperPrefix) {
+            "ROLE", "POWER" -> "$upperPrefix:${trimmed.substringAfter(':').trim().uppercase()}"
+            "NODE" -> "NODE:${trimmed.substringAfter(':').trim()}"
+            else -> "ROLE:${trimmed.uppercase()}"
         }
     }
 

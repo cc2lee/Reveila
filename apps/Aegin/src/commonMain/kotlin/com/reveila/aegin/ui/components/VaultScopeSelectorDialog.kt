@@ -239,7 +239,7 @@ fun VaultScopeSelectorDialog(
 
                     if (folders.isNotEmpty()) {
                         Text(
-                            text = "FOLDERS",
+                            text = "Folders",
                             color = theme.subText,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
@@ -265,7 +265,7 @@ fun VaultScopeSelectorDialog(
                     }
 
                     Text(
-                        text = "INDIVIDUAL FILES",
+                        text = "Individual Files",
                         color = theme.subText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,

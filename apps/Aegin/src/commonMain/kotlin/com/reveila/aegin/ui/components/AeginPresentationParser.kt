@@ -302,10 +302,10 @@ object AeginPresentationParser {
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
 
-        val bg = if (isDark) "#0d1117" else "#f8fafc"
+        val bg = if (isDark) "#0d1117" else "#e8eef5"
         val cardBg = if (isDark) "#161b26" else "#ffffff"
-        val text = if (isDark) "#e2e8f0" else "#0f172a"
-        val border = if (isDark) "#2a3347" else "#cbd5e1"
+        val text = if (isDark) "#e2e8f0" else "#0b1220"
+        val border = if (isDark) "#2a3347" else "#94a3b8"
         val mermaidTheme = if (isDark) "dark" else "default"
 
         return """
