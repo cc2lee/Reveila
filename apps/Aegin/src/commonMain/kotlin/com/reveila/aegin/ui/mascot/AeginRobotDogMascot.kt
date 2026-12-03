@@ -28,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -229,7 +228,6 @@ fun AeginRobotDogMascot(
     Box(
         modifier = modifier
             .size(size)
-            .shadow(elevation = 8.dp, shape = CircleShape, clip = false)
             .clip(CircleShape)
             .background(theme.card)
             .border(
@@ -327,8 +325,12 @@ fun AeginRobotDogMascot(
         ) {
             val rawDogBitmap = imageResource(Res.drawable.app_icon)
             val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
-            val prefilteredDogBitmap = remember(rawDogBitmap, targetPx) {
-                downscaleProgressivelyForDisplay(rawDogBitmap, targetPx)
+            val prefilteredDogBitmap = remember(rawDogBitmap, targetPx, disableBitmapMotion) {
+                if (disableBitmapMotion) {
+                    downscaleProgressivelyForDisplay(rawDogBitmap, targetPx)
+                } else {
+                    rawDogBitmap
+                }
             }
             Image(
                 bitmap = prefilteredDogBitmap,

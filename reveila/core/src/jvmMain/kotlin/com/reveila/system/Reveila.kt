@@ -194,14 +194,14 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
             startComponents(Constants.COMPONENT, bootstrapComponents, timeoutSeconds, provisioner, pluginProvisioner)
 
             val clusterSvc = getClusterService()
-            val citizenProfileJson = if (clusterSvc != null && clusterSvc.role == com.reveila.cluster.NodeRole.WORKER) {
+            val citizenProfileJson = if (clusterSvc != null && clusterSvc.role == com.reveila.cluster.NodeRole.WORKER && clusterSvc.leaderReachable) {
                 clusterSvc.fetchComputeProfileFromLeader()
             } else {
                 null
             }
 
             // Reconcile plugins assigned by the Cluster Lead for this Worker node
-            if (clusterSvc != null && clusterSvc.role == com.reveila.cluster.NodeRole.WORKER) {
+            if (clusterSvc != null && clusterSvc.role == com.reveila.cluster.NodeRole.WORKER && clusterSvc.leaderReachable) {
                 val leadAssignedIds = clusterSvc.fetchAssignedPluginsFromLeader()
                 if (leadAssignedIds.isNotEmpty()) {
                     val clusterPluginProvisioner = createPluginProvisioner(clusterSvc.leaderUrl)

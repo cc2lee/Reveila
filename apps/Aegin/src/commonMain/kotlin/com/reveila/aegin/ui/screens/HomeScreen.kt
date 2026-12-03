@@ -66,7 +66,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -846,8 +845,19 @@ fun HomeScreen(
         }
     }
 
+    var engineReady by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
-        val setupDone = AeginBridge.getStorageItem("reveila_setup_completed")
+        delay(120)
+        try {
+            AeginBridge.startService()
+        } catch (_: Exception) {
+        }
+        engineReady = true
+
+        val setupDone = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AeginBridge.getStorageItem("reveila_setup_completed")
+        }
         if (setupDone != "true") {
             try {
                 AeginBridge.ensureVaultDirectory("Documents/Reveila")
@@ -859,6 +869,7 @@ fun HomeScreen(
         refreshVaultSummary()
         refreshRecentSpaces()
         loadActiveMode()
+        delay(600)
 
         // Background task telemetry loop (never locks up interactive Assistant chat)
         while (true) {
@@ -933,7 +944,7 @@ fun HomeScreen(
 
     var hydratedSpaceId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(normalizedSpaceId) {
+    LaunchedEffect(engineReady, normalizedSpaceId) {
         val cached = threadMessagesMap[normalizedSpaceId]
         if (cached != null) {
             syncThreadMessages(normalizedSpaceId)
@@ -943,6 +954,7 @@ fun HomeScreen(
             syncThreadMessages(normalizedSpaceId)
         }
 
+        if (!engineReady) return@LaunchedEffect
         try {
             syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName)
         } finally {
@@ -1103,7 +1115,7 @@ fun HomeScreen(
                 )
             }
 
-            // Center Top: App Icon / Mascot (non-clickable brand centerpiece)
+        // Center Top: App Icon / Mascot (non-clickable brand centerpiece)
             Box(
                 modifier = Modifier.align(Alignment.Center)
             ) {
@@ -1187,8 +1199,6 @@ fun HomeScreen(
         }
         val glowColor = if (isLocalMode) theme.primary else theme.cyan
         val letterColor = if (theme.isDark) Color.White else Color(0xFF0B1220)
-        val innerHaloColor = if (theme.isDark) glowColor.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.98f)
-        val outerBloomColor = if (theme.isDark) glowColor.copy(alpha = 0.70f) else glowColor.copy(alpha = 0.55f)
         val pillHorizontalMist = Brush.horizontalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
@@ -1230,42 +1240,16 @@ fun HomeScreen(
                                 color = glowColor
                             )
                         }
-                        Box {
-                            Text(
-                                text = labelText,
-                                color = outerBloomColor,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                letterSpacing = if (active) 0.15.sp else 0.35.sp,
-                                style = TextStyle(
-                                    shadow = Shadow(
-                                        color = outerBloomColor,
-                                        offset = Offset.Zero,
-                                        blurRadius = 16f
-                                    )
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = labelText,
-                                color = letterColor,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                letterSpacing = if (active) 0.15.sp else 0.35.sp,
-                                style = TextStyle(
-                                    shadow = Shadow(
-                                        color = innerHaloColor,
-                                        offset = Offset.Zero,
-                                        blurRadius = 6f
-                                    )
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = labelText,
+                            color = letterColor,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            letterSpacing = if (active) 0.15.sp else 0.35.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

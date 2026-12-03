@@ -116,6 +116,12 @@ class ModelDownloadWorker(
             addAll(fallbackUrls.filter { it.isNotBlank() })
         }.distinct()
 
+        var lastNotifPct = -1
+        var lastNotifUpdateMs = 0L
+        var lastDbProgressPct = -1
+        var lastDbProgressPhase = ""
+        var lastDbProgressMs = 0L
+
         val outcome = ResumableModelDownloader.downloadWithResume(
             urls = candidateUrls,
             targetFile = finalFile,
@@ -124,27 +130,55 @@ class ModelDownloadWorker(
             userAgent = "Aegin-Reveila-WorkManager/1.0",
             shouldStop = { isStopped },
             onProgress = { phase, dlBytes, totBytes, pct, activeUrl, msg ->
-                setProgress(
-                    workDataOf(
-                        KEY_STATUS_PHASE to phase,
-                        KEY_PROGRESS_PCT to pct.coerceAtLeast(0),
-                        KEY_DOWNLOADED_BYTES to dlBytes,
-                        KEY_TOTAL_BYTES to totBytes,
-                        KEY_SOURCE_URL to activeUrl,
-                        KEY_STATUS_MSG to msg
-                    )
+                val cleanPct = pct.coerceAtLeast(0)
+                val now = System.currentTimeMillis()
+                // Push live progress in-memory immediately (zero SQLite I/O)
+                com.reveila.aegin.bridge.PlatformEngineBridge.reportModelDownloadProgress(
+                    phase = phase,
+                    modelName = modelId,
+                    downloadedBytes = dlBytes,
+                    totalBytes = if (totBytes > 0L) totBytes else approxSizeBytes,
+                    percent = cleanPct,
+                    sourceUrl = activeUrl,
+                    message = msg
                 )
-                val notifText = if (phase == "VERIFYING") {
-                    "Verifying GGUF integrity..."
-                } else {
-                    val mbDone = dlBytes / (1024 * 1024)
-                    if (totBytes > 0L) "$mbDone MB / ${totBytes / (1024 * 1024)} MB" else "$mbDone MB downloaded"
+                // Throttle WorkManager Room SQLite setProgress writes to avoid 1Hz DB contention
+                val shouldPersistDb = phase != lastDbProgressPhase ||
+                    lastDbProgressPct < 0 ||
+                    kotlin.math.abs(cleanPct - lastDbProgressPct) >= 5 ||
+                    (now - lastDbProgressMs) >= 5000L
+                if (shouldPersistDb) {
+                    lastDbProgressPhase = phase
+                    lastDbProgressPct = cleanPct
+                    lastDbProgressMs = now
+                    setProgress(
+                        workDataOf(
+                            KEY_STATUS_PHASE to phase,
+                            KEY_PROGRESS_PCT to cleanPct,
+                            KEY_DOWNLOADED_BYTES to dlBytes,
+                            KEY_TOTAL_BYTES to totBytes,
+                            KEY_SOURCE_URL to activeUrl,
+                            KEY_STATUS_MSG to msg
+                        )
+                    )
                 }
-                try {
-                    setForeground(createForegroundInfo(notificationId, modelId, pct, notifText))
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
+                if (cleanPct != lastNotifPct || phase == "VERIFYING" || now - lastNotifUpdateMs >= 2000L) {
+                    lastNotifPct = cleanPct
+                    lastNotifUpdateMs = now
+                    val notifText = if (phase == "VERIFYING") {
+                        "Verifying GGUF integrity..."
+                    } else {
+                        val mbDone = dlBytes / (1024 * 1024)
+                        if (totBytes > 0L) "$mbDone MB / ${totBytes / (1024 * 1024)} MB ($cleanPct%)" else "$mbDone MB downloaded"
+                    }
+                    try {
+                        notificationManager.notify(
+                            notificationId,
+                            buildDownloadNotification(modelId, pct, notifText)
+                        )
+                    } catch (_: SecurityException) {
+                    } catch (_: Exception) {
+                    }
                 }
             }
         )
@@ -154,6 +188,11 @@ class ModelDownloadWorker(
         }
 
         if (outcome.succeeded) {
+            com.reveila.aegin.bridge.PlatformEngineBridge.reportModelDownloadCompleted(
+                modelName = modelId,
+                bytesDownloaded = outcome.bytesDownloaded,
+                sourceUrl = outcome.usedUrl
+            )
             return@withContext Result.success(
                 workDataOf(
                     KEY_TARGET_PATH to finalFile.absolutePath,
@@ -166,7 +205,15 @@ class ModelDownloadWorker(
         }
 
         if (outcome.fatal) {
-            return@withContext failure(outcome.errorMessage ?: "Download failed.")
+            val errMsg = outcome.errorMessage ?: "Download failed."
+            com.reveila.aegin.bridge.PlatformEngineBridge.reportModelDownloadFailed(
+                modelName = modelId,
+                bytesDownloaded = outcome.bytesDownloaded,
+                totalBytes = approxSizeBytes,
+                sourceUrl = outcome.usedUrl.ifBlank { primaryUrl },
+                errorMessage = errMsg
+            )
+            return@withContext failure(errMsg)
         }
 
         if (runAttemptCount < 4) {
@@ -187,9 +234,30 @@ class ModelDownloadWorker(
             )
             Result.retry()
         } else {
-            failure("Download failed after ${runAttemptCount + 1} attempts: ${outcome.errorMessage ?: "Unknown error"}")
+            val errMsg = "Download failed after ${runAttemptCount + 1} attempts: ${outcome.errorMessage ?: "Unknown error"}"
+            com.reveila.aegin.bridge.PlatformEngineBridge.reportModelDownloadFailed(
+                modelName = modelId,
+                bytesDownloaded = outcome.bytesDownloaded,
+                totalBytes = approxSizeBytes,
+                sourceUrl = outcome.usedUrl.ifBlank { primaryUrl },
+                errorMessage = errMsg
+            )
+            failure(errMsg)
         }
     }
+
+    private fun buildDownloadNotification(
+        modelId: String,
+        progressPct: Int,
+        statusText: String
+    ) = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setContentTitle("Aegin Model: $modelId")
+        .setContentText(statusText)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setProgress(100, if (progressPct < 0) 0 else progressPct, progressPct < 0)
+        .build()
 
     private fun createForegroundInfo(
         notificationId: Int,
@@ -197,16 +265,7 @@ class ModelDownloadWorker(
         progressPct: Int,
         statusText: String
     ): ForegroundInfo {
-        val indeterminate = progressPct < 0
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Aegin Model: $modelId")
-            .setContentText(statusText)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setProgress(100, if (indeterminate) 0 else progressPct, indeterminate)
-            .build()
-
+        val notification = buildDownloadNotification(modelId, progressPct, statusText)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(
                 notificationId,

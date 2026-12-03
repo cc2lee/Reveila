@@ -20,6 +20,7 @@ import java.util.concurrent.Executors
 class AeginEngineService : Service() {
 
     private val executor = Executors.newSingleThreadExecutor()
+    private var foregroundPromoted = false
 
     override fun onCreate() {
         super.onCreate()
@@ -29,7 +30,9 @@ class AeginEngineService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         PlatformEngineBridge.attachContext(applicationContext)
-        startForegroundCompat()
+        if (!foregroundPromoted) {
+            startForegroundCompat()
+        }
         executor.execute {
             try {
                 PlatformEngineBridge.ensureStartedBlocking()
@@ -45,18 +48,21 @@ class AeginEngineService : Service() {
             val channelId = "aegin_reveila_engine"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                val channel = NotificationChannel(
-                    channelId,
-                    "Aegin Sovereign Engine",
-                    NotificationManager.IMPORTANCE_LOW
-                )
-                nm?.createNotificationChannel(channel)
+                if (nm != null && nm.getNotificationChannel(channelId) == null) {
+                    val channel = NotificationChannel(
+                        channelId,
+                        "Aegin Sovereign Engine",
+                        NotificationManager.IMPORTANCE_LOW
+                    )
+                    nm.createNotificationChannel(channel)
+                }
                 val notification = Notification.Builder(this, channelId)
                     .setContentTitle("Aegin Sovereign AI")
-                    .setContentText("Reveila Core Engine & Reference Documents active")
+                    .setContentText("Reveila Core Engine & Personal Knowledge Folder active")
                     .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                     .build()
                 startForeground(1001, notification)
+                foregroundPromoted = true
             }
         } catch (e: Exception) {
             Log.w(TAG, "Foreground notification skipped: ${e.message}")

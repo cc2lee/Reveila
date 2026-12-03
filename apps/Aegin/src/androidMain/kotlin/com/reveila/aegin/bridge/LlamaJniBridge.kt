@@ -75,7 +75,7 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         }
     }
 
-    fun loadModelBlocking(modelPath: String, contextSize: Int = 2048, threads: Int = 4): Boolean =
+    fun loadModelBlocking(modelPath: String, contextSize: Int = 4096, threads: Int = 4): Boolean =
         runBlocking(nativeDispatcher) {
             loadModelInternal(modelPath, contextSize, threads)
         }

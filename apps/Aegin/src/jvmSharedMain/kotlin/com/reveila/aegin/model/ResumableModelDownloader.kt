@@ -9,11 +9,15 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.ConnectException
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 data class ResumableDownloadOutcome(
@@ -33,7 +37,19 @@ data class ResumableDownloadOutcome(
 object ResumableModelDownloader {
     const val MIN_GGUF_BYTES = 1024L
     const val BUFFER_SIZE = 256 * 1024 // 256 KB chunks to avoid heap pressure on multi-GB weights
-    const val NOTIFY_INTERVAL_MS = 750L
+    const val NOTIFY_INTERVAL_MS = 1000L
+
+    /**
+     * Dedicated low-priority background thread for multi-GB model streaming and SHA-256 verification
+     * so downloads never contend with the UI thread or the shared Dispatchers.IO pool.
+     */
+    private val downloadDispatcher: CoroutineDispatcher =
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Aegin-Model-Downloader").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY + 1
+            }
+        }.asCoroutineDispatcher()
 
     fun hasValidGgufHeader(file: File): Boolean {
         return try {
@@ -101,14 +117,14 @@ object ResumableModelDownloader {
             activeUrl: String,
             message: String
         ) -> Unit = { _, _, _, _, _, _ -> }
-    ): ResumableDownloadOutcome {
+    ): ResumableDownloadOutcome = withContext(downloadDispatcher) {
         val cleanSha = expectedSha256.trim().lowercase()
         targetFile.parentFile?.mkdirs()
 
         // Short-circuit if final verified file already exists
         if (isVerifiedGgufFile(targetFile, cleanSha)) {
             val len = targetFile.length()
-            return ResumableDownloadOutcome(
+            return@withContext ResumableDownloadOutcome(
                 succeeded = true,
                 usedUrl = urls.firstOrNull().orEmpty(),
                 bytesDownloaded = len
@@ -117,7 +133,7 @@ object ResumableModelDownloader {
 
         val candidateUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (candidateUrls.isEmpty()) {
-            return ResumableDownloadOutcome(
+            return@withContext ResumableDownloadOutcome(
                 succeeded = false,
                 fatal = true,
                 errorMessage = "No download URL configured for ${targetFile.name}."
@@ -132,7 +148,7 @@ object ResumableModelDownloader {
             if (neededBytes > 0L && parentDir != null && parentDir.exists()) {
                 val freeBytes = parentDir.usableSpace
                 if (freeBytes < neededBytes) {
-                    return ResumableDownloadOutcome(
+                    return@withContext ResumableDownloadOutcome(
                         succeeded = false,
                         fatal = true,
                         usedUrl = candidateUrls.first(),
@@ -154,12 +170,12 @@ object ResumableModelDownloader {
             }
         }
 
-        return try {
+        try {
             var lastErrorMsg: String? = null
             var primaryErrorMsg: String? = null
             for (url in candidateUrls) {
                 if (shouldStop()) {
-                    return ResumableDownloadOutcome(
+                    return@withContext ResumableDownloadOutcome(
                         succeeded = false,
                         stopped = true,
                         usedUrl = url,
@@ -179,7 +195,7 @@ object ResumableModelDownloader {
                         onProgress = onProgress
                     )
                     if (outcome.succeeded || outcome.stopped || outcome.fatal) {
-                        return outcome
+                        return@withContext outcome
                     }
                     if (primaryErrorMsg == null && !outcome.errorMessage.isNullOrBlank()) {
                         primaryErrorMsg = outcome.errorMessage
@@ -187,7 +203,7 @@ object ResumableModelDownloader {
                     lastErrorMsg = outcome.errorMessage
                 } catch (ce: CancellationException) {
                     if (shouldStop()) {
-                        return ResumableDownloadOutcome(
+                        return@withContext ResumableDownloadOutcome(
                             succeeded = false,
                             stopped = true,
                             usedUrl = url,
@@ -197,7 +213,7 @@ object ResumableModelDownloader {
                     throw ce
                 } catch (e: Exception) {
                     if (shouldStop()) {
-                        return ResumableDownloadOutcome(
+                        return@withContext ResumableDownloadOutcome(
                             succeeded = false,
                             stopped = true,
                             usedUrl = url,
@@ -205,7 +221,7 @@ object ResumableModelDownloader {
                         )
                     }
                     if (isInsufficientStorageError(e)) {
-                        return ResumableDownloadOutcome(
+                        return@withContext ResumableDownloadOutcome(
                             succeeded = false,
                             fatal = true,
                             usedUrl = url,
@@ -302,19 +318,13 @@ object ResumableModelDownloader {
                 } else {
                     -1
                 }
-                val initialMb = bytesDownloaded / (1024 * 1024)
-                val initialStatusText = if (totalBytes > 0L) {
-                    "$initialMb MB / ${totalBytes / (1024 * 1024)} MB"
-                } else {
-                    "$initialMb MB downloaded"
-                }
                 onProgress(
                     "DOWNLOADING",
                     bytesDownloaded,
                     totalBytes.coerceAtLeast(0L),
                     initialPct,
                     url,
-                    "${if (isResuming) "Resuming" else "Downloading"} ${targetFile.name} ($initialStatusText)"
+                    "${if (isResuming) "Resuming" else "Downloading"} ${targetFile.name}"
                 )
                 var lastNotifyTime = System.currentTimeMillis()
 
@@ -335,17 +345,10 @@ object ResumableModelDownloader {
 
                         val now = System.currentTimeMillis()
                         if (now - lastNotifyTime >= NOTIFY_INTERVAL_MS) {
-                            lastNotifyTime = now
                             val pct = if (totalBytes > 0L) {
                                 ((bytesDownloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
                             } else {
                                 -1
-                            }
-                            val mbDone = bytesDownloaded / (1024 * 1024)
-                            val statusText = if (totalBytes > 0L) {
-                                "$mbDone MB / ${totalBytes / (1024 * 1024)} MB"
-                            } else {
-                                "$mbDone MB downloaded"
                             }
                             onProgress(
                                 "DOWNLOADING",
@@ -353,8 +356,9 @@ object ResumableModelDownloader {
                                 totalBytes.coerceAtLeast(0L),
                                 pct,
                                 url,
-                                "Downloading ${targetFile.name} ($statusText)"
+                                "Downloading ${targetFile.name}"
                             )
+                            lastNotifyTime = System.currentTimeMillis()
                         }
                     }
                     fos.fd.sync()

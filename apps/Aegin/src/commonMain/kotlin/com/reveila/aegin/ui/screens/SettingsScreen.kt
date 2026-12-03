@@ -82,6 +82,8 @@ import com.reveila.aegin.ui.theme.LocalAeginTheme
 import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 import com.reveila.aegin.ui.theme.pillMinWidthAtLeastHeight
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -142,7 +144,6 @@ fun SettingsScreen(
     var showConfirmDeleteDialog by remember { mutableStateOf(false) }
     var showConfirmResetDialog by remember { mutableStateOf(false) }
 
-    val modelDownloadState by AeginBridge.observeLocalModelDownloadState().collectAsState()
     var localModelCatalog by remember { mutableStateOf<List<LocalModelManifestEntry>>(emptyList()) }
     var localModelCheck by remember { mutableStateOf<LocalModelCheckResult?>(null) }
     var pendingModelDownloadPrompt by remember { mutableStateOf<LocalModelCheckResult?>(null) }
@@ -185,7 +186,8 @@ fun SettingsScreen(
             try {
                 val res = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
                 localModelCheck = res
-                val dlActive = modelDownloadState.status == "DOWNLOADING" || modelDownloadState.status == "VERIFYING"
+                val dlStatus = AeginBridge.observeLocalModelDownloadState().value.status
+                val dlActive = dlStatus == "DOWNLOADING" || dlStatus == "VERIFYING"
                 if (promptIfMissing && !res.existsLocally && !dlActive) {
                     pendingModelDownloadPrompt = res
                 }
@@ -211,25 +213,34 @@ fun SettingsScreen(
         scope.launch {
             val trimmed = modelName.trim()
             if (trimmed.isNotBlank()) {
+                var modelChanged = false
                 val localIdx = providersList.indexOfFirst { it.name == "On-Device Model" }
                 if (localIdx >= 0) {
                     val cur = providersList[localIdx]
-                    val mergedOpts = if (cur.modelOptions.any { it.equals(trimmed, ignoreCase = true) }) {
-                        cur.modelOptions
-                    } else {
-                        cur.modelOptions + trimmed
+                    if (!cur.model.equals(trimmed, ignoreCase = true)) {
+                        modelChanged = true
+                        val mergedOpts = if (cur.modelOptions.any { it.equals(trimmed, ignoreCase = true) }) {
+                            cur.modelOptions
+                        } else {
+                            cur.modelOptions + trimmed
+                        }
+                        providersList[localIdx] = cur.copy(
+                            model = trimmed,
+                            modelOptions = mergedOpts,
+                            tested = false,
+                            testedFingerprint = ""
+                        )
                     }
-                    providersList[localIdx] = cur.copy(
-                        model = trimmed,
-                        modelOptions = mergedOpts,
-                        tested = false,
-                        testedFingerprint = ""
-                    )
                 }
-                if (isEditModalVisible && editData.name == "On-Device Model") {
+                if (isEditModalVisible && editData.name == "On-Device Model" &&
+                    !editData.model.equals(trimmed, ignoreCase = true)
+                ) {
+                    modelChanged = true
                     editData = editData.copy(model = trimmed, tested = false, testedFingerprint = "")
                 }
-                persistSettingsPreservingAssistant()
+                if (modelChanged) {
+                    launch { persistSettingsPreservingAssistant() }
+                }
             }
             val ok = try {
                 AeginBridge.downloadLocalModel(modelName)
@@ -323,35 +334,40 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(modelDownloadState.status) {
-        if (modelDownloadState.status == "COMPLETED" ||
-            modelDownloadState.status == "FAILED" ||
-            modelDownloadState.status == "PAUSED" ||
-            modelDownloadState.status == "CANCELLED"
-        ) {
-            try {
-                val targetName = modelDownloadState.modelName.ifBlank { activeLocalModelName() }
-                if (modelDownloadState.status == "COMPLETED" && targetName.isNotBlank()) {
-                    val localIdx = providersList.indexOfFirst { it.name == "On-Device Model" }
-                    if (localIdx >= 0 && !providersList[localIdx].model.equals(targetName, ignoreCase = true)) {
-                        providersList[localIdx] = providersList[localIdx].copy(model = targetName)
-                    }
-                    if (isEditModalVisible && editData.name == "On-Device Model" &&
-                        !editData.model.equals(targetName, ignoreCase = true)
-                    ) {
-                        editData = editData.copy(model = targetName)
+    LaunchedEffect(Unit) {
+        AeginBridge.observeLocalModelDownloadState()
+            .map { it.status to it.modelName }
+            .distinctUntilChanged()
+            .collect { (status, dlModelName) ->
+                if (status == "COMPLETED" ||
+                    status == "FAILED" ||
+                    status == "PAUSED" ||
+                    status == "CANCELLED"
+                ) {
+                    try {
+                        val targetName = dlModelName.ifBlank { activeLocalModelName() }
+                        if (status == "COMPLETED" && targetName.isNotBlank()) {
+                            val localIdx = providersList.indexOfFirst { it.name == "On-Device Model" }
+                            if (localIdx >= 0 && !providersList[localIdx].model.equals(targetName, ignoreCase = true)) {
+                                providersList[localIdx] = providersList[localIdx].copy(model = targetName)
+                            }
+                            if (isEditModalVisible && editData.name == "On-Device Model" &&
+                                !editData.model.equals(targetName, ignoreCase = true)
+                            ) {
+                                editData = editData.copy(model = targetName)
+                            }
+                        }
+                        localModelCheck = AeginBridge.checkLocalModelAvailability(targetName)
+                        capabilities = AeginBridge.getDeviceCapabilities()
+                        if (status == "COMPLETED" && localModelCheck?.existsLocally == true) {
+                            runConnectionTestAndPersist("On-Device Model", showFeedbackDialog = false)
+                        } else {
+                            refreshConfiguredAndTestedStates()
+                        }
+                    } catch (_: Exception) {
                     }
                 }
-                localModelCheck = AeginBridge.checkLocalModelAvailability(targetName)
-                capabilities = AeginBridge.getDeviceCapabilities()
-                if (modelDownloadState.status == "COMPLETED" && localModelCheck?.existsLocally == true) {
-                    runConnectionTestAndPersist("On-Device Model", showFeedbackDialog = false)
-                } else {
-                    refreshConfiguredAndTestedStates()
-                }
-            } catch (_: Exception) {
             }
-        }
     }
 
     LaunchedEffect(isEditModalVisible, editData.name, editData.model) {
@@ -655,7 +671,8 @@ fun SettingsScreen(
                 if (savedEdit.name == "On-Device Model") {
                     val res = AeginBridge.checkLocalModelAvailability(savedEdit.model.ifBlank { capabilities.recommendedModel })
                     localModelCheck = res
-                    val dlActive = modelDownloadState.status == "DOWNLOADING" || modelDownloadState.status == "VERIFYING"
+                    val dlStatus = AeginBridge.observeLocalModelDownloadState().value.status
+                val dlActive = dlStatus == "DOWNLOADING" || dlStatus == "VERIFYING"
                     if (!res.existsLocally && !dlActive && !savedEdit.endpoint.startsWith("http")) {
                         pendingModelDownloadPrompt = res
                     }
@@ -1117,7 +1134,6 @@ fun SettingsScreen(
                     models = eligibleModels,
                     selectedModelName = selectedModelName,
                     testingModelName = testingModelFromCard,
-                    modelDownloadState = modelDownloadState,
                     localModelCheck = localModelCheck,
                     recommendedLocalModel = capabilities.recommendedModel,
                     isProviderConfigured = ::isProviderConfigured,
@@ -1130,14 +1146,15 @@ fun SettingsScreen(
                     onDownloadLocalModel = { refreshLocalModelCheckAndPrompt(promptIfMissing = true) },
                     onPauseLocalDownload = {
                         scope.launch {
-                            AeginBridge.pauseLocalModelDownload(modelDownloadState.modelName)
+                            val currentModel = AeginBridge.observeLocalModelDownloadState().value.modelName
+                            AeginBridge.pauseLocalModelDownload(currentModel)
                             localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
                             refreshConfiguredAndTestedStates()
                         }
                     },
                     onCancelLocalDownload = {
                         scope.launch {
-                            val target = modelDownloadState.modelName.ifBlank { activeLocalModelName() }
+                            val target = AeginBridge.observeLocalModelDownloadState().value.modelName.ifBlank { activeLocalModelName() }
                             AeginBridge.cancelLocalModelDownload(target)
                             localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
                             capabilities = AeginBridge.getDeviceCapabilities()
@@ -1897,7 +1914,6 @@ fun SettingsScreen(
             hasExistingSecretRef = !isAddingNewProvider && editOriginalApiKey.startsWith("REF:"),
             isTestingConnection = isTestingEditConnection,
             testFeedback = editTestFeedback,
-            modelDownloadState = modelDownloadState,
             localModelCatalog = localModelCatalog,
             stagedGgufNames = capabilities.stagedModels.map { it.substringBefore(" (").trim() },
             localModelCheck = localModelCheck,
@@ -1984,7 +2000,8 @@ fun SettingsScreen(
                     try {
                         val res = AeginBridge.checkLocalModelAvailability(targetName)
                         localModelCheck = res
-                        val dlActive = modelDownloadState.status == "DOWNLOADING" || modelDownloadState.status == "VERIFYING"
+                        val dlStatus = AeginBridge.observeLocalModelDownloadState().value.status
+                val dlActive = dlStatus == "DOWNLOADING" || dlStatus == "VERIFYING"
                         if (!res.existsLocally && !dlActive) {
                             pendingModelDownloadPrompt = res
                         }
@@ -1994,14 +2011,15 @@ fun SettingsScreen(
             },
             onPauseLocalDownload = {
                 scope.launch {
-                    AeginBridge.pauseLocalModelDownload(modelDownloadState.modelName)
+                    val currentModel = AeginBridge.observeLocalModelDownloadState().value.modelName
+                    AeginBridge.pauseLocalModelDownload(currentModel)
                     localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
                     refreshConfiguredAndTestedStates()
                 }
             },
             onCancelLocalDownload = {
                 scope.launch {
-                    val target = modelDownloadState.modelName.ifBlank {
+                    val target = AeginBridge.observeLocalModelDownloadState().value.modelName.ifBlank {
                         editData.model.ifBlank { capabilities.recommendedModel }
                     }
                     AeginBridge.cancelLocalModelDownload(target)
@@ -2478,7 +2496,6 @@ private fun AiSetupCard(
     models: List<LlmProviderConfig>,
     selectedModelName: String,
     testingModelName: String?,
-    modelDownloadState: LocalModelDownloadState,
     localModelCheck: LocalModelCheckResult?,
     recommendedLocalModel: String,
     isProviderConfigured: (String) -> Boolean,
@@ -2635,85 +2652,11 @@ private fun AiSetupCard(
                 )
             }
 
-            if (isLocal && (modelDownloadState.status == "DOWNLOADING" || modelDownloadState.status == "VERIFYING")) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(theme.cyan.copy(alpha = 0.08f))
-                        .border(1.dp, theme.cyan.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = modelDownloadState.message.ifBlank { "Downloading ${modelDownloadState.modelName}..." },
-                            color = theme.text,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${AeginBridge.formatByteSize(modelDownloadState.downloadedBytes)} / ${AeginBridge.formatByteSize(modelDownloadState.totalBytes)}",
-                            color = theme.cyan,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (modelDownloadState.totalBytes > 0L) {
-                        LinearProgressIndicator(
-                            progress = { (modelDownloadState.percent / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (modelDownloadState.status == "DOWNLOADING") {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .border(1.dp, theme.warning, RoundedCornerShape(6.dp))
-                                    .clickable { onPauseLocalDownload() }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text("⏸ Pause", color = theme.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .border(1.dp, theme.danger, RoundedCornerShape(6.dp))
-                                .clickable { onCancelLocalDownload() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text("✕ Cancel", color = theme.danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            } else if (isLocal && modelDownloadState.status == "FAILED" && modelDownloadState.message.isNotBlank()) {
-                Text(
-                    text = modelDownloadState.message,
-                    color = theme.danger,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp
-                )
-            } else if (isLocal && modelDownloadState.status == "PAUSED" && modelDownloadState.message.isNotBlank()) {
-                Text(
-                    text = modelDownloadState.message,
-                    color = theme.warning,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp
+            if (isLocal) {
+                LocalModelDownloadBanner(
+                    isModelReadyLocally = localModelCheck?.existsLocally == true,
+                    onPauseLocalDownload = onPauseLocalDownload,
+                    onCancelLocalDownload = onCancelLocalDownload
                 )
             }
 
@@ -2766,41 +2709,13 @@ private fun AiSetupCard(
                 }
             } else if (isLocal &&
                 capabilities.canRunLocalGguf &&
-                localModelCheck?.existsLocally == false &&
-                modelDownloadState.status != "DOWNLOADING" &&
-                modelDownloadState.status != "VERIFYING"
+                localModelCheck?.existsLocally == false
             ) {
-                val partial = localModelCheck.partialBytes
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(theme.cyan)
-                        .clickable { onDownloadLocalModel() }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (partial > 0L) "▶️ Resume (${AeginBridge.formatByteSize(partial)})" else "⬇️ Download Offline AI",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                if (partial > 0L) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, theme.danger, RoundedCornerShape(8.dp))
-                            .clickable { onCancelLocalDownload() }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = "✕ Cancel",
-                            color = theme.danger,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                LocalModelDownloadActionButtons(
+                    partialBytes = localModelCheck.partialBytes,
+                    onDownloadLocalModel = onDownloadLocalModel,
+                    onCancelLocalDownload = onCancelLocalDownload
+                )
             }
 
             if (activeModel != null && isConfigured) {
@@ -2953,13 +2868,154 @@ private fun mergeLocalGgufChoices(
 }
 
 @Composable
+private fun LocalModelDownloadBanner(
+    isModelReadyLocally: Boolean = false,
+    onPauseLocalDownload: () -> Unit,
+    onCancelLocalDownload: () -> Unit
+) {
+    val theme = LocalAeginColors.current
+    val modelDownloadState by AeginBridge.observeLocalModelDownloadState().collectAsState()
+    if (isModelReadyLocally && modelDownloadState.status == "VERIFYING") return
+    if (modelDownloadState.status == "DOWNLOADING" || modelDownloadState.status == "VERIFYING") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(theme.cyan.copy(alpha = 0.08f))
+                .border(1.dp, theme.cyan.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = modelDownloadState.message.ifBlank { "Downloading ${modelDownloadState.modelName}..." },
+                    color = theme.text,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${AeginBridge.formatByteSize(modelDownloadState.downloadedBytes)} / ${AeginBridge.formatByteSize(modelDownloadState.totalBytes)}",
+                    color = theme.cyan,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (modelDownloadState.totalBytes > 0L) {
+                LinearProgressIndicator(
+                    progress = { (modelDownloadState.percent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (modelDownloadState.status == "DOWNLOADING") {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, theme.warning, RoundedCornerShape(6.dp))
+                            .clickable { onPauseLocalDownload() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("⏸ Pause", color = theme.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .border(1.dp, theme.danger, RoundedCornerShape(6.dp))
+                        .clickable { onCancelLocalDownload() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text("✕ Cancel", color = theme.danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    } else if (modelDownloadState.status == "FAILED" && modelDownloadState.message.isNotBlank()) {
+        Text(
+            text = modelDownloadState.message,
+            color = theme.danger,
+            fontSize = 11.sp,
+            lineHeight = 15.sp
+        )
+    } else if (modelDownloadState.status == "PAUSED" && modelDownloadState.message.isNotBlank()) {
+        Text(
+            text = modelDownloadState.message,
+            color = theme.warning,
+            fontSize = 11.sp,
+            lineHeight = 15.sp
+        )
+    }
+}
+
+@Composable
+private fun LocalModelDownloadActionButtons(
+    partialBytes: Long,
+    onDownloadLocalModel: () -> Unit,
+    onCancelLocalDownload: () -> Unit
+) {
+    val theme = LocalAeginColors.current
+    val isDownloading by remember {
+        AeginBridge.observeLocalModelDownloadState()
+            .map { it.status == "DOWNLOADING" || it.status == "VERIFYING" }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = AeginBridge.observeLocalModelDownloadState().value.let {
+            it.status == "DOWNLOADING" || it.status == "VERIFYING"
+        }
+    )
+    if (isDownloading) return
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(theme.cyan)
+            .clickable { onDownloadLocalModel() }
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = if (partialBytes > 0L) "▶️ Resume (${AeginBridge.formatByteSize(partialBytes)})" else "⬇️ Download Offline AI",
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+    if (partialBytes > 0L) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, theme.danger, RoundedCornerShape(8.dp))
+                .clickable { onCancelLocalDownload() }
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "✕ Cancel",
+                color = theme.danger,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
 private fun EditProviderDialog(
     editData: LlmProviderConfig,
     isAddingNewProvider: Boolean,
     hasExistingSecretRef: Boolean,
     isTestingConnection: Boolean,
     testFeedback: Pair<Boolean, String>?,
-    modelDownloadState: LocalModelDownloadState,
     localModelCatalog: List<LocalModelManifestEntry>,
     stagedGgufNames: List<String>,
     localModelCheck: LocalModelCheckResult?,
@@ -3006,6 +3062,7 @@ private fun EditProviderDialog(
             )
 
             if (isDeviceModel) {
+                val modelDownloadState by AeginBridge.observeLocalModelDownloadState().collectAsState()
                 val isDlRunning = modelDownloadState.status == "DOWNLOADING" || modelDownloadState.status == "VERIFYING"
                 val isReadyLocally = localModelCheck?.existsLocally == true &&
                     localModelCheck.modelName.equals(editData.model.ifBlank { recommendedLocalModel }, ignoreCase = true)

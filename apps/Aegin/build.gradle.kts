@@ -190,7 +190,8 @@ android {
                     "-DLLAMA_BUILD_TOOLS=OFF",
                     "-DBUILD_SHARED_LIBS=OFF"
                 )
-                cppFlags("-std=c++17", "-O3", "-fexceptions", "-frtti")
+                cFlags("-O3", "-DNDEBUG")
+                cppFlags("-std=c++17", "-O3", "-DNDEBUG", "-fexceptions", "-frtti")
             }
         }
     }

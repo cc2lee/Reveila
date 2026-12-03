@@ -121,10 +121,13 @@ fun AeginApp(
     }
 
     // Non-blocking startup activation of the Reveila background engine
+    var engineStarted by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        try {
+        kotlinx.coroutines.delay(120)
+        engineStarted = try {
             AeginBridge.startService()
         } catch (_: Exception) {
+            false
         }
     }
 
@@ -136,7 +139,8 @@ fun AeginApp(
     val materialTypography = remember(resolvedTheme) { resolvedTheme.typography.toMaterialTypography() }
 
     val sidebarSpaces = remember { mutableStateListOf<SpaceThreadSummary>() }
-    LaunchedEffect(currentRoute, activeSpaceId) {
+    LaunchedEffect(engineStarted, currentRoute, activeSpaceId) {
+        if (!engineStarted) return@LaunchedEffect
         try {
             val loadedSpaces = AeginBridge.listSpaces()
             sidebarSpaces.clear()

@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -135,10 +136,23 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
         return;
     }
 
-    llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
-    if (llama_decode(ctx, batch) != 0) {
-        LOGE("llama_decode failed on prompt evaluation");
-        return;
+    const int32_t nCtx = static_cast<int32_t>(llama_n_ctx(ctx));
+    const int32_t maxPromptTokens = std::max<int32_t>(64, nCtx - 64);
+    if (nTokens > maxPromptTokens) {
+        LOGE("Prompt length (%d tokens) exceeds n_ctx (%d); trimming to tail %d tokens", nTokens, nCtx, maxPromptTokens);
+        tokens.erase(tokens.begin(), tokens.begin() + (nTokens - maxPromptTokens));
+        nTokens = maxPromptTokens;
+    }
+
+    const int32_t batchSize = std::max<int32_t>(1, static_cast<int32_t>(llama_n_batch(ctx)));
+    LOGI("Evaluating prompt: %d tokens (n_ctx=%d, n_batch=%d)", nTokens, nCtx, batchSize);
+    for (int32_t offset = 0; offset < nTokens; offset += batchSize) {
+        const int32_t chunk = std::min<int32_t>(batchSize, nTokens - offset);
+        llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
+        if (llama_decode(ctx, batch) != 0) {
+            LOGE("llama_decode failed on prompt evaluation at offset=%d/%d", offset, nTokens);
+            return;
+        }
     }
 
     auto sparams = llama_sampler_chain_default_params();
@@ -169,7 +183,9 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
     }
 
     std::vector<char> pieceBuf(512);
-    const int limit = maxTokens > 0 ? maxTokens : 256;
+    const int requestedLimit = maxTokens > 0 ? maxTokens : 1024;
+    const int remainingCtx = std::max<int>(1, static_cast<int>(nCtx - nTokens));
+    const int limit = std::min<int>(requestedLimit, remainingCtx);
 
     for (int i = 0; i < limit; ++i) {
         llama_token newToken = llama_sampler_sample(sampler, ctx, -1);

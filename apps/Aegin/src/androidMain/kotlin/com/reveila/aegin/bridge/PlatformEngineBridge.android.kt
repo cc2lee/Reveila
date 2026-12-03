@@ -54,6 +54,8 @@ actual object PlatformEngineBridge {
     private val engine = Reveila()
     private val vaultDeltaScanner = VaultDeltaScanner()
     private val isStarting = AtomicBoolean(false)
+    private val serviceStartDispatched = AtomicBoolean(false)
+    private val engineStartLock = Any()
     private val llmStarting = AtomicBoolean(false)
     private val modelDownloadInProgress = AtomicBoolean(false)
     private val modelDownloadPauseRequested = AtomicBoolean(false)
@@ -140,14 +142,49 @@ actual object PlatformEngineBridge {
         if (!homeDir.exists()) {
             homeDir.mkdirs()
         }
-        if (ctx != null) {
+        if (ctx != null && needsBundledAssetExtraction(ctx, homeDir)) {
             extractSlimAssets(ctx, "reveila", homeDir)
+            writeBundledAssetStamp(ctx, homeDir)
         }
         listOf("logs", "data", "temp", "plugins", "libs", "ReveilaVault").forEach {
             File(homeDir, it).mkdirs()
         }
         resolveModelsStagingDir()
         return homeDir
+    }
+
+    private fun currentApkStamp(context: Context): String {
+        return try {
+            @Suppress("DEPRECATION")
+            val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode else pkgInfo.versionCode.toLong()
+            "${vCode}:${pkgInfo.lastUpdateTime}"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun needsBundledAssetExtraction(context: Context, homeDir: File): Boolean {
+        val standardCfg = File(homeDir, "configs/shared/standard.json")
+        if (!standardCfg.exists()) return true
+        val stamp = currentApkStamp(context)
+        if (stamp.isBlank()) return true
+        val stampFile = File(homeDir, ".slim_assets_stamp")
+        val saved = try {
+            if (stampFile.exists()) stampFile.readText(Charsets.UTF_8).trim() else ""
+        } catch (_: Exception) {
+            ""
+        }
+        return saved != stamp
+    }
+
+    private fun writeBundledAssetStamp(context: Context, homeDir: File) {
+        val stamp = currentApkStamp(context)
+        if (stamp.isBlank()) return
+        try {
+            File(homeDir, ".slim_assets_stamp").writeText(stamp, Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -213,26 +250,37 @@ actual object PlatformEngineBridge {
 
     fun ensureStartedBlocking(): Boolean {
         if (engine.isRunning()) return true
-        if (!isStarting.compareAndSet(false, true)) return engine.isRunning()
-        return try {
-            val homeDir = resolveSystemHomeDir()
-            val props = Properties()
-            props.setProperty("system.home", homeDir.absolutePath)
-            // Use "java" platform config so Reveila uses lightweight DefaultFlightRecorder & DefaultGuardedRuntime
-            // directly from reveila-core-slim.jar without requiring heavy third-party Android libraries.
-            props.setProperty("platform", "java")
-            props.setProperty("launch.strict.mode", "false")
+        synchronized(engineStartLock) {
+            if (engine.isRunning()) return true
+            isStarting.set(true)
+            return try {
+                val homeDir = resolveSystemHomeDir()
+                val props = Properties()
+                props.setProperty("system.home", homeDir.absolutePath)
+                // Use "java" platform config so Reveila uses lightweight DefaultFlightRecorder & DefaultGuardedRuntime
+                // directly from reveila-core-slim.jar without requiring heavy third-party Android libraries.
+                props.setProperty("platform", "java")
+                props.setProperty("launch.strict.mode", "false")
 
-            val adapter = DefaultPlatformAdapter(props)
-            engine.start(adapter)
-            performLocalVaultScan(getStorageItem("vault_folder_path") ?: "Documents/Reveila")
-            startLocalLlmServerAsync()
-            engine.isRunning()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            false
-        } finally {
-            isStarting.set(false)
+                val adapter = DefaultPlatformAdapter(props)
+                engine.start(adapter)
+                val running = engine.isRunning()
+                if (running) {
+                    llmExecutor.execute {
+                        try {
+                            performLocalVaultScan(getStorageItem("vault_folder_path") ?: "Documents/Reveila")
+                        } catch (_: Exception) {
+                        }
+                    }
+                    startLocalLlmServerAsync()
+                }
+                running
+            } catch (e: Exception) {
+                e.printStackTrace()
+                false
+            } finally {
+                isStarting.set(false)
+            }
         }
     }
 
@@ -266,27 +314,30 @@ actual object PlatformEngineBridge {
                 if (modelFile == null || !modelFile.exists()) {
                     val downloadTarget = File(modelDir, targetModelName)
                     val (_, expectedSha) = resolveManifestCandidates(targetModelName)
-                    // Startup only checks local LAN/dev asset servers; public Hugging Face downloads
+                    // Startup only checks reachable local LAN/dev asset servers; public Hugging Face downloads
                     // are initiated explicitly via Studio after the user reviews size and Wi-Fi warnings.
-                    val candidateUrls = buildList {
+                    val rawCandidates = buildList {
                         add("http://127.0.0.1:8000/llms/$targetModelName")
                         add("http://10.0.2.2:8000/llms/$targetModelName")
                         if (!baseUrl.isNullOrBlank()) {
                             add("${baseUrl.trim().trimEnd('/')}/llms/$targetModelName")
                         }
                     }.distinct()
+                    val candidateUrls = rawCandidates.filter { isEndpointReachableQuick(it, timeoutMs = 800) }
 
-                    Log.i(TAG, "Attempting startup GGUF download [$targetModelName] from ${candidateUrls.size} endpoint(s)...")
-                    val outcome = runBlocking {
-                        ResumableModelDownloader.downloadWithResume(
-                            urls = candidateUrls,
-                            targetFile = downloadTarget,
-                            expectedSha256 = expectedSha,
-                            userAgent = "Aegin-Reveila-Startup/1.0"
-                        )
-                    }
-                    if (outcome.succeeded) {
-                        modelFile = downloadTarget
+                    if (candidateUrls.isNotEmpty()) {
+                        Log.i(TAG, "Attempting startup GGUF download [$targetModelName] from ${candidateUrls.size} endpoint(s)...")
+                        val outcome = runBlocking {
+                            ResumableModelDownloader.downloadWithResume(
+                                urls = candidateUrls,
+                                targetFile = downloadTarget,
+                                expectedSha256 = expectedSha,
+                                userAgent = "Aegin-Reveila-Startup/1.0"
+                            )
+                        }
+                        if (outcome.succeeded) {
+                            modelFile = downloadTarget
+                        }
                     }
                 }
 
@@ -775,6 +826,16 @@ actual object PlatformEngineBridge {
                             WorkInfo.State.RUNNING -> {
                                 val phase = info.progress.getString(ModelDownloadWorker.KEY_STATUS_PHASE) ?: "DOWNLOADING"
                                 val rawDl = info.progress.getLong(ModelDownloadWorker.KEY_DOWNLOADED_BYTES, -1L)
+                                val current = modelDownloadState.value
+                                // Prefer fresher in-memory progress reported directly by ModelDownloadWorker
+                                // so throttled Room snapshots never regress the UI bar.
+                                if (current.status == phase &&
+                                    current.modelName == check.modelName &&
+                                    rawDl >= 0L &&
+                                    current.downloadedBytes > rawDl
+                                ) {
+                                    return@first false
+                                }
                                 val dlBytes = if (rawDl >= 0L) {
                                     rawDl
                                 } else if (partFile.exists()) {
@@ -793,7 +854,7 @@ actual object PlatformEngineBridge {
                                 val srcUrl = info.progress.getString(ModelDownloadWorker.KEY_SOURCE_URL) ?: primaryUrl
                                 val msg = info.progress.getString(ModelDownloadWorker.KEY_STATUS_MSG)
                                     ?: if (dlBytes > 0L) {
-                                        "Downloading ${check.modelName} ($pct%)"
+                                        "Downloading ${check.modelName}"
                                     } else {
                                         "Connecting to $srcUrl..."
                                     }
@@ -993,64 +1054,141 @@ actual object PlatformEngineBridge {
             }
         }
 
+    internal fun reportModelDownloadProgress(
+        phase: String,
+        modelName: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        percent: Int,
+        sourceUrl: String,
+        message: String
+    ) {
+        if (modelDownloadCancelRequested.get() || modelDownloadPauseRequested.get()) return
+        modelDownloadState.value = LocalModelDownloadState(
+            status = phase,
+            modelName = modelName,
+            downloadedBytes = downloadedBytes,
+            totalBytes = totalBytes,
+            percent = percent.coerceAtLeast(0),
+            sourceUrl = sourceUrl,
+            message = message
+        )
+    }
+
+    internal fun reportModelDownloadCompleted(
+        modelName: String,
+        bytesDownloaded: Long,
+        sourceUrl: String,
+        message: String = "$modelName downloaded and verified."
+    ) {
+        modelDownloadState.value = LocalModelDownloadState(
+            status = "COMPLETED",
+            modelName = modelName,
+            downloadedBytes = bytesDownloaded,
+            totalBytes = bytesDownloaded,
+            percent = 100,
+            sourceUrl = sourceUrl,
+            message = message
+        )
+    }
+
+    internal fun reportModelDownloadFailed(
+        modelName: String,
+        bytesDownloaded: Long,
+        totalBytes: Long,
+        sourceUrl: String,
+        errorMessage: String
+    ) {
+        val pct = if (totalBytes > 0L && bytesDownloaded > 0L) {
+            ((bytesDownloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
+        } else {
+            0
+        }
+        modelDownloadState.value = LocalModelDownloadState(
+            status = "FAILED",
+            modelName = modelName,
+            downloadedBytes = bytesDownloaded,
+            totalBytes = totalBytes,
+            percent = pct,
+            sourceUrl = sourceUrl,
+            message = errorMessage
+        )
+    }
+
     actual suspend fun pauseLocalModelDownload(modelName: String) {
-        val ctx = appContext ?: return
-        val targetName = modelName.ifBlank { modelDownloadState.value.modelName }
-        if (targetName.isNotBlank()) {
-            modelDownloadCancelRequested.set(false)
-            modelDownloadPauseRequested.set(true)
-            WorkManager.getInstance(ctx).cancelUniqueWork(ModelDownloadWorker.uniqueWorkName(targetName))
-            val modelDir = resolveModelsStagingDir()
-            val partFile = File(modelDir, "$targetName.part")
-            val partial = if (partFile.exists()) partFile.length() else 0L
-            val tot = modelDownloadState.value.totalBytes
-            val pct = if (tot > 0L && partial > 0L) ((partial * 100L) / tot).toInt().coerceIn(0, 99) else modelDownloadState.value.percent
-            modelDownloadState.value = LocalModelDownloadState(
-                status = "PAUSED",
-                modelName = targetName,
-                downloadedBytes = partial,
-                totalBytes = tot,
-                percent = pct,
-                sourceUrl = modelDownloadState.value.sourceUrl,
-                message = if (partial > 0L) {
-                    "Paused at ${AeginBridge.formatByteSize(partial)} (.part kept for resume)."
-                } else {
-                    "Download paused."
-                }
-            )
+        withContext(Dispatchers.IO) {
+            val ctx = appContext ?: return@withContext
+            val targetName = modelName.ifBlank { modelDownloadState.value.modelName }
+            if (targetName.isNotBlank()) {
+                modelDownloadCancelRequested.set(false)
+                modelDownloadPauseRequested.set(true)
+                WorkManager.getInstance(ctx).cancelUniqueWork(ModelDownloadWorker.uniqueWorkName(targetName))
+                val modelDir = resolveModelsStagingDir()
+                val partFile = File(modelDir, "$targetName.part")
+                val partial = if (partFile.exists()) partFile.length() else 0L
+                val tot = modelDownloadState.value.totalBytes
+                val pct = if (tot > 0L && partial > 0L) ((partial * 100L) / tot).toInt().coerceIn(0, 99) else modelDownloadState.value.percent
+                modelDownloadState.value = LocalModelDownloadState(
+                    status = "PAUSED",
+                    modelName = targetName,
+                    downloadedBytes = partial,
+                    totalBytes = tot,
+                    percent = pct,
+                    sourceUrl = modelDownloadState.value.sourceUrl,
+                    message = if (partial > 0L) {
+                        "Paused at ${AeginBridge.formatByteSize(partial)} (.part kept for resume)."
+                    } else {
+                        "Download paused."
+                    }
+                )
+            }
         }
     }
 
     actual suspend fun cancelLocalModelDownload(modelName: String) {
-        val ctx = appContext
-        val targetName = modelName.ifBlank { modelDownloadState.value.modelName }
-        if (targetName.isNotBlank()) {
-            modelDownloadPauseRequested.set(false)
-            modelDownloadCancelRequested.set(true)
-            if (ctx != null) {
-                WorkManager.getInstance(ctx).cancelUniqueWork(ModelDownloadWorker.uniqueWorkName(targetName))
-            }
-            withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
+            val ctx = appContext
+            val targetName = modelName.ifBlank { modelDownloadState.value.modelName }
+            if (targetName.isNotBlank()) {
+                modelDownloadPauseRequested.set(false)
+                modelDownloadCancelRequested.set(true)
+                if (ctx != null) {
+                    WorkManager.getInstance(ctx).cancelUniqueWork(ModelDownloadWorker.uniqueWorkName(targetName))
+                }
                 val modelDir = resolveModelsStagingDir()
                 val partFile = File(modelDir, "$targetName.part")
                 if (partFile.exists()) {
                     partFile.delete()
                 }
+                modelDownloadState.value = LocalModelDownloadState(
+                    status = "CANCELLED",
+                    modelName = targetName,
+                    downloadedBytes = 0L,
+                    totalBytes = modelDownloadState.value.totalBytes,
+                    percent = 0,
+                    sourceUrl = modelDownloadState.value.sourceUrl,
+                    message = "Download cancelled and partial file removed."
+                )
             }
-            modelDownloadState.value = LocalModelDownloadState(
-                status = "CANCELLED",
-                modelName = targetName,
-                downloadedBytes = 0L,
-                totalBytes = modelDownloadState.value.totalBytes,
-                percent = 0,
-                sourceUrl = modelDownloadState.value.sourceUrl,
-                message = "Download cancelled and partial file removed."
-            )
         }
     }
 
     actual fun observeLocalModelDownloadState(): StateFlow<LocalModelDownloadState> =
         modelDownloadState.asStateFlow()
+
+    private fun isEndpointReachableQuick(urlString: String, timeoutMs: Int = 800): Boolean {
+        return try {
+            val uri = URI(urlString)
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
+            val port = if (uri.port > 0) uri.port else if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress(host, port), timeoutMs)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun isLlmServerHealthy(healthUrl: String): Boolean {
         var conn: HttpURLConnection? = null
@@ -1071,16 +1209,21 @@ actual object PlatformEngineBridge {
     }
 
     actual suspend fun startService(systemHome: String?): Boolean = withContext(Dispatchers.IO) {
-        val ctx = appContext
-        if (ctx != null) {
-            try {
-                val intent = Intent(ctx, AeginEngineService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ctx.startForegroundService(intent)
-                } else {
-                    ctx.startService(intent)
+        if (serviceStartDispatched.compareAndSet(false, true)) {
+            val ctx = appContext
+            if (ctx != null) {
+                try {
+                    val intent = Intent(ctx, AeginEngineService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        ctx.startForegroundService(intent)
+                    } else {
+                        ctx.startService(intent)
+                    }
+                } catch (_: Exception) {
+                    serviceStartDispatched.set(false)
                 }
-            } catch (_: Exception) {
+            } else {
+                serviceStartDispatched.set(false)
             }
         }
         ensureStartedBlocking()

@@ -192,7 +192,7 @@ open class LocalLlamaProvider : BaseLlmProvider() {
     @Throws(LlmException::class)
     override fun buildRequestBody(request: LlmRequest): String {
         val (formattedPrompt, stopToken) = formatMessages(request.messages, model, resolveSystemHome(request))
-        val maxTokens = (request.metadata["max_tokens"] as? Number)?.toInt() ?: 256
+        val maxTokens = (request.metadata["max_tokens"] as? Number)?.toInt() ?: 1024
         val grammar = (request.metadata["gbnf_grammar"] as? String)?.trim() ?: ""
 
         val json = buildJsonObject {
@@ -247,7 +247,7 @@ open class LocalLlamaProvider : BaseLlmProvider() {
         if (delegate != null && delegate.isModelLoaded()) {
             try {
                 val (formattedPrompt, stopToken) = formatMessages(request.messages, model, resolveSystemHome(request))
-                val maxTokens = (request.metadata["max_tokens"] as? Number)?.toInt() ?: 256
+                val maxTokens = (request.metadata["max_tokens"] as? Number)?.toInt() ?: 1024
                 val grammar = (request.metadata["gbnf_grammar"] as? String)?.trim() ?: ""
                 val rawText = delegate.generateBlocking(formattedPrompt, stopToken, maxTokens, grammar).trim()
                 if (rawText.isNotEmpty()) {

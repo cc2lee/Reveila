@@ -18,7 +18,7 @@ class AeginModelLoader(
     fun loadVerifiedFileBlocking(
         ggufFile: File,
         expectedSha256: String = "",
-        contextSize: Int = 2048,
+        contextSize: Int = 4096,
         threads: Int = 4
     ): Boolean {
         val partFile = File("${ggufFile.absolutePath}.part")
@@ -52,7 +52,7 @@ class AeginModelLoader(
     fun loadVerifiedModel(
         modelId: String,
         expectedSha256: String = "",
-        contextSize: Int = 2048,
+        contextSize: Int = 4096,
         threads: Int = 4
     ): Boolean {
         val fileName = if (modelId.endsWith(".gguf", ignoreCase = true)) modelId else "$modelId.gguf"

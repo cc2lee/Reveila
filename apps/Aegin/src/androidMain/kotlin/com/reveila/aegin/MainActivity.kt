@@ -1,10 +1,8 @@
 package com.reveila.aegin
 
 import android.content.ComponentCallbacks2
-import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,6 +17,7 @@ import com.reveila.aegin.ui.AeginApp
 
 class MainActivity : ComponentActivity() {
     private lateinit var folderPickerLauncher: ActivityResultLauncher<Uri?>
+    private var lastAppliedDarkTheme: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -35,19 +34,14 @@ class MainActivity : ComponentActivity() {
             folderPickerLauncher.launch(null)
         }
 
-        try {
-            val serviceIntent = Intent(this, AeginEngineService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
-            }
-        } catch (_: Exception) {
-        }
-
+        // Foreground service and Reveila engine startup are launched asynchronously after the
+        // first Compose frame renders (via AeginApp -> AeginBridge.startService()) so cold launch
+        // never blocks the UI thread or starves SystemUI transitions.
         setContent {
             AeginApp(
                 onDarkThemeChanged = { dark ->
+                    if (dark == lastAppliedDarkTheme) return@AeginApp
+                    lastAppliedDarkTheme = dark
                     val style = if (dark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
                     } else {

@@ -94,6 +94,8 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
     private var scheduler: PlatformScheduler? = null
     private var ownsScheduler: Boolean = false
     private var maintenanceTask: PlatformCancellable? = null
+    private var consecutiveHeartbeatFailures: Int = 0
+    private var ticksUntilRetry: Int = 0
 
     fun setTransport(customTransport: ClusterTransport) {
         lock.withLock {
@@ -184,6 +186,26 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
                 leaderUrl = null
             }
             logger.info("ClusterService started in STANDALONE mode (nodeId=$nodeId).")
+            return
+        }
+
+        if (autoSchedule && !canElectLeader && !isPresetLeaderSelf()) {
+            val orderedCandidates = lock.withLock {
+                role = NodeRole.WORKER
+                leaderReachable = false
+                val list = LinkedHashSet<String>()
+                configuredLeaderUrl?.takeIf { it.isNotBlank() && it != nodeUrl }?.let { list.add(it) }
+                leaderFallbackUrls.filter { it.isNotBlank() && it != nodeUrl }.forEach { list.add(it) }
+                if (leaderUrl.isNullOrBlank()) {
+                    leaderUrl = list.firstOrNull()
+                }
+                list
+            }
+            startMaintenanceLoop(initialDelaySeconds = 0L)
+            logger.info(
+                "ClusterService started in non-blocking EDGE_CLIENT mode " +
+                    "(nodeId=$nodeId, candidates=${orderedCandidates.size})."
+            )
             return
         }
 
@@ -337,7 +359,7 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
         return normalizedIps.contains(presetHost.lowercase())
     }
 
-    private fun startMaintenanceLoop() {
+    private fun startMaintenanceLoop(initialDelaySeconds: Long? = null) {
         val adapterScheduler = context?.platformAdapter?.getScheduler()
         if (adapterScheduler != null) {
             scheduler = adapterScheduler
@@ -347,7 +369,8 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
             ownsScheduler = true
         }
         val intervalSeconds = (heartbeatIntervalMs / 1000L).coerceAtLeast(1L)
-        maintenanceTask = scheduler?.scheduleWithFixedDelay(intervalSeconds, intervalSeconds) {
+        val firstDelay = (initialDelaySeconds ?: intervalSeconds).coerceAtLeast(0L)
+        maintenanceTask = scheduler?.scheduleWithFixedDelay(firstDelay, intervalSeconds) {
             try {
                 tick()
             } catch (e: Exception) {
@@ -458,7 +481,17 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
                 }
             }
             NodeRole.WORKER -> {
-                sendHeartbeat()
+                val shouldSkipForBackoff = lock.withLock {
+                    if (!canElectLeader && ticksUntilRetry > 0) {
+                        ticksUntilRetry--
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!shouldSkipForBackoff) {
+                    sendHeartbeat()
+                }
             }
             NodeRole.CANDIDATE -> {
                 // Retry election if stuck in candidate state
@@ -860,6 +893,8 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
             applySnapshot(snapshot)
             lock.withLock {
                 leaderReachable = true
+                consecutiveHeartbeatFailures = 0
+                ticksUntilRetry = 0
             }
             true
         } catch (e: Exception) {
@@ -958,6 +993,8 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
                 val needsSync = lock.withLock {
                     lastLeaderContactMs = clock()
                     leaderReachable = true
+                    consecutiveHeartbeatFailures = 0
+                    ticksUntilRetry = 0
                     if (resp.term > currentTerm) {
                         currentTerm = resp.term
                     }
@@ -995,6 +1032,10 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
                     logger.info("EDGE_CLIENT '$nodeId' failed over to alternate Lead URL: $fbUrl")
                     return
                 }
+            }
+            lock.withLock {
+                consecutiveHeartbeatFailures = (consecutiveHeartbeatFailures + 1).coerceAtMost(4)
+                ticksUntilRetry = (1 shl consecutiveHeartbeatFailures) - 1
             }
             return
         }

@@ -34,6 +34,23 @@ set(GGML_NATIVE            OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP            OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE         OFF CACHE BOOL "" FORCE)
 
+# Enable x86_64 SIMD (AVX2 + FMA + F16C + SSE4.2) for Android x86_64 emulators/devices
+# so ggml-cpu doesn't fall back to pure scalar C (~10x-20x faster prompt eval & generation).
+if(ANDROID_ABI STREQUAL "x86_64")
+    set(GGML_SSE42 ON CACHE BOOL "" FORCE)
+    set(GGML_AVX   ON CACHE BOOL "" FORCE)
+    set(GGML_AVX2  ON CACHE BOOL "" FORCE)
+    set(GGML_FMA   ON CACHE BOOL "" FORCE)
+    set(GGML_F16C  ON CACHE BOOL "" FORCE)
+endif()
+
+# Force -O3 -DNDEBUG for C and C++ (including ggml's C quantization/matmul kernels)
+# even in Android Debug APK builds so local GGUF inference isn't 20x-50x slower at -O0.
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -DNDEBUG")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -DNDEBUG")
+set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG")
+set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG")
+
 # 2. Out-of-tree source directories REQUIRE an explicit binary output directory
 add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama_build")
 

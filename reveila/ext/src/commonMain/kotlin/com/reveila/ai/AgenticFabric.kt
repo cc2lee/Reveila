@@ -299,10 +299,35 @@ open class AgenticFabric : SystemComponent() {
         return AgentInstruction.normalizeUserId(candidate)
     }
 
+    private fun isMobileHost(): Boolean {
+        val osName = PlatformSystem.getOsInfo().name.lowercase()
+        val vmName = PlatformSystem.getProperty("java.vm.name")?.lowercase().orEmpty()
+        val runtimeName = PlatformSystem.getProperty("java.runtime.name")?.lowercase().orEmpty()
+        return osName.contains("android") ||
+            osName.contains("ios") ||
+            vmName.contains("dalvik") ||
+            runtimeName.contains("android")
+    }
+
+    private fun resolvePlatformResponseStyleConstraint(
+        isOnDevice: Boolean,
+        isSmallLocal: Boolean
+    ): String {
+        return when {
+            isMobileHost() && (isOnDevice || isSmallLocal) ->
+                "Target device: mobile phone (on-device model). Keep responses concise and scannable for a phone screen (~100-180 words or 3-5 short bullet points) without repetition, unless the user explicitly asks for more detail."
+            isMobileHost() ->
+                "Target device: mobile phone. Format responses cleanly and concisely for a phone screen using short paragraphs or bullet points, unless the user explicitly asks for an in-depth explanation."
+            else ->
+                "Target device: desktop. Match detail to the question—give direct, brief answers for simple factual queries, and use structured summaries, tables, or code blocks when helpful for complex requests."
+        }
+    }
+
     private fun buildEffectiveConstraints(
         baseConstraint: String?,
         session: AgentSession?,
-        isSmallLocal: Boolean = false
+        isSmallLocal: Boolean = false,
+        isOnDevice: Boolean = isSmallLocal
     ): String? {
         val tenantId = resolveTenantId(session)
         val userId = resolveUserId(session)
@@ -313,8 +338,13 @@ open class AgenticFabric : SystemComponent() {
             spaceId = session?.spaceId,
             maxChars = charBudget
         )
+        val platformStyle = resolvePlatformResponseStyleConstraint(
+            isOnDevice = isOnDevice,
+            isSmallLocal = isSmallLocal
+        )
         val parts = listOfNotNull(
             baseConstraint?.trim()?.takeIf { it.isNotEmpty() },
+            platformStyle,
             standing?.trim()?.takeIf { it.isNotEmpty() }
         )
         return if (parts.isEmpty()) null else parts.joinToString("\n\n")
@@ -537,7 +567,8 @@ open class AgenticFabric : SystemComponent() {
         val streamingConstraints = buildEffectiveConstraints(
             baseConstraint = null,
             session = session,
-            isSmallLocal = PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome)
+            isSmallLocal = PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome),
+            isOnDevice = true
         )
         val rendered = Prompt.buildSystemPrompt(
             role = "Aegin, a sovereign on-device AI assistant in the '$activeSpaceName' Space",
@@ -2374,7 +2405,8 @@ open class AgenticFabric : SystemComponent() {
         val effectiveConstraints = buildEffectiveConstraints(
             baseConstraint = "Always follow governance policy boundaries and preserve confidentiality.",
             session = session,
-            isSmallLocal = isOnDevice && PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome)
+            isSmallLocal = isOnDevice && PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome),
+            isOnDevice = isOnDevice
         )
         val renderedPrompt = Prompt.buildSystemPrompt(
             role = "Reveila Sovereign AI Agent (Space: ${session.spaceName})",
