@@ -103,6 +103,7 @@ import com.reveila.aegin.ui.theme.AeginOrbAvatar
 import com.reveila.aegin.ui.theme.AeginPillButton
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
+import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 import com.reveila.aegin.ui.theme.LocalAeginTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -135,9 +136,12 @@ fun HomeScreen(
     activeSpaceName: String = "Assistant",
     onSelectSpace: (String, String) -> Unit = { _, _ -> },
     initialPrompt: String? = null,
-    onConsumedInitialPrompt: () -> Unit = {}
+    onConsumedInitialPrompt: () -> Unit = {},
+    requestedToolWindow: ActiveLargeToolWindow? = null,
+    onConsumedRequestedToolWindow: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
+    val windowSizeClass = LocalAeginWindowSizeClass.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val mascotController = LocalAeginMascotController.current
@@ -155,6 +159,7 @@ fun HomeScreen(
     var clusterToggleRequested by remember { mutableStateOf(false) }
     var isAutoReady by remember { mutableStateOf(false) }
     var cloudProviderName by remember { mutableStateOf("") }
+    var cloudProviderIsSelfHosted by remember { mutableStateOf(false) }
     var isStatusExpanded by remember { mutableStateOf(false) }
     var isMenuExpanded by remember { mutableStateOf(false) }
     var activeProcessNote by remember { mutableStateOf("Idle • Checking configured AI models...") }
@@ -164,9 +169,20 @@ fun HomeScreen(
     var activeLargeWindow by remember { mutableStateOf(ActiveLargeToolWindow.NONE) }
     var isAuthorizingTool by remember { mutableStateOf(false) }
 
+    LaunchedEffect(requestedToolWindow) {
+        if (requestedToolWindow != null && requestedToolWindow != ActiveLargeToolWindow.NONE) {
+            isMenuExpanded = false
+            isStatusExpanded = false
+            activeLargeWindow = requestedToolWindow
+            toolSnapshot = AeginBridge.getToolActivitySnapshot()
+            onConsumedRequestedToolWindow()
+        }
+    }
+
     val isAutoMode = activeSelection == "AUTO"
     val isLocalMode = activeSelection == "LOCAL"
     val isCloudMode = activeSelection == "CLOUD"
+    val externalModeTitle = if (cloudProviderIsSelfHosted) "Self-Hosted" else "Cloud"
     val isClusterMode = activeSelection == "CLUSTER"
     val hasNoActiveModel = activeSelection == "NONE"
 
@@ -358,11 +374,15 @@ fun HomeScreen(
                 clusterReady -> "CLUSTER"
                 else -> "NONE"
             }
+            cloudProviderIsSelfHosted = configuredExternals
+                .firstOrNull { it.first.name.equals(cloudProviderName, ignoreCase = true) }
+                ?.first?.type?.equals("Self-Hosted", ignoreCase = true) == true
+            val resolvedExternalTitle = if (cloudProviderIsSelfHosted) "Self-Hosted" else "Cloud"
 
             activeProcessNote = when (activeSelection) {
                 "AUTO" -> "Auto • Smart routing ready"
                 "LOCAL" -> "On-Device • Private offline AI ready"
-                "CLOUD" -> "Cloud • $cloudProviderName ready"
+                "CLOUD" -> "$resolvedExternalTitle • $cloudProviderName ready"
                 "CLUSTER" -> "Cluster • Connected to Lead (${clusterStatus?.leaderUrl?.removePrefix("http://")?.removePrefix("https://").orEmpty()})"
                 else -> "No AI model configured — open Studio Configuration or join a Cluster"
             }
@@ -373,6 +393,7 @@ fun HomeScreen(
             isClusterPairedReady = false
             isAutoReady = false
             cloudProviderName = ""
+            cloudProviderIsSelfHosted = false
             activeSelection = "NONE"
             refreshMainGreetingCard()
         }
@@ -418,7 +439,7 @@ fun HomeScreen(
                     activeSelection = "CLOUD"
                     targetProvider = cloudProviderName
                     modeKey = "cloud"
-                    modeLabel = "Cloud ($cloudProviderName)"
+                    modeLabel = "$externalModeTitle ($cloudProviderName)"
                     modeBadgeLabel = cloudProviderName
                 }
             }
@@ -1087,7 +1108,7 @@ fun HomeScreen(
                         isAutoMode -> "Auto"
                         isLocalMode -> "Local"
                         isClusterMode -> "Cluster"
-                        isCloudMode -> cloudProviderName.ifBlank { "Cloud" }
+                        isCloudMode -> cloudProviderName.ifBlank { externalModeTitle }
                         else -> "No AI Model"
                     },
                     color = when {
@@ -1155,28 +1176,30 @@ fun HomeScreen(
                     )
                 }
 
-                // Sandwich Menu Button (Spaces, Studio & Settings, Privacy & Safety)
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (isMenuExpanded) theme.cyan.copy(alpha = 0.16f) else theme.card)
-                        .border(
-                            width = 1.dp,
-                            color = if (isMenuExpanded) theme.cyan else theme.glassBorder,
-                            shape = CircleShape
+                // Sandwich Menu Button (Compact/Mobile only; wide screens use the persistent left sidebar)
+                if (!windowSizeClass.hasPersistentNavChrome) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isMenuExpanded) theme.cyan.copy(alpha = 0.16f) else theme.card)
+                            .border(
+                                width = 1.dp,
+                                color = if (isMenuExpanded) theme.cyan else theme.glassBorder,
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                isStatusExpanded = false
+                                isMenuExpanded = !isMenuExpanded
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.MENU,
+                            tint = if (isMenuExpanded) theme.cyan else theme.text,
+                            size = 16.dp
                         )
-                        .clickable {
-                            isStatusExpanded = false
-                            isMenuExpanded = !isMenuExpanded
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AeginVectorIcon(
-                        type = AeginIconType.MENU,
-                        tint = if (isMenuExpanded) theme.cyan else theme.text,
-                        size = 16.dp
-                    )
+                    }
                 }
             }
         }
@@ -2063,7 +2086,7 @@ fun HomeScreen(
 
                         IntelligenceLayerTile(
                             icon = AeginIconType.CLOUD,
-                            title = "Cloud",
+                            title = externalModeTitle,
                             subtitle = if (isCloudReady && cloudProviderName.isNotBlank()) cloudProviderName else "Not configured",
                             accentColor = theme.cyan,
                             selected = isCloudMode && isCloudReady,

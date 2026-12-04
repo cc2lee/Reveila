@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -3865,6 +3867,7 @@ private fun EditProviderDialog(
                         }
                     }
                 } else {
+                    var modelDropdownExpanded by remember { mutableStateOf(false) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3877,18 +3880,60 @@ private fun EditProviderDialog(
                             singleLine = true
                         )
                         if (editData.modelOptions.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(theme.border)
-                                    .clickable {
-                                        val idx = editData.modelOptions.indexOf(editData.model)
-                                        val next = editData.modelOptions[(idx + 1) % editData.modelOptions.size]
-                                        onEditDataChange(editData.copy(model = next))
+                            Box {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(theme.border)
+                                        .clickable { modelDropdownExpanded = true }
+                                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Select ▾",
+                                        color = theme.text,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = modelDropdownExpanded,
+                                    onDismissRequest = { modelDropdownExpanded = false },
+                                    modifier = Modifier.background(theme.card)
+                                ) {
+                                    editData.modelOptions.forEach { option ->
+                                        val isCurrent = option == editData.model
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = option,
+                                                        color = if (isCurrent) theme.primary else theme.text,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                    if (isCurrent) {
+                                                        Text(
+                                                            text = "✓",
+                                                            color = theme.primary,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onClick = {
+                                                onEditDataChange(editData.copy(model = option))
+                                                modelDropdownExpanded = false
+                                            }
+                                        )
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 12.dp)
-                            ) {
-                                Text("Cycle", color = theme.text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }

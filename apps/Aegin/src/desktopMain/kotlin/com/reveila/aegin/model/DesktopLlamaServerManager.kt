@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import com.reveila.util.json.JsonUtil
 
@@ -218,8 +219,8 @@ class DesktopLlamaServerManager(
 
         val assetMatchers: List<List<String>> = when {
             isWin && isArm -> listOf(
-                listOf("win", "arm64", ".zip"),
-                listOf("win", "cpu", "arm64", ".zip")
+                listOf("win", "cpu", "arm64", ".zip"),
+                listOf("win", "arm64", ".zip")
             )
             isWin -> listOf(
                 listOf("win", "cpu", "x64", ".zip"),
@@ -227,25 +228,33 @@ class DesktopLlamaServerManager(
                 listOf("win", "x64", ".zip")
             )
             isMac && isArm -> listOf(
+                listOf("macos", "arm64", ".tar.gz"),
                 listOf("macos", "arm64", ".zip")
             )
             isMac -> listOf(
+                listOf("macos", "x64", ".tar.gz"),
                 listOf("macos", "x64", ".zip")
             )
+            isArm -> listOf(
+                listOf("ubuntu", "arm64", ".tar.gz"),
+                listOf("linux", "arm64", ".tar.gz"),
+                listOf("ubuntu", "arm64", ".zip")
+            )
             else -> listOf(
+                listOf("ubuntu", "x64", ".tar.gz"),
+                listOf("linux", "x64", ".tar.gz"),
                 listOf("ubuntu", "x64", ".zip"),
                 listOf("linux", "x64", ".zip")
             )
         }
 
         val binDir = File(systemHome, "bin").apply { mkdirs() }
-        val tempZip = File(systemHome, "temp/llama-server-download.zip").apply {
-            parentFile?.mkdirs()
-            if (exists()) delete()
-        }
+        var tempArchive: File? = null
 
         return try {
-            val apiConn = URI.create("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+            // Query recent releases (not /releases/latest) because ggml-org/llama.cpp publishes
+            // prebuilt bXXXX binary builds as prereleases, while /releases/latest may only carry metadata.
+            val apiConn = URI.create("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
                 .toURL().openConnection() as HttpURLConnection
             apiConn.requestMethod = "GET"
             apiConn.connectTimeout = 10_000
@@ -256,30 +265,45 @@ class DesktopLlamaServerManager(
             if (apiCode !in 200..299) {
                 return false to "Could not reach llama.cpp releases (HTTP $apiCode)."
             }
-            val releaseJson = apiConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val releasesJson = apiConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             apiConn.disconnect()
 
-            val root = JsonUtil.parseJsonStringToMap(releaseJson)
-            val assets = (root["assets"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+            val releases = JsonUtil.parseJsonStringToList(releasesJson)
+            val excludedTokens = listOf(
+                "cudart", "cuda", "sycl", "hip", "rocm", "openvino", "opencl", "s390x", "zdnn", "snapdragon"
+            )
             var chosenUrl: String? = null
             var chosenName = ""
-            for (tokens in assetMatchers) {
-                val match = assets.firstOrNull { asset ->
-                    val name = asset["name"]?.toString()?.lowercase().orEmpty()
-                    tokens.all { tok -> name.contains(tok) } &&
-                        !name.contains("cudart") &&
-                        !name.contains("sycl") &&
-                        !name.contains("hip")
-                }
-                val url = match?.get("browser_download_url")?.toString()?.trim()
-                if (!url.isNullOrBlank()) {
-                    chosenUrl = url
-                    chosenName = match["name"]?.toString().orEmpty()
-                    break
+            releaseLoop@ for (release in releases) {
+                if (release["draft"] == true) continue
+                val assets = (release["assets"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+                if (assets.isEmpty()) continue
+                for (tokens in assetMatchers) {
+                    val match = assets.firstOrNull { asset ->
+                        val name = asset["name"]?.toString()?.lowercase().orEmpty()
+                        tokens.all { tok -> name.contains(tok) } &&
+                            excludedTokens.none { ex -> !tokens.contains(ex) && name.contains(ex) } &&
+                            (tokens.contains("vulkan") || !name.contains("vulkan"))
+                    }
+                    val url = match?.get("browser_download_url")?.toString()?.trim()
+                    if (!url.isNullOrBlank()) {
+                        chosenUrl = url
+                        chosenName = match["name"]?.toString().orEmpty()
+                        break@releaseLoop
+                    }
                 }
             }
             if (chosenUrl == null) {
                 return false to "No prebuilt llama-server archive found for this OS/architecture ($osName / $arch)."
+            }
+
+            val isTarGz = chosenName.lowercase().endsWith(".tar.gz") || chosenName.lowercase().endsWith(".tgz")
+            tempArchive = File(
+                systemHome,
+                if (isTarGz) "temp/llama-server-download.tar.gz" else "temp/llama-server-download.zip"
+            ).apply {
+                parentFile?.mkdirs()
+                if (exists()) delete()
             }
 
             val dlConn = URI.create(chosenUrl).toURL().openConnection() as HttpURLConnection
@@ -294,7 +318,7 @@ class DesktopLlamaServerManager(
                 return false to "Download failed for $chosenName (HTTP $dlCode)."
             }
             dlConn.inputStream.use { input ->
-                FileOutputStream(tempZip).use { output ->
+                FileOutputStream(tempArchive).use { output ->
                     val buf = ByteArray(32 * 1024)
                     while (true) {
                         val n = input.read(buf)
@@ -305,45 +329,134 @@ class DesktopLlamaServerManager(
             }
             dlConn.disconnect()
 
-            var extractedServer = false
-            ZipInputStream(tempZip.inputStream()).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (!entry.isDirectory) {
-                        val baseName = entry.name.substringAfterLast('/').substringAfterLast('\\')
-                        val lower = baseName.lowercase()
-                        val isServerBin = lower == "llama-server.exe" || lower == "llama-server"
-                        val isSharedLib = lower.endsWith(".dll") || lower.endsWith(".dylib") ||
-                            lower.endsWith(".so") || lower.contains(".so.")
-                        if (isServerBin || isSharedLib) {
-                            val outFile = File(binDir, baseName)
-                            FileOutputStream(outFile).use { fos ->
-                                val buf = ByteArray(16 * 1024)
-                                while (true) {
-                                    val n = zis.read(buf)
-                                    if (n < 0) break
-                                    fos.write(buf, 0, n)
-                                }
-                            }
-                            if (isServerBin) {
-                                outFile.setExecutable(true, false)
-                                extractedServer = true
-                            }
-                        }
-                    }
-                    zis.closeEntry()
-                }
+            val extractedServer = if (isTarGz) {
+                extractTarGz(tempArchive, binDir)
+            } else {
+                extractZip(tempArchive, binDir)
             }
-            tempZip.delete()
+            tempArchive.delete()
 
             if (!extractedServer || findExecutable(systemHome) == null) {
                 return false to "Archive '$chosenName' did not contain a runnable llama-server binary."
             }
             true to "Installed local AI runtime ($chosenName) successfully. You can now download an offline model."
         } catch (e: Exception) {
-            tempZip.delete()
+            tempArchive?.delete()
             false to "Failed to install local AI runtime: ${e.message ?: "unknown error"}"
         }
+    }
+
+    private fun extractZip(archive: File, binDir: File): Boolean {
+        var extractedServer = false
+        ZipInputStream(archive.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (!entry.isDirectory) {
+                    val baseName = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                    val lower = baseName.lowercase()
+                    val isServerBin = lower == "llama-server.exe" || lower == "llama-server"
+                    val isSharedLib = lower.endsWith(".dll") || lower.endsWith(".dylib") ||
+                        lower.endsWith(".so") || lower.contains(".so.")
+                    if (isServerBin || isSharedLib) {
+                        val outFile = File(binDir, baseName)
+                        FileOutputStream(outFile).use { fos ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n < 0) break
+                                fos.write(buf, 0, n)
+                            }
+                        }
+                        if (isServerBin) {
+                            outFile.setExecutable(true, false)
+                            extractedServer = true
+                        }
+                    }
+                }
+                zis.closeEntry()
+            }
+        }
+        return extractedServer
+    }
+
+    private fun extractTarGz(archive: File, binDir: File): Boolean {
+        var extractedServer = false
+        GZIPInputStream(archive.inputStream().buffered()).use { gzis ->
+            val header = ByteArray(512)
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                if (!readFully(gzis, header, 512)) break
+                if (header.all { it == 0.toByte() }) break
+
+                val name = readNullTerminatedAscii(header, 0, 100)
+                val sizeStr = readNullTerminatedAscii(header, 124, 12).trim()
+                val size = sizeStr.toLongOrNull(8) ?: 0L
+                val typeFlag = header[156].toInt().toChar()
+                val isRegularFile = typeFlag == '0' || typeFlag == '\u0000'
+
+                val baseName = name.substringAfterLast('/').substringAfterLast('\\')
+                val lower = baseName.lowercase()
+                val isServerBin = isRegularFile && (lower == "llama-server.exe" || lower == "llama-server")
+                val isSharedLib = isRegularFile && (lower.endsWith(".dll") || lower.endsWith(".dylib") ||
+                    lower.endsWith(".so") || lower.contains(".so."))
+
+                if (isServerBin || isSharedLib) {
+                    val outFile = File(binDir, baseName)
+                    FileOutputStream(outFile).use { fos ->
+                        var remaining = size
+                        while (remaining > 0L) {
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val n = gzis.read(buf, 0, toRead)
+                            if (n < 0) break
+                            fos.write(buf, 0, n)
+                            remaining -= n
+                        }
+                    }
+                    if (isServerBin) {
+                        outFile.setExecutable(true, false)
+                        extractedServer = true
+                    }
+                } else if (size > 0L) {
+                    skipFully(gzis, size)
+                }
+
+                val padding = ((512L - (size % 512L)) % 512L)
+                if (padding > 0L) {
+                    skipFully(gzis, padding)
+                }
+            }
+        }
+        return extractedServer
+    }
+
+    private fun readFully(input: java.io.InputStream, dest: ByteArray, length: Int): Boolean {
+        var offset = 0
+        while (offset < length) {
+            val n = input.read(dest, offset, length - offset)
+            if (n < 0) return false
+            offset += n
+        }
+        return true
+    }
+
+    private fun skipFully(input: java.io.InputStream, bytes: Long) {
+        var remaining = bytes
+        val sink = ByteArray(8192)
+        while (remaining > 0L) {
+            val toRead = minOf(sink.size.toLong(), remaining).toInt()
+            val n = input.read(sink, 0, toRead)
+            if (n < 0) break
+            remaining -= n
+        }
+    }
+
+    private fun readNullTerminatedAscii(bytes: ByteArray, offset: Int, maxLen: Int): String {
+        var end = offset
+        val limit = minOf(bytes.size, offset + maxLen)
+        while (end < limit && bytes[end] != 0.toByte()) {
+            end++
+        }
+        return String(bytes, offset, end - offset, Charsets.UTF_8)
     }
 
     private fun stopLocked() {

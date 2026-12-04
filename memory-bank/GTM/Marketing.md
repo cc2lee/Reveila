@@ -29,6 +29,9 @@
 * **High-Impact Executive Pitch:**
   > Built for limitless scale, Reveila and its cross-platform Aegin companion unite into an AI-native, cloud-ready Business OS fabric that powers intelligent applications from a single device to a global enterprise fleet.
 
+* **Aegin Product Positioning (One-Liner):**
+  > Aegin is a full sovereign AI workspace & agent studio that comes with Knowledge Vault, autonomous tasks, multi-model routing (on-device + self-hosted + cloud), and a tool/browser ecosystem that can be extended with specialized plugins.
+
 * **30-Second Pitch (Personal / Power User):**
   > Most AI apps lock you into one cloud vendor, charge frontier prices for simple tasks, and die the moment you lose signal. **Aegin (powered by Reveila-Suite)** puts you back in control: run private on-device AI offline, automatically route each task to the best performance-cost model (free local GGUF or the right cloud specialist for Vision, Audio, Video, Image Gen, and Reasoning), install community-built plugins like an app store under your own local security perimeter, and scale effortlessly from your phone to a paired Desktop GPU and chat apps like WhatsApp or Microsoft Teams.
 

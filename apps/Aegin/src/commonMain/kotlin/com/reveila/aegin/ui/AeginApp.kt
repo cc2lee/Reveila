@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.bridge.SpaceThreadSummary
+import com.reveila.aegin.ui.components.ActiveLargeToolWindow
 import com.reveila.aegin.ui.mascot.AeginMascotController
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
 import com.reveila.aegin.ui.screens.HomeScreen
@@ -104,6 +105,7 @@ fun AeginApp(
     var activeSpaceName by remember { mutableStateOf("Assistant") }
     var pendingSpacePrompt by remember { mutableStateOf<String?>(null) }
     var pendingTaskDraftPrompt by remember { mutableStateOf<String?>(null) }
+    var pendingToolWindow by remember { mutableStateOf<ActiveLargeToolWindow?>(null) }
 
     // Load brand presets & tokens from composeResources/files/app_theme.json unless overridden
     LaunchedEffect(themeJsonOverride) {
@@ -221,6 +223,10 @@ fun AeginApp(
                             onToggleTheme = {
                                 userChangedMode = true
                                 isDark = !isDark
+                            },
+                            onOpenToolWindow = { target ->
+                                pendingToolWindow = target
+                                currentRoute = AeginRoute.HOME
                             }
                         )
                         Box(
@@ -260,7 +266,9 @@ fun AeginApp(
                                     activeSpaceName = sname
                                 },
                                 initialPrompt = pendingSpacePrompt,
-                                onConsumedInitialPrompt = { pendingSpacePrompt = null }
+                                onConsumedInitialPrompt = { pendingSpacePrompt = null },
+                                requestedToolWindow = pendingToolWindow,
+                                onConsumedRequestedToolWindow = { pendingToolWindow = null }
                             )
                             AeginRoute.SPACES -> SpacesScreen(
                                 activeSpaceId = activeSpaceId,
@@ -350,7 +358,8 @@ private fun AeginAdaptiveNavSidebar(
     spaces: List<SpaceThreadSummary>,
     onSelectRoute: (AeginRoute) -> Unit,
     onSelectSpace: (spaceId: String, spaceName: String) -> Unit,
-    onToggleTheme: () -> Unit
+    onToggleTheme: () -> Unit,
+    onOpenToolWindow: (ActiveLargeToolWindow) -> Unit
 ) {
     val theme = LocalAeginColors.current
     val isExpanded = sizeClass.isExpanded
@@ -362,7 +371,7 @@ private fun AeginAdaptiveNavSidebar(
             Triple(AeginRoute.HOME, "Assistant", AeginIconType.CHAT),
             Triple(AeginRoute.SPACES, "Spaces", AeginIconType.SPACES),
             Triple(AeginRoute.TASKS, "Tasks", AeginIconType.BOLT),
-            Triple(AeginRoute.SETTINGS, "Studio", AeginIconType.SETTINGS)
+            Triple(AeginRoute.SETTINGS, "Settings", AeginIconType.SETTINGS)
         )
     }
 
@@ -542,7 +551,7 @@ private fun AeginAdaptiveNavSidebar(
             Spacer(Modifier.weight(1f))
         }
 
-        // Bottom Utility Actions: Security + Theme Toggle
+        // Bottom Utility Actions: Live Tools (Web / Shell / Files) + Privacy & Safety + Theme Toggle
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -552,6 +561,37 @@ private fun AeginAdaptiveNavSidebar(
         Spacer(Modifier.height(4.dp))
 
         if (isExpanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "🌐 Web" to ActiveLargeToolWindow.BROWSER,
+                    ">_ Shell" to ActiveLargeToolWindow.TERMINAL,
+                    "⬇️ Files" to ActiveLargeToolWindow.DOWNLOADS
+                ).forEach { (label, winTarget) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(theme.inputBg)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { onOpenToolWindow(winTarget) }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = theme.text,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -571,11 +611,12 @@ private fun AeginAdaptiveNavSidebar(
                     size = 15.dp
                 )
                 Text(
-                    text = "Security",
-                    color = theme.subText,
+                    text = "Privacy & Safety",
+                    color = if (currentRoute == AeginRoute.SECURITY_MODAL) theme.text else theme.subText,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    fontWeight = if (currentRoute == AeginRoute.SECURITY_MODAL) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(
@@ -601,6 +642,30 @@ private fun AeginAdaptiveNavSidebar(
                 )
             }
         } else {
+            listOf(
+                "Web" to ActiveLargeToolWindow.BROWSER,
+                "Shell" to ActiveLargeToolWindow.TERMINAL,
+                "Files" to ActiveLargeToolWindow.DOWNLOADS
+            ).forEach { (label, winTarget) ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(theme.inputBg)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(8.dp))
+                        .clickable { onOpenToolWindow(winTarget) }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = theme.text,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
