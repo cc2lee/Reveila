@@ -16,11 +16,14 @@ actual object PlatformEmailTransport {
         password: String
     ): Pair<Boolean, String> = false to "IMAP transport is only supported on JVM and Android."
 
-    actual fun fetchUnreadImap(
+    actual fun fetchPendingImap(
         imapHostPort: String,
         username: String,
         password: String,
         allowedSenders: Set<String>,
+        subjectPrefix: String,
+        lastProcessedUid: Long,
+        lastUidValidity: Long,
         maxMessages: Int
-    ): Pair<List<InboundEmailMessage>, String?> = emptyList<InboundEmailMessage>() to "IMAP transport is only supported on JVM and Android."
+    ): ImapPollResult = ImapPollResult(error = "IMAP transport is only supported on JVM and Android.")
 }

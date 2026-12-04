@@ -2252,7 +2252,8 @@ object AeginBridge {
                 ChatConnectorField("imapHost", "IMAP Server (host:port — optional two-way chat)", "text", false, false, "imap.gmail.com:993"),
                 ChatConnectorField("username", "Username / Email Address", "text", true, false, "you@gmail.com"),
                 ChatConnectorField("password", "Password / App Password", "password", true, true, "Paste email password or 16-char App Password"),
-                ChatConnectorField("allowedSender", "Allowed Sender / Recipient Email(s)", "text", true, false, "you@gmail.com (comma-separated allowlist)")
+                ChatConnectorField("allowedSender", "Allowed Sender / Recipient Email(s)", "text", true, false, "you@gmail.com (comma-separated allowlist)"),
+                ChatConnectorField("filterSubject", "Filter Subject Prefix (blank for dedicated inbox)", "text", false, false, "Aegin Prompt:", "Aegin Prompt:")
             )
         )
     )

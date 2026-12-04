@@ -2011,7 +2011,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 try {
                     val smProxy = context?.getProxy("SecretManager")
                     if (smProxy != null) {
-                        smProxy.invoke("setSecret", arrayOf(secretKey, rawValue))
+                        smProxy.invoke("storeSecret", arrayOf(secretKey, rawValue))
                         true
                     } else {
                         false
@@ -2069,7 +2069,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 username = username,
                 password = password,
                 recipients = recipients,
-                subject = "[Aegin] Email Connector Test",
+                subject = "Aegin Response: Email Connector Test",
                 body = "Your Aegin Email (SMTP / IMAP) connector is configured and working.\n" +
                     if (imapHost.isNotBlank()) "IMAP two-way polling is configured for $imapHost." else "Configure IMAP Host anytime to enable two-way email chat."
             )
@@ -2112,6 +2112,46 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
     }
 
     private var lastEmailPollMs: Long = 0L
+    private var emailStateLoaded: Boolean = false
+    private var lastProcessedImapUid: Long = 0L
+    private var lastImapUidValidity: Long = 0L
+
+    private fun resolveEmailStatePath(): String? {
+        val home = context?.properties?.getProperty("system.home")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return PlatformFileSystem().resolve(home, "data/email-connector-state.json")
+    }
+
+    private fun ensureEmailStateLoaded() {
+        if (emailStateLoaded) return
+        emailStateLoaded = true
+        val path = resolveEmailStatePath() ?: return
+        val fs = PlatformFileSystem()
+        if (!fs.exists(path)) return
+        try {
+            val raw = fs.readText(path)
+            if (raw.isBlank()) return
+            val map = JsonUtil.parseJsonStringToMap(raw)
+            lastProcessedImapUid = (map["lastProcessedUid"] as? Number)?.toLong() ?: 0L
+            lastImapUidValidity = (map["uidValidity"] as? Number)?.toLong() ?: 0L
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveEmailState() {
+        val path = resolveEmailStatePath() ?: return
+        val fs = PlatformFileSystem()
+        try {
+            val parent = path.substringBeforeLast('/').substringBeforeLast('\\')
+            if (parent.isNotBlank()) fs.createDirectories(parent)
+            val payload = mapOf(
+                "lastProcessedUid" to lastProcessedImapUid,
+                "uidValidity" to lastImapUidValidity,
+                "updatedAt" to PlatformSystem.currentTimeMillis()
+            )
+            fs.writeText(path, JsonUtil.toPrettyJsonString(payload), append = false)
+        } catch (_: Exception) {
+        }
+    }
 
     private fun resolveConnectorSecret(rawValue: String): String {
         val trimmed = rawValue.trim()
@@ -2127,7 +2167,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
 
     private fun pollInboundEmailConnectorIfEnabled() {
         val now = PlatformSystem.currentTimeMillis()
-        if (now - lastEmailPollMs < 30_000L) return
+        if (now - lastEmailPollMs < 15_000L) return
         lastEmailPollMs = now
 
         val emailSpec = try {
@@ -2144,44 +2184,69 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val password = resolveConnectorSecret(emailSpec.values["password"].orEmpty())
         if (imapHost.isBlank() || smtpHost.isBlank() || username.isBlank() || password.isBlank()) return
 
+        ensureEmailStateLoaded()
+
         val allowedSenders = (emailSpec.values["allowedSender"] ?: "")
             .split(",", ";")
             .map { it.trim().lowercase() }
             .filter { it.contains("@") }
             .toSet()
+        val filterSubject = emailSpec.values["filterSubject"]?.trim().orEmpty()
 
-        val (unread, err) = com.reveila.channels.PlatformEmailTransport.fetchUnreadImap(
+        val pollResult = com.reveila.channels.PlatformEmailTransport.fetchPendingImap(
             imapHostPort = imapHost,
             username = username,
             password = password,
             allowedSenders = allowedSenders,
+            subjectPrefix = filterSubject,
+            lastProcessedUid = lastProcessedImapUid,
+            lastUidValidity = lastImapUidValidity,
             maxMessages = 3
         )
-        if (err != null) {
-            logger.warning("[EmailConnector] IMAP poll warning: $err")
+        if (pollResult.error != null) {
+            logger.warning("[EmailConnector] IMAP poll warning: ${pollResult.error}")
             return
         }
-        if (unread.isEmpty()) return
+        if (pollResult.highestSeenUid > lastProcessedImapUid ||
+            (pollResult.uidValidity > 0L && pollResult.uidValidity != lastImapUidValidity)
+        ) {
+            lastProcessedImapUid = pollResult.highestSeenUid
+            if (pollResult.uidValidity > 0L) {
+                lastImapUidValidity = pollResult.uidValidity
+            }
+            saveEmailState()
+        }
+        val pending = pollResult.messages
+        if (pending.isEmpty()) return
 
+        logger.info("[EmailConnector] Retrieved ${pending.size} matching email(s) via IMAP UID tracking (lastUid=$lastProcessedImapUid).")
         val fabricProxy = context?.getProxy("AgenticFabric") ?: return
-        for (msg in unread) {
+        for (msg in pending) {
             try {
-                val prompt = "Email from ${msg.fromAddress} (Subject: ${msg.subject}):\n\n${msg.body}"
+                var topic = msg.subject.trim()
+                while (topic.startsWith("Re:", ignoreCase = true) || topic.startsWith("Fwd:", ignoreCase = true)) {
+                    topic = topic.substringAfter(":").trim()
+                }
+                if (topic.startsWith("Aegin Response:", ignoreCase = true)) {
+                    topic = topic.substring("Aegin Response:".length).trim()
+                }
+                if (filterSubject.isNotEmpty() && topic.startsWith(filterSubject, ignoreCase = true)) {
+                    topic = topic.substring(filterSubject.length).trim().trimStart(':').trim()
+                }
+                val cleanTopic = topic.ifBlank { "Email" }
+
+                val prompt = "Email from ${msg.fromAddress} (Topic: $cleanTopic):\n\n${msg.body}"
                 val rawResp = fabricProxy.invoke(
                     "askAgentInSpace",
-                    arrayOf<Any?>(prompt, "email", "Email", "", "auto")
+                    arrayOf<Any?>(prompt, "email", "Email", "", "", "auto")
                 )
                 val answer = when (rawResp) {
                     is Map<*, *> -> rawResp["answer"]?.toString()
                     else -> rawResp?.toString()
                 }?.trim().orEmpty().ifBlank { "I received your email and processed your request." }
 
-                val replySubject = if (msg.subject.startsWith("Re:", ignoreCase = true)) {
-                    "[Aegin] ${msg.subject}"
-                } else {
-                    "Re: [Aegin] ${msg.subject}"
-                }
-                com.reveila.channels.PlatformEmailTransport.sendSmtp(
+                val replySubject = "Aegin Response: $cleanTopic"
+                val (sentOk, sentMsg) = com.reveila.channels.PlatformEmailTransport.sendSmtp(
                     smtpHostPort = smtpHost,
                     username = username,
                     password = password,
@@ -2189,6 +2254,11 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     subject = replySubject,
                     body = answer
                 )
+                if (sentOk) {
+                    logger.info("[EmailConnector] Replied to ${msg.fromAddress} ($replySubject): $sentMsg")
+                } else {
+                    logger.warning("[EmailConnector] Failed to send SMTP reply to ${msg.fromAddress}: $sentMsg")
+                }
             } catch (e: Exception) {
                 logger.warning("[EmailConnector] Failed to process inbound email '${msg.subject}': ${e.message}")
             }

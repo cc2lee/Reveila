@@ -103,6 +103,15 @@ class ChatConnectorRegistry(
                     required = true,
                     secret = false,
                     placeholder = "you@gmail.com (comma-separated allowlist)"
+                ),
+                ChatConnectorFieldSpec(
+                    name = "filterSubject",
+                    label = "Filter Subject Prefix (blank for dedicated inbox)",
+                    type = "text",
+                    required = false,
+                    secret = false,
+                    placeholder = "Aegin Prompt:",
+                    defaultValue = "Aegin Prompt:"
                 )
             )
         )

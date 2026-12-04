@@ -156,6 +156,7 @@ actual object PlatformEmailTransport {
             writer.write("From: $username\r\n")
             writer.write("To: ${cleanRecipients.joinToString(", ")}\r\n")
             writer.write("Subject: $safeSubject\r\n")
+            writer.write("X-Aegin-Auto-Reply: true\r\n")
             writer.write("MIME-Version: 1.0\r\n")
             writer.write("Content-Type: text/plain; charset=UTF-8\r\n")
             writer.write("\r\n")
@@ -221,18 +222,22 @@ actual object PlatformEmailTransport {
         }
     }
 
-    actual fun fetchUnreadImap(
+    actual fun fetchPendingImap(
         imapHostPort: String,
         username: String,
         password: String,
         allowedSenders: Set<String>,
+        subjectPrefix: String,
+        lastProcessedUid: Long,
+        lastUidValidity: Long,
         maxMessages: Int
-    ): Pair<List<InboundEmailMessage>, String?> {
+    ): ImapPollResult {
         val (host, port) = parseHostPort(imapHostPort, 993)
         if (host.isBlank() || username.isBlank() || password.isBlank()) {
-            return emptyList<InboundEmailMessage>() to "IMAP settings incomplete."
+            return ImapPollResult(error = "IMAP settings incomplete.")
         }
         val normalizedAllowed = allowedSenders.map { it.trim().lowercase() }.filter { it.contains("@") }.toSet()
+        val cleanSubjectPrefix = subjectPrefix.trim()
         var socket: SSLSocket? = null
         return try {
             val base = Socket()
@@ -246,38 +251,84 @@ actual object PlatformEmailTransport {
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
             val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
 
-            reader.readLine() ?: return emptyList<InboundEmailMessage>() to "IMAP closed."
+            reader.readLine() ?: return ImapPollResult(error = "IMAP closed.")
             val loginLines = sendImapCommand(reader, writer, "T1", "LOGIN \"${escapeImap(username)}\" \"${escapeImap(password)}\"")
             if (!isImapOk(loginLines, "T1")) {
-                return emptyList<InboundEmailMessage>() to "IMAP login failed."
+                return ImapPollResult(error = "IMAP login failed.")
             }
             val selLines = sendImapCommand(reader, writer, "T2", "SELECT INBOX")
             if (!isImapOk(selLines, "T2")) {
-                return emptyList<InboundEmailMessage>() to "IMAP SELECT INBOX failed."
+                return ImapPollResult(error = "IMAP SELECT INBOX failed.")
             }
 
-            val searchLines = sendImapCommand(reader, writer, "T3", "SEARCH UNSEEN")
-            val seqNums = searchLines
+            val uidValidity = extractImapLongBracketValue(selLines, "UIDVALIDITY")
+            val uidNext = extractImapLongBracketValue(selLines, "UIDNEXT")
+            val canUseUidRange = lastProcessedUid > 0L &&
+                (lastUidValidity == 0L || uidValidity == 0L || uidValidity == lastUidValidity)
+
+            val subjectFilterClause = if (cleanSubjectPrefix.isNotEmpty()) {
+                "OR SUBJECT \"${escapeImap(cleanSubjectPrefix)}\" SUBJECT \"Re: Aegin Response:\""
+            } else {
+                ""
+            }
+
+            // Use UID high-water mark + UNANSWERED so reading an email in Gmail/Outlook never prevents Aegin from processing it.
+            // On first baseline (no prior UID), search UNSEEN UNANSWERED so old historical emails are not flooded.
+            val searchCmd = buildString {
+                append("UID SEARCH ")
+                if (canUseUidRange) {
+                    append("UID ${lastProcessedUid + 1}:* UNANSWERED")
+                } else {
+                    append("UNSEEN UNANSWERED")
+                }
+                if (subjectFilterClause.isNotEmpty()) {
+                    append(" ").append(subjectFilterClause)
+                }
+            }
+
+            val searchLines = sendImapCommand(reader, writer, "T3", searchCmd)
+            val candidateUids = searchLines
                 .firstOrNull { it.startsWith("* SEARCH", ignoreCase = true) }
                 ?.substringAfter("SEARCH")
                 ?.trim()
                 ?.split(Regex("\\s+"))
-                ?.filter { it.all(Char::isDigit) && it.isNotEmpty() }
+                ?.mapNotNull { it.toLongOrNull() }
+                ?.filter { uid -> !canUseUidRange || uid > lastProcessedUid }
+                ?.sorted()
                 ?.takeLast(maxMessages.coerceIn(1, 10))
                 .orEmpty()
 
+            var highestSeenUid = maxOf(
+                if (canUseUidRange) lastProcessedUid else 0L,
+                if (uidNext > 1L) uidNext - 1L else 0L
+            )
             val results = mutableListOf<InboundEmailMessage>()
             var tagCounter = 10
-            for (seq in seqNums) {
+            for (uid in candidateUids) {
+                if (uid > highestSeenUid) highestSeenUid = uid
                 val hdrTag = "T${tagCounter++}"
-                val hdrLines = sendImapCommand(reader, writer, hdrTag, "FETCH $seq (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+                val hdrLines = sendImapCommand(reader, writer, hdrTag, "UID FETCH $uid (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT X-AEGIN-AUTO-REPLY)])")
                 val fromLine = hdrLines.firstOrNull { it.startsWith("From:", ignoreCase = true) }?.substringAfter(":")?.trim().orEmpty()
                 val subjectLine = hdrLines.firstOrNull { it.startsWith("Subject:", ignoreCase = true) }?.substringAfter(":")?.trim().orEmpty()
+                val isAeginAutoReply = hdrLines.any {
+                    it.startsWith("X-Aegin-Auto-Reply:", ignoreCase = true) && it.contains("true", ignoreCase = true)
+                }
                 val fromEmail = extractEmailAddress(fromLine).lowercase()
 
-                // Loop-prevention: ignore Aegin's own outgoing replies/alerts
-                if (subjectLine.contains("[Aegin]", ignoreCase = true) ||
-                    subjectLine.startsWith("Re: [Aegin]", ignoreCase = true)
+                // Loop-prevention: never process Aegin's own outgoing replies/alerts
+                if (isAeginAutoReply ||
+                    subjectLine.startsWith("Aegin Response:", ignoreCase = true) ||
+                    subjectLine.contains("[Aegin]", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val isReplyToAegin = subjectLine.startsWith("Re:", ignoreCase = true) && (
+                    subjectLine.contains("Aegin Response:", ignoreCase = true) ||
+                        (cleanSubjectPrefix.isNotEmpty() && subjectLine.contains(cleanSubjectPrefix, ignoreCase = true))
+                    )
+                if (cleanSubjectPrefix.isNotEmpty() &&
+                    !subjectLine.startsWith(cleanSubjectPrefix, ignoreCase = true) &&
+                    !isReplyToAegin
                 ) {
                     continue
                 }
@@ -285,14 +336,18 @@ actual object PlatformEmailTransport {
                     continue
                 }
 
-                // Fetch body (this marks the message as \Seen in INBOX so it isn't processed twice)
+                // Fetch body with BODY.PEEK so we don't unexpectedly alter Read/Unread state, then mark \Answered
                 val bodyTag = "T${tagCounter++}"
-                val bodyLines = sendImapCommand(reader, writer, bodyTag, "FETCH $seq (BODY[TEXT])")
+                val bodyLines = sendImapCommand(reader, writer, bodyTag, "UID FETCH $uid (BODY.PEEK[TEXT])")
                 val cleanBody = extractPlainBody(bodyLines, bodyTag)
                 if (cleanBody.isNotBlank() || subjectLine.isNotBlank()) {
+                    val flagTag = "T${tagCounter++}"
+                    runCatching {
+                        sendImapCommand(reader, writer, flagTag, "UID STORE $uid +FLAGS.SILENT (\\Answered)")
+                    }
                     results.add(
                         InboundEmailMessage(
-                            messageSeq = seq,
+                            uid = uid,
                             fromAddress = fromEmail.ifBlank { username },
                             subject = subjectLine.ifBlank { "Aegin Inquiry" },
                             body = cleanBody.ifBlank { subjectLine }
@@ -302,12 +357,28 @@ actual object PlatformEmailTransport {
             }
 
             runCatching { sendImapCommand(reader, writer, "T999", "LOGOUT") }
-            results to null
+            ImapPollResult(
+                messages = results,
+                highestSeenUid = highestSeenUid,
+                uidValidity = uidValidity,
+                error = null
+            )
         } catch (e: Exception) {
-            emptyList<InboundEmailMessage>() to (e.message ?: "IMAP poll failed")
+            ImapPollResult(error = e.message ?: "IMAP poll failed")
         } finally {
             runCatching { socket?.close() }
         }
+    }
+
+    private fun extractImapLongBracketValue(lines: List<String>, token: String): Long {
+        val regex = Regex("\\[$token\\s+(\\d+)\\]", RegexOption.IGNORE_CASE)
+        for (line in lines) {
+            val match = regex.find(line)
+            if (match != null) {
+                return match.groupValues[1].toLongOrNull() ?: 0L
+            }
+        }
+        return 0L
     }
 
     private fun escapeImap(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -353,7 +424,16 @@ actual object PlatformEmailTransport {
         val stripped = if (joined.contains("<html", ignoreCase = true) || joined.contains("<div", ignoreCase = true)) {
             joined.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
         } else {
-            joined
+            // Strip quoted reply history (e.g. "On ... wrote:" and "> ..." lines) so follow-ups stay crisp
+            val freshLines = mutableListOf<String>()
+            for (line in joined.lines()) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith(">")) break
+                if (trimmed.startsWith("On ", ignoreCase = true) && trimmed.endsWith("wrote:", ignoreCase = true)) break
+                if (trimmed == "--" || trimmed.startsWith("-----Original Message-----")) break
+                freshLines.add(line)
+            }
+            freshLines.joinToString("\n").trim().ifBlank { joined }
         }
         return stripped.take(4000)
     }
