@@ -1,0 +1,84 @@
+{
+  "plugin": {
+    "name": "EmailConnector",
+    "displayName": "Email (SMTP / IMAP)",
+    "type": "chat-connector",
+    "version": "1.0.0",
+    "description": "Default reference two-way chat & alert connector using SMTP (outgoing) and IMAP (incoming polling). Use this manifest as a template to build Slack, Teams, WhatsApp, Discord, or Telegram plugins.",
+    "author": "Reveila",
+    "class": "com.reveila.channels.EmailChatConnectorPlugin",
+    "hot-deploy": true,
+    "required-roles": [ "user" ],
+    "configFields": [
+      {
+        "name": "smtpHost",
+        "label": "SMTP Server (host:port)",
+        "type": "text",
+        "required": true,
+        "secret": false,
+        "placeholder": "smtp.gmail.com:587"
+      },
+      {
+        "name": "imapHost",
+        "label": "IMAP Server (host:port — optional two-way chat)",
+        "type": "text",
+        "required": false,
+        "secret": false,
+        "placeholder": "imap.gmail.com:993"
+      },
+      {
+        "name": "username",
+        "label": "Username / Email Address",
+        "type": "text",
+        "required": true,
+        "secret": false,
+        "placeholder": "you@gmail.com"
+      },
+      {
+        "name": "password",
+        "label": "Password / App Password",
+        "type": "password",
+        "required": true,
+        "secret": true,
+        "placeholder": "Paste email password or 16-char App Password"
+      },
+      {
+        "name": "allowedSender",
+        "label": "Allowed Sender / Recipient Email(s)",
+        "type": "text",
+        "required": true,
+        "secret": false,
+        "placeholder": "you@gmail.com (comma-separated allowlist)"
+      }
+    ],
+    "methods": [
+      {
+        "name": "sendMessage",
+        "description": "Sends an outbound email message via SMTP",
+        "parameters": [
+          { "name": "recipient", "type": "java.lang.String", "isRequired": true, "isSecret": false },
+          { "name": "subject", "type": "java.lang.String", "isRequired": true, "isSecret": false },
+          { "name": "body", "type": "java.lang.String", "isRequired": true, "isSecret": false }
+        ],
+        "return": "java.lang.String",
+        "required-roles": [ "user" ]
+      },
+      {
+        "name": "testConnection",
+        "description": "Tests SMTP/IMAP connectivity and credentials",
+        "parameters": [],
+        "return": "java.lang.String",
+        "required-roles": [ "user" ]
+      }
+    ],
+    "agency_perimeter": {
+      "accessScopes": [ "channels:email" ],
+      "allowedDomains": [],
+      "internetAccessBlocked": false,
+      "maxMemoryMb": 256,
+      "maxCpuCores": 1,
+      "maxExecutionSec": 30,
+      "delegationAllowed": false
+    }
+  }
+}

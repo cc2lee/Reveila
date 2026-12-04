@@ -221,6 +221,36 @@ data class ConnectionTestResult(
 )
 
 @Serializable
+data class ChatConnectorField(
+    val name: String,
+    val label: String,
+    val type: String = "text",
+    val required: Boolean = false,
+    val secret: Boolean = false,
+    val placeholder: String = "",
+    val defaultValue: String = ""
+)
+
+@Serializable
+data class ChatConnectorPluginConfig(
+    val pluginId: String,
+    val displayName: String,
+    val version: String = "1.0.0",
+    val description: String = "",
+    val author: String = "Reveila",
+    val enabled: Boolean = false,
+    val isBuiltInDefault: Boolean = false,
+    val configFields: List<ChatConnectorField> = emptyList(),
+    val values: Map<String, String> = emptyMap()
+) {
+    fun isConfigured(): Boolean {
+        val reqFields = configFields.filter { it.required }
+        if (reqFields.isEmpty()) return values.values.any { it.isNotBlank() }
+        return reqFields.all { !values[it.name].isNullOrBlank() }
+    }
+}
+
+@Serializable
 data class AlertChannelConfig(
     val id: String,
     val type: String, // "SLACK" | "MICROSOFT_TEAMS" | "EMAIL"
@@ -584,7 +614,7 @@ expect object PlatformEngineBridge {
     suspend fun verifyModelPreflight(modelSizeBytes: Long): PreflightCheckResult
     suspend fun getLocalModelCatalog(): List<LocalModelManifestEntry>
     suspend fun checkLocalModelAvailability(modelName: String): LocalModelCheckResult
-    suspend fun downloadLocalModel(modelName: String): Boolean
+    suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean = true): Boolean
     suspend fun pauseLocalModelDownload(modelName: String = "")
     suspend fun cancelLocalModelDownload(modelName: String = "")
     fun observeLocalModelDownloadState(): StateFlow<LocalModelDownloadState>
@@ -682,8 +712,8 @@ object AeginBridge {
         return PlatformEngineBridge.checkLocalModelAvailability(modelName)
     }
 
-    suspend fun downloadLocalModel(modelName: String): Boolean {
-        return PlatformEngineBridge.downloadLocalModel(modelName)
+    suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean = true): Boolean {
+        return PlatformEngineBridge.downloadLocalModel(modelName, deleteExistingModels)
     }
 
     suspend fun pauseLocalModelDownload(modelName: String = "") {
@@ -2201,6 +2231,107 @@ object AeginBridge {
             ok to msg
         } catch (e: Exception) {
             false to (e.message ?: "Failed to send test alert.")
+        }
+    }
+
+    // =========================================================================
+    // Plugin-Driven Chat Connectors (type = "chat-connector")
+    // =========================================================================
+
+    fun defaultChatConnectors(): List<ChatConnectorPluginConfig> = listOf(
+        ChatConnectorPluginConfig(
+            pluginId = "EmailConnector",
+            displayName = "Email (SMTP / IMAP)",
+            version = "1.0.0",
+            description = "Default reference two-way chat & alert connector using SMTP (outgoing) and IMAP (incoming polling).",
+            author = "Reveila",
+            enabled = false,
+            isBuiltInDefault = true,
+            configFields = listOf(
+                ChatConnectorField("smtpHost", "SMTP Server (host:port)", "text", true, false, "smtp.gmail.com:587"),
+                ChatConnectorField("imapHost", "IMAP Server (host:port — optional two-way chat)", "text", false, false, "imap.gmail.com:993"),
+                ChatConnectorField("username", "Username / Email Address", "text", true, false, "you@gmail.com"),
+                ChatConnectorField("password", "Password / App Password", "password", true, true, "Paste email password or 16-char App Password"),
+                ChatConnectorField("allowedSender", "Allowed Sender / Recipient Email(s)", "text", true, false, "you@gmail.com (comma-separated allowlist)")
+            )
+        )
+    )
+
+    suspend fun listChatConnectors(): List<ChatConnectorPluginConfig> {
+        return try {
+            val raw = invoke("AutonomousAgent", "listChatConnectorsJson", emptyList())
+            if (raw.isBlank() || raw == "null") return defaultChatConnectors()
+            val root = json.parseToJsonElement(raw).jsonObject
+            val arr = root["connectors"]?.jsonArray ?: return defaultChatConnectors()
+            val parsed = arr.mapNotNull { el ->
+                try {
+                    val obj = el.jsonObject
+                    val pluginId = obj["pluginId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val fields = obj["configFields"]?.jsonArray?.mapNotNull { fe ->
+                        val fo = fe.jsonObject
+                        val fname = fo["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        ChatConnectorField(
+                            name = fname,
+                            label = fo["label"]?.jsonPrimitive?.contentOrNull ?: fname,
+                            type = fo["type"]?.jsonPrimitive?.contentOrNull ?: "text",
+                            required = fo["required"]?.jsonPrimitive?.booleanOrNull ?: false,
+                            secret = fo["secret"]?.jsonPrimitive?.booleanOrNull ?: false,
+                            placeholder = fo["placeholder"]?.jsonPrimitive?.contentOrNull ?: "",
+                            defaultValue = fo["defaultValue"]?.jsonPrimitive?.contentOrNull ?: ""
+                        )
+                    }.orEmpty()
+                    val vals = obj["values"]?.jsonObject?.entries?.associate { (k, v) ->
+                        k to (v.jsonPrimitive.contentOrNull ?: "")
+                    }.orEmpty()
+                    ChatConnectorPluginConfig(
+                        pluginId = pluginId,
+                        displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: pluginId,
+                        version = obj["version"]?.jsonPrimitive?.contentOrNull ?: "1.0.0",
+                        description = obj["description"]?.jsonPrimitive?.contentOrNull ?: "",
+                        author = obj["author"]?.jsonPrimitive?.contentOrNull ?: "Community",
+                        enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                        isBuiltInDefault = obj["isBuiltInDefault"]?.jsonPrimitive?.booleanOrNull ?: false,
+                        configFields = fields,
+                        values = vals
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            parsed.ifEmpty { defaultChatConnectors() }
+        } catch (_: Exception) {
+            defaultChatConnectors()
+        }
+    }
+
+    suspend fun saveChatConnectorConfig(
+        pluginId: String,
+        enabled: Boolean,
+        values: Map<String, String>
+    ): Pair<Boolean, String> {
+        return try {
+            val valuesJson = values.entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
+                "\"${escapeJson(k)}\":\"${escapeJson(v)}\""
+            }
+            val raw = invoke("AutonomousAgent", "saveChatConnectorConfigJson", listOf(pluginId, enabled.toString(), valuesJson))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: raw
+            ok to msg
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to save connector configuration.")
+        }
+    }
+
+    suspend fun testChatConnector(pluginId: String): Pair<Boolean, String> {
+        return try {
+            val raw = invoke("AutonomousAgent", "testChatConnectorJson", listOf(pluginId))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: raw
+            ok to msg
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to test connector.")
         }
     }
 

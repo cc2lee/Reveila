@@ -622,13 +622,18 @@ actual object PlatformEngineBridge {
         modelDir: File,
         downloadTarget: File,
         keepModelName: String,
-        expectedSha: String
+        expectedSha: String,
+        deleteExistingModels: Boolean = true
     ): Pair<Boolean, List<String>> {
         releaseLocalModelBlocking()
-        val removed = ResumableModelDownloader.cleanupReplacedGgufFiles(
-            directories = ggufCleanupDirectories(),
-            keepFilename = keepModelName
-        )
+        val removed = if (deleteExistingModels) {
+            ResumableModelDownloader.cleanupReplacedGgufFiles(
+                directories = ggufCleanupDirectories(),
+                keepFilename = keepModelName
+            )
+        } else {
+            emptyList()
+        }
         if (removed.isNotEmpty()) {
             Log.i(TAG, "Replaced old offline GGUF model(s): ${removed.joinToString(", ")}")
         }
@@ -697,7 +702,7 @@ actual object PlatformEngineBridge {
             )
         }
 
-    actual suspend fun downloadLocalModel(modelName: String): Boolean =
+    actual suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             if (!modelDownloadInProgress.compareAndSet(false, true)) {
                 return@withContext false
@@ -713,7 +718,8 @@ actual object PlatformEngineBridge {
                         modelDir = modelDir,
                         downloadTarget = existingFile,
                         keepModelName = check.modelName,
-                        expectedSha = check.sha256
+                        expectedSha = check.sha256,
+                        deleteExistingModels = deleteExistingModels
                     )
                     modelDownloadState.value = LocalModelDownloadState(
                         status = "COMPLETED",
@@ -891,7 +897,8 @@ actual object PlatformEngineBridge {
                                     modelDir = modelDir,
                                     downloadTarget = downloadTarget,
                                     keepModelName = check.modelName,
-                                    expectedSha = expectedSha
+                                    expectedSha = expectedSha,
+                                    deleteExistingModels = deleteExistingModels
                                 )
                                 modelDownloadState.value = LocalModelDownloadState(
                                     status = "COMPLETED",
@@ -1013,7 +1020,8 @@ actual object PlatformEngineBridge {
                         modelDir = modelDir,
                         downloadTarget = downloadTarget,
                         keepModelName = check.modelName,
-                        expectedSha = expectedSha
+                        expectedSha = expectedSha,
+                        deleteExistingModels = deleteExistingModels
                     )
                     modelDownloadState.value = LocalModelDownloadState(
                         status = "COMPLETED",

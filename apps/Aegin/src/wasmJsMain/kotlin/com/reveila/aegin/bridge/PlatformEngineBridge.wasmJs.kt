@@ -192,7 +192,7 @@ actual object PlatformEngineBridge {
         )
     }
 
-    actual suspend fun downloadLocalModel(modelName: String): Boolean = false
+    actual suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean): Boolean = false
 
     actual suspend fun pauseLocalModelDownload(modelName: String) {
     }

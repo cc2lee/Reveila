@@ -171,6 +171,12 @@ fun SettingsScreen(
     var isInstallingLocalRuntime by remember { mutableStateOf(false) }
     var detectedLocalApps by remember { mutableStateOf<List<com.reveila.aegin.bridge.DetectedLocalLlmApp>>(emptyList()) }
     var alertChannels by remember { mutableStateOf(AeginBridge.defaultAlertChannels()) }
+    var chatConnectors by remember { mutableStateOf(AeginBridge.defaultChatConnectors()) }
+    var selectedConnectorId by remember { mutableStateOf("EmailConnector") }
+    var editingChatConnector by remember { mutableStateOf<com.reveila.aegin.bridge.ChatConnectorPluginConfig?>(null) }
+    var showAddConnectorDialog by remember { mutableStateOf(false) }
+    var testingConnectorId by remember { mutableStateOf<String?>(null) }
+    var isSavingConnector by remember { mutableStateOf(false) }
     var appEdition by remember { mutableStateOf("individual") }
     var governancePolicy by remember { mutableStateOf(com.reveila.aegin.bridge.GovernancePolicyConfig()) }
     var isSavingGovernancePolicy by remember { mutableStateOf(false) }
@@ -183,6 +189,10 @@ fun SettingsScreen(
         try {
             appEdition = AeginBridge.getAppEdition()
             alertChannels = AeginBridge.getAlertChannels()
+            chatConnectors = AeginBridge.listChatConnectors()
+            if (chatConnectors.none { it.pluginId == selectedConnectorId }) {
+                selectedConnectorId = chatConnectors.firstOrNull()?.pluginId ?: "EmailConnector"
+            }
             governancePolicy = AeginBridge.getGovernancePolicy()
         } catch (_: Exception) {
         }
@@ -226,7 +236,7 @@ fun SettingsScreen(
         }
     }
 
-    fun startLocalModelDownload(modelName: String) {
+    fun startLocalModelDownload(modelName: String, deleteExistingModels: Boolean = true) {
         scope.launch {
             val trimmed = modelName.trim()
             if (trimmed.isNotBlank()) {
@@ -260,7 +270,7 @@ fun SettingsScreen(
                 }
             }
             val ok = try {
-                AeginBridge.downloadLocalModel(modelName)
+                AeginBridge.downloadLocalModel(modelName, deleteExistingModels)
             } catch (e: Exception) {
                 showAlert("Model download failed", e.message ?: "Unable to download $modelName.")
                 false
@@ -1405,104 +1415,111 @@ fun SettingsScreen(
                     }
                 }
 
-                // 0c. PROACTIVE ALERTS & CHANNELS (Slack / Microsoft Teams / Email [+ Custom in Individual edition])
-                ProactiveAlertChannelsCard(
-                    channels = alertChannels,
-                    appEdition = appEdition,
-                    testingChannelId = testingAlertChannelId,
-                    onToggleEnabled = { ch, enabled ->
-                        val updated = alertChannels.map {
-                            if (it.id.equals(ch.id, ignoreCase = true)) it.copy(enabled = enabled) else it
+                // 0c. CONNECT APPS (Plugin-Driven Chat Connectors: type = "chat-connector")
+                ChatConnectorPluginsCard(
+                    connectors = chatConnectors,
+                    selectedConnectorId = selectedConnectorId,
+                    testingConnectorId = testingConnectorId,
+                    onSelectConnector = { selectedConnectorId = it },
+                    onAddNewConnector = { showAddConnectorDialog = true },
+                    onToggleEnabled = { connector, enabled ->
+                        chatConnectors = chatConnectors.map {
+                            if (it.pluginId == connector.pluginId) it.copy(enabled = enabled) else it
                         }
-                        alertChannels = updated
                         scope.launch {
-                            val (ok, msg) = AeginBridge.saveAlertChannels(updated)
+                            val (ok, msg) = AeginBridge.saveChatConnectorConfig(
+                                pluginId = connector.pluginId,
+                                enabled = enabled,
+                                values = connector.values
+                            )
                             if (ok) {
-                                alertChannels = AeginBridge.getAlertChannels()
+                                chatConnectors = AeginBridge.listChatConnectors()
                             } else {
                                 showAlert("Save Failed", msg)
                             }
                         }
                     },
-                    onConfigure = { ch ->
-                        isAddingCustomChannel = false
-                        editingAlertChannel = ch
-                    },
-                    onAddCustomChannel = {
-                        isAddingCustomChannel = true
-                        editingAlertChannel = com.reveila.aegin.bridge.AlertChannelConfig(
-                            id = "custom-${alertChannels.count { it.isCustomChannel() } + 1}",
-                            type = "CUSTOM_WEBHOOK",
-                            enabled = true,
-                            endpoint = "",
-                            minSeverity = "SUCCESS"
-                        )
-                    },
-                    onTest = { ch ->
+                    onConfigure = { connector -> editingChatConnector = connector },
+                    onTest = { connector ->
                         scope.launch {
-                            testingAlertChannelId = ch.id
+                            testingConnectorId = connector.pluginId
                             try {
-                                val (ok, msg) = AeginBridge.sendTestChannelAlert(ch.id)
-                                showAlert(if (ok) "Test Alert Sent" else "Test Alert Failed", msg)
+                                val (ok, msg) = AeginBridge.testChatConnector(connector.pluginId)
+                                showAlert(if (ok) "Connector Test Passed" else "Connector Test Failed", msg)
                             } finally {
-                                testingAlertChannelId = null
+                                testingConnectorId = null
                             }
                         }
                     }
                 )
 
-                editingAlertChannel?.let { channelToEdit ->
-                    AlertChannelConfigDialog(
-                        initial = channelToEdit,
-                        isNewCustom = isAddingCustomChannel,
-                        canDelete = !appEdition.equals("enterprise", ignoreCase = true) && channelToEdit.isCustomChannel() && !isAddingCustomChannel,
-                        isSaving = isSavingAlertChannel,
-                        onDismiss = {
-                            editingAlertChannel = null
-                            isAddingCustomChannel = false
-                        },
-                        onDelete = { toRemove ->
+                editingChatConnector?.let { connectorToEdit ->
+                    ChatConnectorConfigDialog(
+                        connector = connectorToEdit,
+                        isSaving = isSavingConnector,
+                        onDismiss = { editingChatConnector = null },
+                        onSave = { enabled, updatedValues ->
                             scope.launch {
-                                isSavingAlertChannel = true
+                                isSavingConnector = true
                                 try {
-                                    val updatedList = alertChannels.filterNot { it.id.equals(toRemove.id, ignoreCase = true) }
-                                    val (ok, msg) = AeginBridge.saveAlertChannels(updatedList)
+                                    val (ok, msg) = AeginBridge.saveChatConnectorConfig(
+                                        pluginId = connectorToEdit.pluginId,
+                                        enabled = enabled,
+                                        values = updatedValues
+                                    )
                                     if (ok) {
-                                        alertChannels = AeginBridge.getAlertChannels()
-                                        editingAlertChannel = null
-                                        isAddingCustomChannel = false
-                                    } else {
-                                        showAlert("Remove Failed", msg)
-                                    }
-                                } finally {
-                                    isSavingAlertChannel = false
-                                }
-                            }
-                        },
-                        onSave = { updatedChannel ->
-                            scope.launch {
-                                isSavingAlertChannel = true
-                                try {
-                                    val exists = alertChannels.any { it.id.equals(updatedChannel.id, ignoreCase = true) }
-                                    val updatedList = if (exists) {
-                                        alertChannels.map {
-                                            if (it.id.equals(updatedChannel.id, ignoreCase = true)) updatedChannel else it
-                                        }
-                                    } else {
-                                        alertChannels + updatedChannel
-                                    }
-                                    val (ok, msg) = AeginBridge.saveAlertChannels(updatedList)
-                                    if (ok) {
-                                        alertChannels = AeginBridge.getAlertChannels()
-                                        editingAlertChannel = null
-                                        isAddingCustomChannel = false
-                                        showAlert("Channel Saved", "${updatedChannel.displayName()} credentials stored securely.")
+                                        chatConnectors = AeginBridge.listChatConnectors()
+                                        editingChatConnector = null
+                                        showAlert("Connector Saved", "${connectorToEdit.displayName} settings stored securely.")
                                     } else {
                                         showAlert("Save Failed", msg)
                                     }
                                 } finally {
-                                    isSavingAlertChannel = false
+                                    isSavingConnector = false
                                 }
+                            }
+                        }
+                    )
+                }
+
+                if (showAddConnectorDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showAddConnectorDialog = false },
+                        title = { Text("Add Chat Connector Plugin") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Aegin discovers external chat connectors as standard Reveila Plugins with \"type\": \"chat-connector\".",
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "To add Slack, Teams, WhatsApp, Telegram, or Discord:\n" +
+                                        "1. Place the plugin manifest JSON (declaring \"type\": \"chat-connector\" and \"configFields\") in <system.home>/configs/plugins/.\n" +
+                                        "2. Place its plugin JAR in <system.home>/plugins/.\n" +
+                                        "3. Click Rescan Plugins below — it will appear in the Connect Apps dropdown with its own configuration form.",
+                                    fontSize = 12.sp,
+                                    color = theme.subText
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        chatConnectors = AeginBridge.listChatConnectors()
+                                        if (chatConnectors.none { it.pluginId == selectedConnectorId }) {
+                                            selectedConnectorId = chatConnectors.firstOrNull()?.pluginId ?: "EmailConnector"
+                                        }
+                                        showAddConnectorDialog = false
+                                    }
+                                }
+                            ) {
+                                Text("Rescan Plugins")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showAddConnectorDialog = false }) {
+                                Text("Close")
                             }
                         }
                     )
@@ -2501,16 +2518,18 @@ fun SettingsScreen(
         } else {
             "ℹ️ Offline AI model files can be very large ($formattedSize). Stay connected to Wi-Fi while downloading."
         }
+        val existingOtherGgufs = capabilities.stagedModels.filter { staged ->
+            val fname = staged.substringBefore(" (").trim()
+            fname.endsWith(".gguf", ignoreCase = true) && !fname.equals(pendingPrompt.modelName, ignoreCase = true)
+        }
+        var deleteExistingAfterDownload by remember(pendingPrompt.modelName) { mutableStateOf(true) }
+
         AlertDialog(
             onDismissRequest = { pendingModelDownloadPrompt = null },
             title = { Text("Download Offline AI Model?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val friendlyModelName = AeginDisplayMapper.modelDisplayName(pendingPrompt.modelName)
-                    val hasExistingOtherGguf = capabilities.stagedModels.any { staged ->
-                        val fname = staged.substringBefore(" (").trim()
-                        fname.endsWith(".gguf", ignoreCase = true) && !fname.equals(pendingPrompt.modelName, ignoreCase = true)
-                    }
                     Text(
                         text = buildString {
                             if (pendingPrompt.partialBytes > 0L) {
@@ -2518,12 +2537,43 @@ fun SettingsScreen(
                             } else {
                                 append("$friendlyModelName is not downloaded on this device yet.")
                             }
-                            if (hasExistingOtherGguf) {
-                                append(" Downloading it will replace the existing offline GGUF model on this device.")
-                            }
                         },
                         fontSize = 13.sp
                     )
+                    if (existingOtherGgufs.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(theme.inputBg)
+                                .border(1.dp, theme.glassBorder, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Delete existing GGUF model(s) after download",
+                                    color = theme.text,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (deleteExistingAfterDownload) {
+                                        "Will remove ${existingOtherGgufs.joinToString(", ")} to save disk space."
+                                    } else {
+                                        "Will keep ${existingOtherGgufs.joinToString(", ")} so you can swap back and forth."
+                                    },
+                                    color = theme.subText,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = deleteExistingAfterDownload,
+                                onCheckedChange = { deleteExistingAfterDownload = it }
+                            )
+                        }
+                    }
                     if (pendingPrompt.availableStorageBytes >= 0L) {
                         Text(
                             text = if (hasInsufficientStorage) {
@@ -2561,8 +2611,9 @@ fun SettingsScreen(
                     enabled = pendingPrompt.downloadUrl.isNotBlank() && !hasInsufficientStorage,
                     onClick = {
                         val targetModel = pendingPrompt.modelName
+                        val shouldDeleteExisting = deleteExistingAfterDownload
                         pendingModelDownloadPrompt = null
-                        startLocalModelDownload(targetModel)
+                        startLocalModelDownload(targetModel, shouldDeleteExisting)
                     }
                 ) {
                     Text(if (pendingPrompt.partialBytes > 0L) "Resume download" else "Download now")
@@ -4282,6 +4333,377 @@ private fun AppearanceThemeCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatConnectorPluginsCard(
+    connectors: List<com.reveila.aegin.bridge.ChatConnectorPluginConfig>,
+    selectedConnectorId: String,
+    testingConnectorId: String?,
+    onSelectConnector: (String) -> Unit,
+    onAddNewConnector: () -> Unit,
+    onToggleEnabled: (com.reveila.aegin.bridge.ChatConnectorPluginConfig, Boolean) -> Unit,
+    onConfigure: (com.reveila.aegin.bridge.ChatConnectorPluginConfig) -> Unit,
+    onTest: (com.reveila.aegin.bridge.ChatConnectorPluginConfig) -> Unit
+) {
+    val theme = LocalAeginColors.current
+    var dropdownExpanded by remember { mutableStateOf(false) }
+    val selected = connectors.firstOrNull { it.pluginId == selectedConnectorId } ?: connectors.firstOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(theme.card)
+            .border(1.dp, theme.border, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Connect Apps",
+                    color = theme.text,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "PLUGINS",
+                    color = theme.cyan,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Text(
+                text = "Choose an installed chat connector plugin (type=chat-connector) or add a new one. Secret fields are encrypted via SecretManager.",
+                color = theme.mutedText,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+
+        // Connector selector dropdown + "Add New"
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(theme.inputBg)
+                    .border(1.dp, theme.glassBorder, RoundedCornerShape(10.dp))
+                    .clickable { dropdownExpanded = true }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selected?.displayName ?: "Select a Chat Connector",
+                        color = theme.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (selected != null) {
+                        Text(
+                            text = "${selected.pluginId} • v${selected.version} by ${selected.author}",
+                            color = theme.subText,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = "Select ▾",
+                    color = theme.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            DropdownMenu(
+                expanded = dropdownExpanded,
+                onDismissRequest = { dropdownExpanded = false },
+                modifier = Modifier.background(theme.card)
+            ) {
+                connectors.forEach { item ->
+                    val isCurrent = item.pluginId == selected?.pluginId
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.displayName,
+                                        color = if (isCurrent) theme.primary else theme.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = if (item.isBuiltInDefault) "Default connector" else "Plugin • v${item.version}",
+                                        color = theme.subText,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                if (isCurrent) {
+                                    Text("✓", color = theme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        },
+                        onClick = {
+                            onSelectConnector(item.pluginId)
+                            dropdownExpanded = false
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "+ Add New Connector...",
+                            color = theme.cyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    onClick = {
+                        dropdownExpanded = false
+                        onAddNewConnector()
+                    }
+                )
+            }
+        }
+
+        // Selected connector detail & action row
+        selected?.let { conn ->
+            val isConfigured = conn.isConfigured()
+            val isTesting = testingConnectorId == conn.pluginId
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(theme.cardAlt)
+                    .border(
+                        width = 1.dp,
+                        color = if (conn.enabled && isConfigured) theme.success.copy(alpha = 0.45f) else theme.border,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = conn.displayName,
+                                color = theme.text,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val badgeText = when {
+                                conn.enabled && isConfigured -> "ACTIVE"
+                                isConfigured -> "READY"
+                                else -> "NOT SET"
+                            }
+                            val badgeColor = when {
+                                conn.enabled && isConfigured -> theme.success
+                                isConfigured -> theme.cyan
+                                else -> theme.mutedText
+                            }
+                            Text(
+                                text = badgeText,
+                                color = badgeColor,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        if (conn.description.isNotBlank()) {
+                            Text(
+                                text = conn.description,
+                                color = theme.subText,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AeginPillButton(
+                            text = if (isTesting) "Testing..." else "Test",
+                            enabled = conn.enabled && isConfigured && !isTesting,
+                            onClick = { onTest(conn) }
+                        )
+                        AeginPillButton(
+                            text = "Configure",
+                            variant = if (isConfigured) AeginPillButtonVariant.SURFACE else AeginPillButtonVariant.PRIMARY,
+                            onClick = { onConfigure(conn) }
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (conn.enabled) "Enabled" else "Off",
+                            color = theme.subText,
+                            fontSize = 11.sp
+                        )
+                        Switch(
+                            checked = conn.enabled,
+                            onCheckedChange = { onToggleEnabled(conn, it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = theme.onPrimary,
+                                checkedTrackColor = theme.primary
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatConnectorConfigDialog(
+    connector: com.reveila.aegin.bridge.ChatConnectorPluginConfig,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (enabled: Boolean, values: Map<String, String>) -> Unit
+) {
+    val theme = LocalAeginColors.current
+    var enabled by remember(connector) { mutableStateOf(connector.enabled || !connector.isConfigured()) }
+    val fieldValues = remember(connector) {
+        mutableStateMapOf<String, String>().apply {
+            connector.configFields.forEach { field ->
+                this[field.name] = connector.values[field.name] ?: field.defaultValue
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(theme.card)
+                .border(1.dp, theme.border, RoundedCornerShape(18.dp))
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Configure ${connector.displayName}",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Plugin: ${connector.pluginId} • v${connector.version}",
+                        color = theme.subText,
+                        fontSize = 10.sp
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Enabled", color = theme.subText, fontSize = 11.sp)
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { enabled = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = theme.onPrimary,
+                            checkedTrackColor = theme.primary
+                        )
+                    )
+                }
+            }
+
+            if (connector.configFields.isEmpty()) {
+                Text(
+                    text = "This connector plugin does not declare any configuration fields.",
+                    color = theme.subText,
+                    fontSize = 12.sp
+                )
+            } else {
+                connector.configFields.forEach { field ->
+                    val currentVal = fieldValues[field.name] ?: ""
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = buildString {
+                                append(field.label)
+                                if (field.required) append(" *")
+                                if (field.secret) append(" (encrypted)")
+                            },
+                            color = theme.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        OutlinedTextField(
+                            value = currentVal,
+                            onValueChange = { fieldValues[field.name] = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = {
+                                if (field.placeholder.isNotBlank()) {
+                                    Text(field.placeholder, color = theme.mutedText, fontSize = 12.sp)
+                                }
+                            },
+                            visualTransformation = if (field.secret && !currentVal.startsWith("REF:")) {
+                                PasswordVisualTransformation()
+                            } else {
+                                androidx.compose.ui.text.input.VisualTransformation.None
+                            }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    enabled = !isSaving,
+                    onClick = onDismiss
+                ) {
+                    Text("Cancel")
+                }
+                Spacer(Modifier.width(8.dp))
+                AeginPillButton(
+                    text = if (isSaving) "Saving..." else "Save",
+                    enabled = !isSaving,
+                    variant = AeginPillButtonVariant.PRIMARY,
+                    onClick = { onSave(enabled, fieldValues.toMap()) }
+                )
             }
         }
     }

@@ -320,6 +320,8 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             return
         }
 
+        pollInboundEmailConnectorIfEnabled()
+
         val fs = PlatformFileSystem()
         val tasksDir = resolveTasksDir()
         val taskFiles = fs.listRelativePaths(tasksDir, "json").map { fs.resolve(tasksDir, it) }
@@ -2000,6 +2002,226 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 "message" to result.message
             )
         )
+    }
+
+    private val chatConnectorRegistry by lazy {
+        com.reveila.channels.ChatConnectorRegistry(
+            systemHomeProvider = { context?.properties?.getProperty("system.home") },
+            secretWriter = { secretKey, rawValue ->
+                try {
+                    val smProxy = context?.getProxy("SecretManager")
+                    if (smProxy != null) {
+                        smProxy.invoke("setSecret", arrayOf(secretKey, rawValue))
+                        true
+                    } else {
+                        false
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        )
+    }
+
+    open fun listChatConnectorsJson(): String {
+        return chatConnectorRegistry.listConnectorsJson()
+    }
+
+    open fun saveChatConnectorConfigJson(pluginId: String, enabled: Boolean, valuesJson: String): String {
+        return try {
+            val rawMap = if (valuesJson.isNotBlank()) JsonUtil.parseJsonStringToMap(valuesJson) else emptyMap()
+            val values = rawMap.entries.associate { (k, v) -> k to (v?.toString() ?: "") }
+            val (ok, msg) = chatConnectorRegistry.saveConnectorConfig(pluginId, enabled, values)
+            if (ok && pluginId.equals(com.reveila.channels.ChatConnectorRegistry.DEFAULT_EMAIL_PLUGIN_ID, ignoreCase = true)) {
+                // Keep outbound Email alert channel in sync so EmailConnector works end-to-end out of the box
+                syncEmailConnectorToChannelHub(enabled, values)
+            }
+            JsonUtil.toJsonString(mapOf("ok" to ok, "message" to msg))
+        } catch (e: Exception) {
+            JsonUtil.toJsonString(mapOf("ok" to false, "message" to (e.message ?: "Failed to save connector.")))
+        }
+    }
+
+    open fun testChatConnectorJson(pluginId: String): String {
+        val spec = chatConnectorRegistry.listConnectors()
+            .firstOrNull { it.pluginId.equals(pluginId.trim(), ignoreCase = true) }
+            ?: return JsonUtil.toJsonString(mapOf("ok" to false, "message" to "Connector '$pluginId' not found."))
+
+        val missingRequired = spec.configFields.filter { it.required && spec.values[it.name].isNullOrBlank() }
+        if (missingRequired.isNotEmpty()) {
+            val names = missingRequired.joinToString(", ") { it.label }
+            return JsonUtil.toJsonString(mapOf("ok" to false, "message" to "Please fill required field(s): $names"))
+        }
+
+        if (spec.pluginId.equals(com.reveila.channels.ChatConnectorRegistry.DEFAULT_EMAIL_PLUGIN_ID, ignoreCase = true)) {
+            val smtpHost = spec.values["smtpHost"]?.trim().orEmpty()
+            val imapHost = spec.values["imapHost"]?.trim().orEmpty()
+            val username = spec.values["username"]?.trim().orEmpty()
+            val password = resolveConnectorSecret(spec.values["password"].orEmpty())
+            val recipients = (spec.values["allowedSender"] ?: "")
+                .split(",", ";")
+                .map { it.trim() }
+                .filter { it.contains("@") }
+                .ifEmpty { listOf(username) }
+
+            val (smtpOk, smtpMsg) = com.reveila.channels.PlatformEmailTransport.sendSmtp(
+                smtpHostPort = smtpHost,
+                username = username,
+                password = password,
+                recipients = recipients,
+                subject = "[Aegin] Email Connector Test",
+                body = "Your Aegin Email (SMTP / IMAP) connector is configured and working.\n" +
+                    if (imapHost.isNotBlank()) "IMAP two-way polling is configured for $imapHost." else "Configure IMAP Host anytime to enable two-way email chat."
+            )
+            if (!smtpOk) {
+                return JsonUtil.toJsonString(mapOf("ok" to false, "message" to smtpMsg))
+            }
+            if (imapHost.isNotBlank()) {
+                val (imapOk, imapMsg) = com.reveila.channels.PlatformEmailTransport.testImapConnection(
+                    imapHostPort = imapHost,
+                    username = username,
+                    password = password
+                )
+                return JsonUtil.toJsonString(
+                    mapOf(
+                        "ok" to imapOk,
+                        "message" to if (imapOk) "$smtpMsg $imapMsg" else "SMTP OK, but $imapMsg"
+                    )
+                )
+            }
+            return JsonUtil.toJsonString(mapOf("ok" to true, "message" to smtpMsg))
+        }
+
+        // For third-party chat-connector plugins registered as Reveila plugins, invoke testConnection() if loaded
+        return try {
+            val proxy = context?.getProxy(spec.pluginId)
+            if (proxy != null) {
+                val res = proxy.invoke("testConnection", emptyArray())?.toString().orEmpty()
+                JsonUtil.toJsonString(mapOf("ok" to true, "message" to res.ifBlank { "${spec.displayName} connection verified." }))
+            } else {
+                JsonUtil.toJsonString(
+                    mapOf(
+                        "ok" to true,
+                        "message" to "Configuration validated for ${spec.displayName}. Install/activate plugin '${spec.pluginId}' to run live transport tests."
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            JsonUtil.toJsonString(mapOf("ok" to false, "message" to "Test failed for ${spec.displayName}: ${e.message}"))
+        }
+    }
+
+    private var lastEmailPollMs: Long = 0L
+
+    private fun resolveConnectorSecret(rawValue: String): String {
+        val trimmed = rawValue.trim()
+        if (!trimmed.startsWith("REF:") && !trimmed.startsWith("SEC:")) return trimmed
+        val key = trimmed.substring(4).trim()
+        return try {
+            val smProxy = context?.getProxy("SecretManager")
+            (smProxy?.invoke("getSecret", arrayOf(key)) as? String)?.trim().orEmpty().ifEmpty { trimmed }
+        } catch (_: Exception) {
+            trimmed
+        }
+    }
+
+    private fun pollInboundEmailConnectorIfEnabled() {
+        val now = PlatformSystem.currentTimeMillis()
+        if (now - lastEmailPollMs < 30_000L) return
+        lastEmailPollMs = now
+
+        val emailSpec = try {
+            chatConnectorRegistry.listConnectors()
+                .firstOrNull { it.pluginId.equals(com.reveila.channels.ChatConnectorRegistry.DEFAULT_EMAIL_PLUGIN_ID, ignoreCase = true) }
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        if (!emailSpec.enabled) return
+        val imapHost = emailSpec.values["imapHost"]?.trim().orEmpty()
+        val smtpHost = emailSpec.values["smtpHost"]?.trim().orEmpty()
+        val username = emailSpec.values["username"]?.trim().orEmpty()
+        val password = resolveConnectorSecret(emailSpec.values["password"].orEmpty())
+        if (imapHost.isBlank() || smtpHost.isBlank() || username.isBlank() || password.isBlank()) return
+
+        val allowedSenders = (emailSpec.values["allowedSender"] ?: "")
+            .split(",", ";")
+            .map { it.trim().lowercase() }
+            .filter { it.contains("@") }
+            .toSet()
+
+        val (unread, err) = com.reveila.channels.PlatformEmailTransport.fetchUnreadImap(
+            imapHostPort = imapHost,
+            username = username,
+            password = password,
+            allowedSenders = allowedSenders,
+            maxMessages = 3
+        )
+        if (err != null) {
+            logger.warning("[EmailConnector] IMAP poll warning: $err")
+            return
+        }
+        if (unread.isEmpty()) return
+
+        val fabricProxy = context?.getProxy("AgenticFabric") ?: return
+        for (msg in unread) {
+            try {
+                val prompt = "Email from ${msg.fromAddress} (Subject: ${msg.subject}):\n\n${msg.body}"
+                val rawResp = fabricProxy.invoke(
+                    "askAgentInSpace",
+                    arrayOf<Any?>(prompt, "email", "Email", "", "auto")
+                )
+                val answer = when (rawResp) {
+                    is Map<*, *> -> rawResp["answer"]?.toString()
+                    else -> rawResp?.toString()
+                }?.trim().orEmpty().ifBlank { "I received your email and processed your request." }
+
+                val replySubject = if (msg.subject.startsWith("Re:", ignoreCase = true)) {
+                    "[Aegin] ${msg.subject}"
+                } else {
+                    "Re: [Aegin] ${msg.subject}"
+                }
+                com.reveila.channels.PlatformEmailTransport.sendSmtp(
+                    smtpHostPort = smtpHost,
+                    username = username,
+                    password = password,
+                    recipients = listOf(msg.fromAddress),
+                    subject = replySubject,
+                    body = answer
+                )
+            } catch (e: Exception) {
+                logger.warning("[EmailConnector] Failed to process inbound email '${msg.subject}': ${e.message}")
+            }
+        }
+    }
+
+    private fun syncEmailConnectorToChannelHub(enabled: Boolean, values: Map<String, String>) {
+        try {
+            val existingRaw = getChannelsConfigJson()
+            val root = JsonUtil.parseJsonStringToMap(existingRaw)
+            val rawChannels = (root["channels"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+                .map { m -> m.entries.associate { (k, v) -> k.toString() to v }.toMutableMap() }
+                .toMutableList()
+            val recipients = (values["allowedSender"] ?: "").split(",", ";").map { it.trim() }.filter { it.isNotEmpty() }
+            val updatedEmail = linkedMapOf<String, Any?>(
+                "Id" to "email-digest",
+                "Type" to "EMAIL",
+                "Enabled" to enabled,
+                "Endpoint" to (values["smtpHost"] ?: ""),
+                "Api.Key" to (values["password"] ?: ""),
+                "From" to (values["username"] ?: ""),
+                "To" to recipients,
+                "Min.Severity" to "SUCCESS"
+            )
+            val idx = rawChannels.indexOfFirst { it["Id"]?.toString().equals("email-digest", ignoreCase = true) }
+            if (idx >= 0) {
+                rawChannels[idx] = updatedEmail
+            } else {
+                rawChannels.add(updatedEmail)
+            }
+            saveChannelsConfigJson(JsonUtil.toPrettyJsonString(mapOf("channels" to rawChannels)))
+        } catch (_: Exception) {
+        }
     }
 
     private fun defaultChannelsConfigJson(): String {

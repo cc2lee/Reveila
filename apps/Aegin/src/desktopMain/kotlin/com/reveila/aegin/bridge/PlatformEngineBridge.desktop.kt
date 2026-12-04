@@ -787,7 +787,7 @@ actual object PlatformEngineBridge {
             )
         }
 
-    actual suspend fun downloadLocalModel(modelName: String): Boolean {
+    actual suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean): Boolean {
         val check = checkLocalModelAvailability(modelName)
         val modelsDir = withContext(Dispatchers.IO) {
             File(activeSystemHome, "models").apply { mkdirs() }
@@ -817,10 +817,14 @@ actual object PlatformEngineBridge {
         )
         if (ok) {
             withContext(Dispatchers.IO) {
-                ResumableModelDownloader.cleanupReplacedGgufFiles(
-                    directories = listOf(modelsDir),
-                    keepFilename = check.modelName
-                )
+                if (deleteExistingModels) {
+                    ResumableModelDownloader.cleanupReplacedGgufFiles(
+                        directories = listOf(modelsDir),
+                        keepFilename = check.modelName,
+                        deleteOtherGgufs = true,
+                        deleteOtherParts = true
+                    )
+                }
                 if (desktopLlamaServer.isRuntimeAvailable(activeSystemHome)) {
                     desktopLlamaServer.startOrReload(activeSystemHome, targetFile, forceReload = true)
                 }
