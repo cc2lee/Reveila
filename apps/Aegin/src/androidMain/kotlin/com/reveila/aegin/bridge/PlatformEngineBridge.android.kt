@@ -85,6 +85,12 @@ actual object PlatformEngineBridge {
     @Volatile
     private var pendingFolderDeferred: CompletableDeferred<String?>? = null
 
+    @Volatile
+    private var launchFileImporterCallback: (() -> Unit)? = null
+
+    @Volatile
+    private var pendingFileImportDeferred: CompletableDeferred<List<Uri>>? = null
+
     private val uiSubject = Subject().apply {
         principals.add(RolePrincipal("ui-client"))
         principals.add(RolePrincipal("system"))
@@ -104,6 +110,16 @@ actual object PlatformEngineBridge {
 
     fun attachFolderPicker(launcher: () -> Unit) {
         launchFolderPickerCallback = launcher
+    }
+
+    fun attachFileImporter(launcher: () -> Unit) {
+        launchFileImporterCallback = launcher
+    }
+
+    fun onSystemFilesPicked(uris: List<Uri>) {
+        val deferred = pendingFileImportDeferred
+        pendingFileImportDeferred = null
+        deferred?.complete(uris)
     }
 
     fun onSystemFolderPicked(uri: Uri?) {
@@ -1552,7 +1568,65 @@ actual object PlatformEngineBridge {
             }
         }
 
-    actual suspend fun authenticateBiometric(): Boolean = true
+    actual suspend fun getBiometricSupportStatus(): BiometricSupportStatus = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext BiometricSupportStatus(
+            isSupported = false,
+            reason = "Biometric service is not ready."
+        )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return@withContext BiometricSupportStatus(
+                isSupported = false,
+                reason = "Requires Android 10 or newer."
+            )
+        }
+        try {
+            val bm = ctx.getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+                ?: return@withContext BiometricSupportStatus(
+                    isSupported = false,
+                    reason = "Biometric hardware is not available on this device."
+                )
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                bm.canAuthenticate(
+                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                bm.canAuthenticate()
+            }
+            when (result) {
+                android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS ->
+                    BiometricSupportStatus(isSupported = true, reason = "")
+                android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+                    BiometricSupportStatus(
+                        isSupported = false,
+                        reason = "No fingerprint or face enrolled on this device."
+                    )
+                android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
+                    BiometricSupportStatus(
+                        isSupported = false,
+                        reason = "Biometric hardware is not available on this device."
+                    )
+                android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+                    BiometricSupportStatus(
+                        isSupported = false,
+                        reason = "Biometric hardware is currently unavailable."
+                    )
+                else ->
+                    BiometricSupportStatus(
+                        isSupported = false,
+                        reason = "Biometric authentication is unavailable on this device."
+                    )
+            }
+        } catch (_: Exception) {
+            BiometricSupportStatus(
+                isSupported = false,
+                reason = "Biometric authentication is unavailable on this device."
+            )
+        }
+    }
+
+    actual suspend fun authenticateBiometric(): Boolean = getBiometricSupportStatus().isSupported
 
     actual fun saveSensitiveData(data: String) {
         setStorageItem("sensitive_vault_secret", data)
@@ -1608,18 +1682,42 @@ actual object PlatformEngineBridge {
     actual suspend fun setVaultFolder(folderPath: String, focusKeywords: String): VaultScanResult =
         withContext(Dispatchers.IO) {
             val canonical = normalizeFolderDisplayCasing(folderPath)
-            setStorageItem("vault_folder_path", canonical)
+            val resolved = resolveVaultDirectoryWithStatus(canonical)
+            val effectiveFolder = resolved.dir.absolutePath
+            setStorageItem("vault_folder_path", effectiveFolder)
             if (focusKeywords.isNotBlank()) {
                 setStorageItem("vault_focus_keywords", focusKeywords)
             }
-            performLocalVaultScan(canonical)
+            performLocalVaultScan(effectiveFolder)
         }
 
     actual suspend fun getVaultFolder(): VaultFolderConfig = withContext(Dispatchers.IO) {
         val rawFolder = getStorageItem("vault_folder_path") ?: "Documents/Reveila"
-        val folder = normalizeFolderDisplayCasing(rawFolder)
+        val normalized = normalizeFolderDisplayCasing(rawFolder)
+        val resolved = resolveVaultDirectoryWithStatus(normalized)
+        val effectivePath = resolved.dir.absolutePath
+        // Persist the verified writable path so subsequent launches and UI always agree
+        if (resolved.fellBackFrom != null && getStorageItem("vault_folder_path") != effectivePath) {
+            setStorageItem("vault_folder_path", effectivePath)
+        }
         val keywords = getStorageItem("vault_focus_keywords") ?: "strategy, confidential, roadmap, architectural"
-        VaultFolderConfig(folder = folder, focusKeywords = keywords)
+        val notice = when {
+            resolved.fellBackFrom != null ->
+                "Configured folder '${resolved.fellBackFrom}' is not writable under Android storage permissions. Defaulted to Aegin's writable app-private vault below. Use 'Import Files' to copy documents into it."
+            !resolved.isWritable ->
+                "Folder '$effectivePath' is not writable. Choose another folder or use the app-private vault."
+            resolved.isAppPrivateStorage ->
+                "Using Aegin's app-private vault (not directly visible in the system Files app). Use 'Import Files' to copy documents into this folder."
+            else -> ""
+        }
+        VaultFolderConfig(
+            folder = effectivePath,
+            focusKeywords = keywords,
+            resolvedPath = effectivePath,
+            isWritable = resolved.isWritable,
+            isAppPrivateStorage = resolved.isAppPrivateStorage,
+            statusNotice = notice
+        )
     }
 
     actual suspend fun ensureVaultDirectory(folderPath: String): String = withContext(Dispatchers.IO) {
@@ -1630,30 +1728,36 @@ actual object PlatformEngineBridge {
 
     actual suspend fun listVaultDirectories(parentPath: String): List<String> = withContext(Dispatchers.IO) {
         val normalized = parentPath.trim().replace('\\', '/').trimEnd('/')
+        val appPrivateVault = File(resolveSystemHomeDir(), "ReveilaVault").apply { if (!exists()) mkdirs() }
         val baseDir = when {
             normalized.startsWith("/") -> File(normalized)
             normalized.equals("Download", ignoreCase = true) || normalized.equals("Downloads", ignoreCase = true) -> {
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val pub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (canWriteOrCreateDirectory(pub)) pub else appPrivateVault
             }
             normalized.startsWith("Download/", ignoreCase = true) || normalized.startsWith("Downloads/", ignoreCase = true) -> {
                 val sub = normalized.substringAfter('/')
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), sub)
+                val pub = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), sub)
+                if (canWriteOrCreateDirectory(pub)) pub else File(appPrivateVault, sub)
             }
             normalized.equals("documents", ignoreCase = true) || normalized.isBlank() -> {
                 val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                // Ensure the default "Reveila" folder exists so it appears in the directory list
-                val defaultDir = File(docs, "Reveila")
-                if (!defaultDir.exists()) {
-                    defaultDir.mkdirs()
+                if (canWriteOrCreateDirectory(docs)) {
+                    val defaultDir = File(docs, "Reveila")
+                    if (!defaultDir.exists()) defaultDir.mkdirs()
+                    docs
+                } else {
+                    appPrivateVault
                 }
-                docs
             }
             normalized.startsWith("documents/", ignoreCase = true) -> {
                 val sub = normalized.substringAfter('/')
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), sub)
+                val pub = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), sub)
+                if (canWriteOrCreateDirectory(pub)) pub else File(appPrivateVault, sub)
             }
             else -> {
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), normalized)
+                val pub = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), normalized)
+                if (canWriteOrCreateDirectory(pub)) pub else File(appPrivateVault, normalized)
             }
         }
 
@@ -1668,11 +1772,24 @@ actual object PlatformEngineBridge {
     }
 
     actual suspend fun createVaultDirectory(parentPath: String, newFolderName: String): String = withContext(Dispatchers.IO) {
-        val cleanName = newFolderName.trim().replace('/', '_').replace('\\', '_').ifBlank { "Reveila" }
-        val basePrefix = parentPath.trim().replace('\\', '/').trimEnd('/').ifBlank { "documents" }
-        val combinedPath = "$basePrefix/$cleanName"
-        resolveVaultDirectory(combinedPath)
-        combinedPath
+        val cleanName = newFolderName.trim().replace('/', '_').replace('\\', '_')
+        val basePrefix = parentPath.trim().replace('\\', '/').trimEnd('/').ifBlank { "Documents" }
+        val parentDir = if (basePrefix.startsWith("/")) {
+            File(basePrefix).let { candidate ->
+                if (canWriteOrCreateDirectory(candidate)) candidate else File(resolveSystemHomeDir(), "ReveilaVault")
+            }
+        } else {
+            val resolvedParent = resolveVaultDirectoryWithStatus(basePrefix)
+            resolvedParent.dir
+        }
+        if (cleanName.isEmpty()) {
+            return@withContext parentDir.absolutePath
+        }
+        val targetDir = File(parentDir, cleanName)
+        if (!targetDir.exists()) {
+            targetDir.mkdirs()
+        }
+        targetDir.absolutePath
     }
 
     actual suspend fun pickSystemFolder(): String? {
@@ -1688,6 +1805,92 @@ actual object PlatformEngineBridge {
             }
         }
         return deferred.await()
+    }
+
+    actual suspend fun importFilesToVault(): VaultImportResult {
+        val launcher = launchFileImporterCallback
+            ?: return VaultImportResult(
+                importedCount = 0,
+                message = "File importer is not available on this screen."
+            )
+        val ctx = appContext
+            ?: return VaultImportResult(
+                importedCount = 0,
+                message = "Android context is not ready."
+            )
+        val deferred = CompletableDeferred<List<Uri>>()
+        pendingFileImportDeferred = deferred
+        withContext(Dispatchers.Main) {
+            try {
+                launcher.invoke()
+            } catch (_: Exception) {
+                pendingFileImportDeferred = null
+                deferred.complete(emptyList())
+            }
+        }
+        val uris = deferred.await()
+        if (uris.isEmpty()) {
+            return VaultImportResult(importedCount = 0, message = "No files selected.")
+        }
+
+        return withContext(Dispatchers.IO) {
+            val vaultCfg = getVaultFolder()
+            val targetDir = File(vaultCfg.resolvedPath.ifBlank { vaultCfg.folder })
+            if (!targetDir.exists()) targetDir.mkdirs()
+
+            var imported = 0
+            var skipped = 0
+            for (uri in uris) {
+                try {
+                    var displayName: String? = null
+                    ctx.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) displayName = cursor.getString(idx)
+                        }
+                    }
+                    val rawName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: "imported_${System.currentTimeMillis()}.txt"
+                    val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val destFile = File(targetDir, safeName)
+                    val inputStream = ctx.contentResolver.openInputStream(uri)
+                    if (inputStream == null) {
+                        skipped++
+                        continue
+                    }
+                    inputStream.use { input ->
+                        destFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    imported++
+                } catch (_: Exception) {
+                    skipped++
+                }
+            }
+
+            if (imported > 0) {
+                performLocalVaultScan(targetDir.absolutePath)
+            }
+            val msg = buildString {
+                append("Copied $imported file(s) into ${targetDir.absolutePath}")
+                if (skipped > 0) append(" ($skipped skipped)")
+                append(".")
+            }
+            VaultImportResult(
+                importedCount = imported,
+                skippedCount = skipped,
+                targetPath = targetDir.absolutePath,
+                message = msg
+            )
+        }
     }
 
     actual suspend fun scanVault(): VaultScanResult = withContext(Dispatchers.IO) {
@@ -1736,70 +1939,158 @@ actual object PlatformEngineBridge {
             ?.apply()
     }
 
+    actual suspend fun factoryResetEnvironment(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            // 1. Stop active model inference & any queued WorkManager downloads
+            releaseLocalModelBlocking()
+            appContext?.let { ctx ->
+                try {
+                    WorkManager.getInstance(ctx).cancelAllWork()
+                } catch (_: Exception) {
+                }
+            }
+            if (engine.isRunning()) {
+                try {
+                    engine.invoke("OrchestrationService", "resetApplication", emptyArray(), "127.0.0.1", uiSubject)
+                    engine.invoke("KnowledgeVault", "clear", emptyArray(), "127.0.0.1", uiSubject)
+                    engine.shutdown()
+                } catch (_: Exception) {
+                }
+            }
+
+            // 2. Clear preferences and scanner state
+            clearStorage()
+
+            // 3. Wipe app-private reveila home and downloaded models directory
+            val ctx = appContext
+            val baseDir = ctx?.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: "/data/local/tmp")
+            val homeDir = File(baseDir, "reveila")
+            val modelsDir = resolveModelsStagingDir()
+            if (modelsDir.exists()) {
+                modelsDir.deleteRecursively()
+            }
+            if (homeDir.exists()) {
+                homeDir.deleteRecursively()
+            }
+
+            // 4. Re-extract clean default configs & restart fresh engine
+            resolveSystemHomeDir()
+            ensureStartedBlocking()
+            true to "Factory reset complete. All configs, logs, downloaded GGUF models, and app-private vault data were wiped and reset to defaults."
+        } catch (e: Exception) {
+            false to "Factory reset encountered an error: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    private data class ResolvedVaultDir(
+        val dir: File,
+        val isWritable: Boolean,
+        val isAppPrivateStorage: Boolean,
+        val fellBackFrom: String? = null
+    )
+
+    private fun isAppPrivatePath(dir: File): Boolean {
+        val abs = dir.absolutePath.replace('\\', '/')
+        val homeAbs = resolveSystemHomeDir().absolutePath.replace('\\', '/')
+        val extBase = appContext?.getExternalFilesDir(null)?.absolutePath?.replace('\\', '/')
+        return abs.startsWith(homeAbs) ||
+            (extBase != null && abs.startsWith(extBase)) ||
+            abs.startsWith("/data/user/") ||
+            abs.startsWith("/data/data/")
+    }
+
     /**
-     * Resolves user-accessible vault directories on Android:
-     * 1. "Documents/..." -> Public Shared Documents (/storage/emulated/0/Documents/...).
-     * 2. "Download/..." or "Downloads/..." -> Public Shared Downloads (/storage/emulated/0/Download/...).
-     * 3. Any other relative path (e.g. "ReveilaVault") -> Public Shared Documents (/storage/emulated/0/Documents/<path>)
-     *    so ordinary users never have to dig into /Android/data/<pkg>/files/.
+     * Resolves and verifies the actual writable vault directory on Android.
+     * Whatever directory is returned here is the exact path displayed in the UI and scanned.
+     * If a public shared path (like Documents/Reveila) is not genuinely writable under Android
+     * Scoped Storage, falls back cleanly to the app-private writable ReveilaVault directory
+     * and reports the fallback so the user is informed and can use "Import Files".
      */
-    private fun resolveVaultDirectory(folderPath: String): File {
-        val ctx = appContext
+    private fun resolveVaultDirectoryWithStatus(folderPath: String): ResolvedVaultDir {
         val homeDir = resolveSystemHomeDir()
+        val appPrivateVault = File(homeDir, "ReveilaVault").apply { if (!exists()) mkdirs() }
         val normalized = folderPath.trim().replace('\\', '/')
 
-        val candidateDir: File = when {
+        val requestedDir: File = when {
             normalized.startsWith("/") -> File(normalized)
             normalized.startsWith("Download/", ignoreCase = true) ||
                 normalized.startsWith("Downloads/", ignoreCase = true) ||
                 normalized.equals("Download", ignoreCase = true) ||
                 normalized.equals("Downloads", ignoreCase = true) -> {
                 val subPath = normalized.substringAfter('/', "Reveila").ifBlank { "Reveila" }
-                val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                val pubTarget = File(publicDownloads, subPath)
-                if (canWriteOrCreateDirectory(pubTarget)) {
-                    pubTarget
-                } else {
-                    val extDownloads = ctx?.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: homeDir
-                    File(extDownloads, subPath)
-                }
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), subPath)
             }
             normalized.startsWith("Documents/", ignoreCase = true) || normalized.equals("Documents", ignoreCase = true) -> {
                 val subPath = normalized.substringAfter('/', "Reveila").ifBlank { "Reveila" }
-                val publicDocs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                val pubTarget = File(publicDocs, subPath)
-                if (canWriteOrCreateDirectory(pubTarget)) {
-                    pubTarget
-                } else {
-                    val extDocs = ctx?.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: homeDir
-                    File(extDocs, subPath)
-                }
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), subPath)
             }
             else -> {
                 val subPath = normalized.ifBlank { "Reveila" }
-                val publicDocs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                val pubTarget = File(publicDocs, subPath)
-                if (canWriteOrCreateDirectory(pubTarget)) {
-                    pubTarget
-                } else {
-                    val extDocs = ctx?.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: homeDir
-                    File(extDocs, subPath)
-                }
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), subPath)
             }
         }
 
-        if (!candidateDir.exists()) {
-            candidateDir.mkdirs()
+        if (canWriteOrCreateDirectory(requestedDir)) {
+            return ResolvedVaultDir(
+                dir = requestedDir,
+                isWritable = true,
+                isAppPrivateStorage = isAppPrivatePath(requestedDir),
+                fellBackFrom = null
+            )
         }
-        return candidateDir
+
+        // Requested path is not writable (e.g. Android Scoped Storage without All Files Access).
+        // Preserve any custom subfolder name (e.g. "Documents/Test Aegin" -> "<appPrivateVault>/Test Aegin")
+        // so user-created folders live cleanly inside the writable app-private vault.
+        val fallbackSubPath = when {
+            normalized.startsWith("Documents/", ignoreCase = true) -> normalized.substringAfter('/').trim('/')
+            normalized.startsWith("Download/", ignoreCase = true) -> normalized.substringAfter('/').trim('/')
+            normalized.startsWith("Downloads/", ignoreCase = true) -> normalized.substringAfter('/').trim('/')
+            else -> ""
+        }
+        val fallbackDir = if (fallbackSubPath.isNotEmpty() &&
+            !fallbackSubPath.equals("Reveila", ignoreCase = true) &&
+            !fallbackSubPath.equals("ReveilaVault", ignoreCase = true)
+        ) {
+            File(appPrivateVault, fallbackSubPath).apply { if (!exists()) mkdirs() }
+        } else {
+            appPrivateVault
+        }
+        val privateWritable = canWriteOrCreateDirectory(fallbackDir)
+        return ResolvedVaultDir(
+            dir = fallbackDir,
+            isWritable = privateWritable,
+            isAppPrivateStorage = true,
+            fellBackFrom = normalized.ifBlank { "Documents/Reveila" }
+        )
     }
+
+    private fun resolveVaultDirectory(folderPath: String): File =
+        resolveVaultDirectoryWithStatus(folderPath).dir
 
     private fun canWriteOrCreateDirectory(dir: File): Boolean {
         return try {
             if (!dir.exists()) {
                 dir.mkdirs()
             }
-            dir.exists() && dir.canWrite() && dir.listFiles() != null
+            if (!dir.exists() || !dir.isDirectory || !dir.canWrite() || dir.listFiles() == null) {
+                return false
+            }
+            // Probe an actual create+delete because Android Scoped Storage can report canWrite()==true
+            // on public directories even when file creation/listing of user files is restricted.
+            val probe = File(dir, ".aegin_write_probe")
+            val created = probe.createNewFile() || probe.exists()
+            if (created) {
+                probe.delete()
+            }
+            // Also require MANAGE_EXTERNAL_STORAGE (All Files Access) on Android 11+ for public
+            // shared directories; otherwise files copied by the user via Files app are invisible.
+            if (!isAppPrivatePath(dir) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (!Environment.isExternalStorageManager()) {
+                    return false
+                }
+            }
+            created
         } catch (_: Exception) {
             false
         }
@@ -1861,19 +2152,19 @@ actual object PlatformEngineBridge {
     }
 
     private fun performLocalVaultScan(folderPath: String): VaultScanResult {
-        val dir = resolveVaultDirectory(folderPath)
-        val bundledVault = File(resolveSystemHomeDir(), "ReveilaVault")
+        val resolved = resolveVaultDirectoryWithStatus(folderPath)
+        val dir = resolved.dir
         val keywordsCsv = getStorageItem("vault_focus_keywords") ?: "strategy, confidential, roadmap, architectural"
 
         val summary = vaultDeltaScanner.scan(
             rootDir = dir,
             keywordsCsv = keywordsCsv,
             sink = engineVaultSink,
-            fallbackDir = bundledVault
+            fallbackDir = null
         )
 
         return VaultScanResult(
-            folder = folderPath,
+            folder = dir.absolutePath,
             filesScanned = summary.totalIndexedFiles,
             entitiesFound = summary.totalEntitiesFound,
             chunkCount = summary.chunkCount,
@@ -1918,9 +2209,9 @@ actual object PlatformEngineBridge {
             connectedNodesCount = cluster?.getKnownNodes()?.count { it.status == com.reveila.cluster.NodeStatus.UP } ?: 0,
             pairingPayloadJson = "",
             statusMessage = when {
-                !isPaired -> "Running standalone on mobile. Pair with Aegin Desktop to offload heavy AI & Vault tasks."
-                reachable -> "Paired with Desktop Lead ($leaderUrl) as LOW-power EDGE_CLIENT."
-                else -> "Paired with Desktop Lead ($leaderUrl) — currently offline, using local/cloud fallback."
+                !isPaired -> "Running standalone. Connect to a Cluster Lead node to share AI compute and Knowledge Vault tasks."
+                reachable -> "Connected to Cluster Lead ($leaderUrl) as a cluster node."
+                else -> "Paired with Cluster Lead ($leaderUrl) — currently offline, using local/cloud fallback."
             }
         )
     }
@@ -1997,9 +2288,9 @@ actual object PlatformEngineBridge {
         getPairedClusterStatus().copy(
             leaderReachable = joined,
             statusMessage = if (joined) {
-                "Paired and connected to Desktop Lead ($primaryUrl) as LOW-power EDGE_CLIENT."
+                "Connected to Cluster Lead ($primaryUrl)."
             } else {
-                "Pairing saved ($primaryUrl). Desktop Lead is not reachable right now — will auto-connect when online."
+                "Cluster Lead saved ($primaryUrl). Not reachable right now — will auto-connect when online."
             }
         )
     }

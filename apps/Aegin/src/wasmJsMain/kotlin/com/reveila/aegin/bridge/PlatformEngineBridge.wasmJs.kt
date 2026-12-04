@@ -90,7 +90,10 @@ actual object PlatformEngineBridge {
         }
     }
 
-    actual suspend fun authenticateBiometric(): Boolean = true
+    actual suspend fun getBiometricSupportStatus(): BiometricSupportStatus =
+        BiometricSupportStatus(isSupported = false, reason = "Not supported in browser mode.")
+
+    actual suspend fun authenticateBiometric(): Boolean = false
 
     actual fun saveSensitiveData(data: String) {
         setStorageItem("sensitive_vault_secret", data)
@@ -130,6 +133,9 @@ actual object PlatformEngineBridge {
 
     actual suspend fun pickSystemFolder(): String? = null
 
+    actual suspend fun importFilesToVault(): VaultImportResult =
+        VaultImportResult(importedCount = 0, message = "File import is not supported in browser mode.")
+
     actual suspend fun scanVault(): VaultScanResult {
         docCount = 1
         chunkCount = 3
@@ -158,6 +164,11 @@ actual object PlatformEngineBridge {
 
     actual fun clearStorage() {
         memoryStorage.clear()
+    }
+
+    actual suspend fun factoryResetEnvironment(): Pair<Boolean, String> {
+        clearStorage()
+        return true to "Browser session and storage cleared."
     }
 
     actual suspend fun verifyModelPreflight(modelSizeBytes: Long): PreflightCheckResult {

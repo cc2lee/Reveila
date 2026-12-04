@@ -168,24 +168,23 @@ class ReveilaToolCoordinator(
 
     fun getBrowserConfigJson(): String {
         val current = virtualBrowser.defaultSearchUrlTemplate.trim()
+            .ifBlank { VirtualBrowser.DEFAULT_DUCKDUCKGO_TEMPLATE }
         return JsonUtil.toJsonString(
             mapOf(
                 "defaultSearchUrl" to current,
                 "presets" to listOf(
-                    mapOf("id" to "auto", "label" to "Smart Auto (News RSS + DuckDuckGo)", "url" to ""),
-                    mapOf("id" to "google", "label" to "Google Search", "url" to "https://www.google.com/search?q={query}"),
-                    mapOf("id" to "bing", "label" to "Bing Web Search", "url" to VirtualBrowser.DEFAULT_BING_SEARCH_TEMPLATE),
-                    mapOf("id" to "brave", "label" to "Brave Search", "url" to "https://search.brave.com/search?q={query}"),
-                    mapOf("id" to "duckduckgo", "label" to "DuckDuckGo HTML", "url" to VirtualBrowser.DEFAULT_DUCKDUCKGO_TEMPLATE),
-                    mapOf("id" to "google_news", "label" to "Google News RSS", "url" to VirtualBrowser.DEFAULT_GOOGLE_NEWS_RSS_TEMPLATE),
-                    mapOf("id" to "bing_news", "label" to "Bing News RSS", "url" to VirtualBrowser.DEFAULT_BING_NEWS_RSS_TEMPLATE)
+                    mapOf("id" to "google", "label" to "Google", "url" to "https://www.google.com/search?q={query}"),
+                    mapOf("id" to "bing", "label" to "Bing", "url" to VirtualBrowser.DEFAULT_BING_SEARCH_TEMPLATE),
+                    mapOf("id" to "brave", "label" to "Brave", "url" to "https://search.brave.com/search?q={query}"),
+                    mapOf("id" to "duckduckgo", "label" to "DuckDuckGo", "url" to VirtualBrowser.DEFAULT_DUCKDUCKGO_TEMPLATE),
+                    mapOf("id" to "custom", "label" to "User Defined", "url" to "")
                 )
             )
         )
     }
 
     fun saveBrowserConfigJson(defaultSearchUrl: String): String {
-        val cleaned = defaultSearchUrl.trim()
+        val cleaned = defaultSearchUrl.trim().ifBlank { VirtualBrowser.DEFAULT_DUCKDUCKGO_TEMPLATE }
         virtualBrowser.defaultSearchUrlTemplate = cleaned
         try {
             val cfgPath = resolveBrowserConfigPath()
@@ -194,7 +193,7 @@ class ReveilaToolCoordinator(
                 JsonUtil.toPrettyJsonString(mapOf("defaultSearchUrl" to cleaned)),
                 append = false
             )
-            auditLogger("BROWSER_CONFIG_UPDATED", "Updated default search URL: '${cleaned.ifBlank { "Smart Auto" }}'")
+            auditLogger("BROWSER_CONFIG_UPDATED", "Updated default search URL: '$cleaned'")
         } catch (_: Exception) {
         }
         return getBrowserConfigJson()

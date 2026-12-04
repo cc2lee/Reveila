@@ -58,7 +58,7 @@ class AeginEngineService : Service() {
                 }
                 val notification = Notification.Builder(this, channelId)
                     .setContentTitle("Aegin Sovereign AI")
-                    .setContentText("Reveila Core Engine & Personal Knowledge Folder active")
+                    .setContentText("Reveila Core Engine & Knowledge Vault active")
                     .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                     .build()
                 startForeground(1001, notification)

@@ -53,16 +53,18 @@ data class BrowserSearchPreset(
 )
 
 data class BrowserSearchConfig(
-    val defaultSearchUrl: String = "",
+    val defaultSearchUrl: String = DEFAULT_DUCKDUCKGO_URL,
     val presets: List<BrowserSearchPreset> = defaultPresets()
 ) {
     companion object {
+        const val DEFAULT_DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/?q={query}"
+
         fun defaultPresets(): List<BrowserSearchPreset> = listOf(
-            BrowserSearchPreset("auto", "Smart Auto (News RSS + DuckDuckGo)", ""),
-            BrowserSearchPreset("duckduckgo", "DuckDuckGo HTML", "https://html.duckduckgo.com/html/?q={query}"),
-            BrowserSearchPreset("google_news", "Google News RSS", "https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"),
-            BrowserSearchPreset("bing_news", "Bing News RSS", "https://www.bing.com/news/search?q={query}&format=rss"),
-            BrowserSearchPreset("bing", "Bing Web Search", "https://www.bing.com/search?q={query}")
+            BrowserSearchPreset("google", "Google", "https://www.google.com/search?q={query}"),
+            BrowserSearchPreset("bing", "Bing", "https://www.bing.com/search?q={query}"),
+            BrowserSearchPreset("brave", "Brave", "https://search.brave.com/search?q={query}"),
+            BrowserSearchPreset("duckduckgo", "DuckDuckGo", DEFAULT_DUCKDUCKGO_URL),
+            BrowserSearchPreset("custom", "User Defined", "")
         )
     }
 }
@@ -155,7 +157,25 @@ data class VaultScanResult(
 @Serializable
 data class VaultFolderConfig(
     val folder: String = "Documents/Reveila",
-    val focusKeywords: String = "strategy, confidential, roadmap, architectural"
+    val focusKeywords: String = "strategy, confidential, roadmap, architectural",
+    val resolvedPath: String = "",
+    val isWritable: Boolean = true,
+    val isAppPrivateStorage: Boolean = false,
+    val statusNotice: String = ""
+)
+
+@Serializable
+data class BiometricSupportStatus(
+    val isSupported: Boolean = false,
+    val reason: String = ""
+)
+
+@Serializable
+data class VaultImportResult(
+    val importedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val targetPath: String = "",
+    val message: String = ""
 )
 
 @Serializable
@@ -578,6 +598,7 @@ expect object PlatformEngineBridge {
         spaceName: String? = null
     ): Flow<String>
     suspend fun releaseLocalModel()
+    suspend fun getBiometricSupportStatus(): BiometricSupportStatus
     suspend fun authenticateBiometric(): Boolean
     fun saveSensitiveData(data: String)
     suspend fun triggerEmergencyStop(): Boolean
@@ -587,11 +608,13 @@ expect object PlatformEngineBridge {
     suspend fun listVaultDirectories(parentPath: String): List<String>
     suspend fun createVaultDirectory(parentPath: String, newFolderName: String): String
     suspend fun pickSystemFolder(): String?
+    suspend fun importFilesToVault(): VaultImportResult
     suspend fun scanVault(): VaultScanResult
     suspend fun getVaultStats(): VaultStats
     fun getStorageItem(key: String): String?
     fun setStorageItem(key: String, value: String)
     fun clearStorage()
+    suspend fun factoryResetEnvironment(): Pair<Boolean, String>
     suspend fun getPairedClusterStatus(): PairedClusterStatus
     suspend fun enableDesktopLeadMode(port: Int = 8080, remoteUrl: String = ""): PairedClusterStatus
     suspend fun pairWithDesktop(pairingPayloadOrUrl: String, clusterSecret: String = ""): PairedClusterStatus
@@ -1115,6 +1138,9 @@ object AeginBridge {
         return obj
     }
 
+    suspend fun getBiometricSupportStatus(): BiometricSupportStatus =
+        PlatformEngineBridge.getBiometricSupportStatus()
+
     suspend fun authenticateBiometric(): Boolean = PlatformEngineBridge.authenticateBiometric()
 
     fun saveSensitiveData(data: String) = PlatformEngineBridge.saveSensitiveData(data)
@@ -1143,6 +1169,10 @@ object AeginBridge {
 
     suspend fun pickSystemFolder(): String? {
         return PlatformEngineBridge.pickSystemFolder()
+    }
+
+    suspend fun importFilesToVault(): VaultImportResult {
+        return PlatformEngineBridge.importFilesToVault()
     }
 
     suspend fun scanVault(): VaultScanResult {
@@ -1237,6 +1267,9 @@ object AeginBridge {
     fun setStorageItem(key: String, value: String) = PlatformEngineBridge.setStorageItem(key, value)
 
     fun clearStorage() = PlatformEngineBridge.clearStorage()
+
+    suspend fun factoryResetEnvironment(): Pair<Boolean, String> =
+        PlatformEngineBridge.factoryResetEnvironment()
 
     suspend fun getConfiguredCloudProvider(): String? {
         try {

@@ -17,6 +17,7 @@ import com.reveila.aegin.ui.AeginApp
 
 class MainActivity : ComponentActivity() {
     private lateinit var folderPickerLauncher: ActivityResultLauncher<Uri?>
+    private lateinit var fileImporterLauncher: ActivityResultLauncher<Array<String>>
     private var lastAppliedDarkTheme: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,6 +33,13 @@ class MainActivity : ComponentActivity() {
         }
         PlatformEngineBridge.attachFolderPicker {
             folderPickerLauncher.launch(null)
+        }
+
+        fileImporterLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+            PlatformEngineBridge.onSystemFilesPicked(uris)
+        }
+        PlatformEngineBridge.attachFileImporter {
+            fileImporterLauncher.launch(arrayOf("*/*"))
         }
 
         // Foreground service and Reveila engine startup are launched asynchronously after the

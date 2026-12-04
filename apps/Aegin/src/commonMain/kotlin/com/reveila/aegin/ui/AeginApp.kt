@@ -25,9 +25,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -97,6 +99,7 @@ fun AeginApp(
     var userChangedPreset by remember { mutableStateOf(false) }
     var currentRoute by remember { mutableStateOf(AeginRoute.HOME) }
     var previousRoute by remember { mutableStateOf(AeginRoute.HOME) }
+    var settingsActiveTab by remember { mutableStateOf("General") }
     var activeSpaceId by remember { mutableStateOf("main-space") }
     var activeSpaceName by remember { mutableStateOf("Assistant") }
     var pendingSpacePrompt by remember { mutableStateOf<String?>(null) }
@@ -120,14 +123,28 @@ fun AeginApp(
         onDarkThemeChanged(isDark)
     }
 
-    // Non-blocking startup activation of the Reveila background engine
+    // Non-blocking startup activation of the Reveila background engine + vault path verification
     var engineStarted by remember { mutableStateOf(false) }
+    var startupVaultNotice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(120)
         engineStarted = try {
             AeginBridge.startService()
         } catch (_: Exception) {
             false
+        }
+        try {
+            val vaultCfg = AeginBridge.getVaultFolder()
+            if (!vaultCfg.isWritable || vaultCfg.statusNotice.startsWith("Configured folder")) {
+                startupVaultNotice = buildString {
+                    append(vaultCfg.statusNotice)
+                    val actualPath = vaultCfg.resolvedPath.ifBlank { vaultCfg.folder }
+                    if (actualPath.isNotBlank()) {
+                        append("\n\nActive folder:\n$actualPath")
+                    }
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -271,6 +288,8 @@ fun AeginApp(
                                 onConsumedInitialDraft = { pendingTaskDraftPrompt = null }
                             )
                             AeginRoute.SETTINGS -> SettingsScreen(
+                                activeTab = settingsActiveTab,
+                                onSelectTab = { settingsActiveTab = it },
                                 onClose = { currentRoute = AeginRoute.HOME },
                                 onOpenSecurityPortal = {
                                     previousRoute = AeginRoute.SETTINGS
@@ -293,6 +312,28 @@ fun AeginApp(
                             )
                         }
                     }
+                }
+                startupVaultNotice?.let { noticeText ->
+                    AlertDialog(
+                        onDismissRequest = { startupVaultNotice = null },
+                        title = { Text("Knowledge Vault") },
+                        text = { Text(noticeText, fontSize = 13.sp, lineHeight = 18.sp) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    startupVaultNotice = null
+                                    currentRoute = AeginRoute.SETTINGS
+                                }
+                            ) {
+                                Text("Open Settings")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { startupVaultNotice = null }) {
+                                Text("OK")
+                            }
+                        }
+                    )
                 }
                 } // end LocalTextStyle CompositionLocalProvider
             }

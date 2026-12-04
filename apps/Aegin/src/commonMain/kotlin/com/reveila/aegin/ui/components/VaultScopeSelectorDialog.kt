@@ -168,7 +168,7 @@ fun VaultScopeSelectorDialog(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = theme.cyan)
                     Spacer(modifier = Modifier.size(10.dp))
-                    Text("Scanning Personal Knowledge Folder...", color = theme.subText, fontSize = 12.sp)
+                    Text("Scanning Knowledge Vault...", color = theme.subText, fontSize = 12.sp)
                 }
             } else if (files.isEmpty()) {
                 Column(
@@ -181,7 +181,7 @@ fun VaultScopeSelectorDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "No files found in Personal Knowledge Folder",
+                        text = "No files found in Knowledge Vault",
                         color = theme.text,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
@@ -204,7 +204,7 @@ fun VaultScopeSelectorDialog(
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = "Open Settings → Personal Knowledge Folder",
+                            text = "Open Settings → Knowledge Vault",
                             color = theme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -225,9 +225,9 @@ fun VaultScopeSelectorDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Master option: Entire Personal Knowledge Folder
+                    // Master option: Entire Knowledge Vault
                     ScopeCheckRow(
-                        title = "Entire Personal Knowledge Folder",
+                        title = "Entire Knowledge Vault",
                         subtitle = "All ${files.size} ${if (files.size == 1) "file" else "files"} across root & subfolders",
                         checked = selectEntireVault,
                         accentColor = theme.cyan,

@@ -18,7 +18,7 @@ interface VaultIndexSink {
 }
 
 /**
- * Outcome of an incremental delta scan over a Personal Knowledge Folder.
+ * Outcome of an incremental delta scan over a Knowledge Vault.
  */
 data class VaultDeltaScanSummary(
     val totalIndexedFiles: Int,
@@ -32,7 +32,7 @@ data class VaultDeltaScanSummary(
 )
 
 /**
- * Stateful, thread-safe delta scanner for the Personal Knowledge Folder.
+ * Stateful, thread-safe delta scanner for the Knowledge Vault.
  *
  * Tracks each indexed file's `(lastModified, sizeBytes)` fingerprint per canonical vault root:
  * - **Unchanged files** are skipped before any disk read, PDF/DOCX extraction, or embedding.

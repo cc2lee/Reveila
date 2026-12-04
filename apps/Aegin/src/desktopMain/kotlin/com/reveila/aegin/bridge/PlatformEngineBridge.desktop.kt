@@ -328,7 +328,10 @@ actual object PlatformEngineBridge {
             }
         }
 
-    actual suspend fun authenticateBiometric(): Boolean = true
+    actual suspend fun getBiometricSupportStatus(): BiometricSupportStatus =
+        BiometricSupportStatus(isSupported = false, reason = "Not supported on Desktop.")
+
+    actual suspend fun authenticateBiometric(): Boolean = false
 
     actual fun saveSensitiveData(data: String) {
         setStorageItem("sensitive_vault_secret", data)
@@ -368,9 +371,18 @@ actual object PlatformEngineBridge {
 
     actual suspend fun getVaultFolder(): VaultFolderConfig = withContext(Dispatchers.IO) {
         val rawFolder = getStorageItem("vault_folder_path") ?: "Documents/Reveila"
-        val folder = normalizeFolderDisplayCasing(rawFolder)
+        val normalized = normalizeFolderDisplayCasing(rawFolder)
+        val dir = resolveVaultDirectory(normalized)
+        val writable = dir.exists() && dir.isDirectory && dir.canWrite()
         val keywords = getStorageItem("vault_focus_keywords") ?: "strategy, confidential, roadmap, architectural"
-        VaultFolderConfig(folder = folder, focusKeywords = keywords)
+        VaultFolderConfig(
+            folder = dir.absolutePath,
+            focusKeywords = keywords,
+            resolvedPath = dir.absolutePath,
+            isWritable = writable,
+            isAppPrivateStorage = false,
+            statusNotice = if (!writable) "Folder '${dir.absolutePath}' is not writable. Please choose a writable directory." else ""
+        )
     }
 
     actual suspend fun ensureVaultDirectory(folderPath: String): String = withContext(Dispatchers.IO) {
@@ -449,6 +461,67 @@ actual object PlatformEngineBridge {
         }
     }
 
+    actual suspend fun importFilesToVault(): VaultImportResult = withContext(Dispatchers.IO) {
+        val chosenFiles = mutableListOf<File>()
+        try {
+            javax.swing.SwingUtilities.invokeAndWait {
+                val chooser = javax.swing.JFileChooser().apply {
+                    dialogTitle = "Copy Documents into Knowledge Vault"
+                    fileSelectionMode = javax.swing.JFileChooser.FILES_ONLY
+                    isMultiSelectionEnabled = true
+                    currentDirectory = File(System.getProperty("user.home"), "Documents").apply { mkdirs() }
+                }
+                if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                    val selected = chooser.selectedFiles
+                    if (selected != null && selected.isNotEmpty()) {
+                        chosenFiles.addAll(selected)
+                    } else if (chooser.selectedFile != null) {
+                        chosenFiles.add(chooser.selectedFile)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (chosenFiles.isEmpty()) {
+            return@withContext VaultImportResult(importedCount = 0, message = "No files selected.")
+        }
+        val vaultCfg = getVaultFolder()
+        val targetDir = File(vaultCfg.resolvedPath.ifBlank { vaultCfg.folder })
+        if (!targetDir.exists()) targetDir.mkdirs()
+
+        var imported = 0
+        var skipped = 0
+        for (src in chosenFiles) {
+            try {
+                if (!src.isFile) {
+                    skipped++
+                    continue
+                }
+                val dest = File(targetDir, src.name)
+                if (src.canonicalFile != dest.canonicalFile) {
+                    src.copyTo(dest, overwrite = true)
+                }
+                imported++
+            } catch (_: Exception) {
+                skipped++
+            }
+        }
+        if (imported > 0) {
+            performLocalVaultScan(targetDir.absolutePath)
+        }
+        val msg = buildString {
+            append("Copied $imported file(s) into ${targetDir.absolutePath}")
+            if (skipped > 0) append(" ($skipped skipped)")
+            append(".")
+        }
+        VaultImportResult(
+            importedCount = imported,
+            skippedCount = skipped,
+            targetPath = targetDir.absolutePath,
+            message = msg
+        )
+    }
+
     actual suspend fun scanVault(): VaultScanResult = withContext(Dispatchers.IO) {
         val folder = getVaultFolder().folder
         performLocalVaultScan(folder)
@@ -484,6 +557,33 @@ actual object PlatformEngineBridge {
         storageMap.clear()
         vaultDeltaScanner.reset()
         saveStorageToDisk()
+    }
+
+    actual suspend fun factoryResetEnvironment(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            releaseLocalModel()
+            if (engine.isRunning()) {
+                try {
+                    engine.invoke("OrchestrationService", "resetApplication", emptyArray(), "127.0.0.1", uiSubject)
+                    engine.invoke("KnowledgeVault", "clear", emptyArray(), "127.0.0.1", uiSubject)
+                    engine.shutdown()
+                } catch (_: Exception) {
+                }
+            }
+            clearStorage()
+            val homeDir = resolveWritableSystemHome()
+            val modelsDir = File(homeDir, "models")
+            if (modelsDir.exists()) modelsDir.deleteRecursively()
+            listOf("configs", "data", "logs", "temp").forEach { sub ->
+                val target = File(homeDir, sub)
+                if (target.exists()) target.deleteRecursively()
+            }
+            resolveWritableSystemHome()
+            startService(null)
+            true to "Factory reset complete. Local configs, data, logs, and downloaded models were wiped and restored to defaults."
+        } catch (e: Exception) {
+            false to "Factory reset encountered an error: ${e.message ?: "unknown error"}"
+        }
     }
 
     private fun resolveVaultDirectory(folderPath: String): File {
@@ -843,9 +943,9 @@ actual object PlatformEngineBridge {
             connectedNodesCount = connectedNodes,
             pairingPayloadJson = if (isLead) JsonUtil.toJsonString(descriptorMap) else "",
             statusMessage = if (isLead) {
-                "Desktop Lead active on port $port (${lanUrls.firstOrNull() ?: "localhost"}). $connectedNodes node(s) online."
+                "Cluster Lead active on port $port (${lanUrls.firstOrNull() ?: "localhost"}). $connectedNodes node(s) online."
             } else {
-                "Running in standalone mode. Enable Desktop Lead Mode to pair Aegin Mobile."
+                "Running standalone. Host a Cluster Lead to let other nodes join and share AI compute & Knowledge Vault tasks."
             }
         )
     }

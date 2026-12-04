@@ -197,6 +197,10 @@ object AeginDisplayMapper {
         val trimmed = rawTier.trim()
         if (trimmed.isEmpty()) return "Unknown"
         return HARDWARE_TIER_LABELS[trimmed.uppercase()] ?: trimmed
+            .replace('-', '_')
+            .split('_')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part -> part.lowercase().replaceFirstChar { it.uppercase() } }
     }
 
     fun modelDisplayName(rawModelId: String): String {

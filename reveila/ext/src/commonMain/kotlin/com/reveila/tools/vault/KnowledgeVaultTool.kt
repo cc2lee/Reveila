@@ -3,7 +3,7 @@ import com.reveila.ai.KnowledgeVault
 import com.reveila.ai.ReveilaTool
 
 /**
- * ReveilaTool exposing exhaustive Personal Knowledge Folder inspection, multi-file folder dossiers
+ * ReveilaTool exposing exhaustive Knowledge Vault inspection, multi-file folder dossiers
  * (for relationship, cause-effect, and top-N aggregation analysis), and full document reads.
  */
 class KnowledgeVaultTool(
@@ -13,7 +13,7 @@ class KnowledgeVaultTool(
     override fun getName(): String = "knowledge_vault"
 
     override fun getDescription(): String = """
-        PRIMARY tool for inspecting and analyzing files in the user's Personal Knowledge Folder (bills, invoices, notes, reports, PDFs, DOCX, CSV, etc.).
+        PRIMARY tool for inspecting and analyzing files in the user's Knowledge Vault (bills, invoices, notes, reports, PDFs, DOCX, CSV, etc.).
         Use this tool for folder-wide aggregation (e.g. top 5 expenses, totals), comparisons, and relationship / cause-effect analysis across multiple files.
         Commands:
         - list_files: { "action": "list_files", "folder": "optional subfolder like expenses/" } (lists all indexed folders and files in scope)

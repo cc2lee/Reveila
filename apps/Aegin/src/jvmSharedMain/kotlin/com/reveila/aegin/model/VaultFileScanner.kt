@@ -9,7 +9,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Shared JVM/Android recursive scanner and lightweight document text extractor
- * for the Personal Knowledge Folder.
+ * for the Knowledge Vault.
  */
 object VaultFileScanner {
     val SUPPORTED_EXTENSIONS: Set<String> = setOf(

@@ -52,10 +52,11 @@ fun VaultFolderPickerDialog(
     val scope = rememberCoroutineScope()
 
     val initialRoot = remember(initialFolderPath) {
-        if (initialFolderPath.trim().startsWith("Download", ignoreCase = true)) {
-            "Download"
-        } else {
-            "Documents"
+        val trimmed = initialFolderPath.trim().replace('\\', '/').trimEnd('/')
+        when {
+            trimmed.startsWith("/") -> trimmed
+            trimmed.startsWith("Download", ignoreCase = true) -> "Download"
+            else -> "Documents"
         }
     }
 
@@ -364,13 +365,15 @@ fun VaultFolderPickerDialog(
                     )
                 )
 
+                val canCreate = newFolderName.trim().isNotEmpty()
                 Box(
                     modifier = Modifier
                         .height(52.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(theme.primary)
-                        .clickable {
-                            val targetName = newFolderName.trim().ifBlank { "Reveila" }
+                        .background(if (canCreate) theme.primary else theme.border)
+                        .clickable(enabled = canCreate) {
+                            val targetName = newFolderName.trim()
+                            if (targetName.isEmpty()) return@clickable
                             scope.launch {
                                 val createdPath = AeginBridge.createVaultDirectory(currentParent, targetName)
                                 selectedPath = createdPath
@@ -384,7 +387,7 @@ fun VaultFolderPickerDialog(
                 ) {
                     Text(
                         text = "+ Create",
-                        color = Color.White,
+                        color = if (canCreate) Color.White else theme.subText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Black
                     )

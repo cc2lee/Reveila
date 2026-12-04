@@ -91,7 +91,10 @@ actual object PlatformEngineBridge {
         }
     }
 
-    actual suspend fun authenticateBiometric(): Boolean = true
+    actual suspend fun getBiometricSupportStatus(): BiometricSupportStatus =
+        BiometricSupportStatus(isSupported = false, reason = "Biometric lock is not yet configured on this platform.")
+
+    actual suspend fun authenticateBiometric(): Boolean = false
 
     actual fun saveSensitiveData(data: String) {
         setStorageItem("sensitive_vault_secret", data)
@@ -131,6 +134,9 @@ actual object PlatformEngineBridge {
 
     actual suspend fun pickSystemFolder(): String? = null
 
+    actual suspend fun importFilesToVault(): VaultImportResult =
+        VaultImportResult(importedCount = 0, message = "File import is not yet supported on iOS.")
+
     actual suspend fun scanVault(): VaultScanResult {
         docCount = 1
         chunkCount = 3
@@ -169,6 +175,11 @@ actual object PlatformEngineBridge {
             "use_biometrics"
         )
         keys.forEach { NSUserDefaults.standardUserDefaults.removeObjectForKey("aegin_$it") }
+    }
+
+    actual suspend fun factoryResetEnvironment(): Pair<Boolean, String> {
+        clearStorage()
+        return true to "Local preferences and session state cleared."
     }
 
     actual suspend fun verifyModelPreflight(modelSizeBytes: Long): PreflightCheckResult {

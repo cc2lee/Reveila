@@ -91,6 +91,8 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     onClose: () -> Unit,
     onOpenSecurityPortal: () -> Unit,
+    activeTab: String = "General",
+    onSelectTab: ((String) -> Unit)? = null,
     availableThemePresets: List<AeginBrandPreset> = emptyList(),
     selectedThemePresetId: String = "",
     isDarkMode: Boolean = true,
@@ -102,8 +104,16 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     val tabs = listOf("General", "Security", "Advanced")
-    var activeTab by remember { mutableStateOf("General") }
+    var localActiveTab by remember(activeTab) { mutableStateOf(activeTab) }
+    val currentTab = if (onSelectTab != null) activeTab else localActiveTab
+    fun selectTab(tab: String) {
+        localActiveTab = tab
+        onSelectTab?.invoke(tab)
+    }
     var isBiometricEnabled by remember { mutableStateOf(false) }
+    var biometricSupport by remember {
+        mutableStateOf(com.reveila.aegin.bridge.BiometricSupportStatus(isSupported = false, reason = "Checking biometric support..."))
+    }
     var isLoadingProviders by remember { mutableStateOf(true) }
     val providersList = remember { mutableStateListOf<LlmProviderConfig>() }
     val configuredMap = remember { mutableStateMapOf<String, Boolean>() }
@@ -115,11 +125,16 @@ fun SettingsScreen(
     var assistantProvider by remember { mutableStateOf("") }
 
     var vaultFolder by remember { mutableStateOf("Documents/Reveila") }
+    var vaultStatusNotice by remember { mutableStateOf("") }
+    var isVaultAppPrivate by remember { mutableStateOf(false) }
+    var isVaultWritable by remember { mutableStateOf(true) }
+    var isImportingVaultFiles by remember { mutableStateOf(false) }
     var showCustomVaultDialog by remember { mutableStateOf(false) }
     var vaultDocCount by remember { mutableStateOf(0) }
     var vaultChunkCount by remember { mutableStateOf(0) }
     var isVaultScanning by remember { mutableStateOf(false) }
-    var browserSearchUrlDraft by remember { mutableStateOf("") }
+    var browserSearchUrlDraft by remember { mutableStateOf(com.reveila.aegin.bridge.BrowserSearchConfig.DEFAULT_DUCKDUCKGO_URL) }
+    var savedBrowserSearchUrl by remember { mutableStateOf(com.reveila.aegin.bridge.BrowserSearchConfig.DEFAULT_DUCKDUCKGO_URL) }
     var browserSearchPresets by remember { mutableStateOf(com.reveila.aegin.bridge.BrowserSearchConfig.defaultPresets()) }
     var isSavingBrowserSearch by remember { mutableStateOf(false) }
 
@@ -381,7 +396,15 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(Unit) {
-        isBiometricEnabled = AeginBridge.getStorageItem("use_biometrics") == "true"
+        try {
+            biometricSupport = AeginBridge.getBiometricSupportStatus()
+        } catch (_: Exception) {
+            biometricSupport = com.reveila.aegin.bridge.BiometricSupportStatus(
+                isSupported = false,
+                reason = "Biometric authentication is unavailable on this device."
+            )
+        }
+        isBiometricEnabled = biometricSupport.isSupported && AeginBridge.getStorageItem("use_biometrics") == "true"
 
         try {
             val status = AeginBridge.getEngineStatus()
@@ -403,7 +426,11 @@ fun SettingsScreen(
 
         try {
             val v = AeginBridge.getVaultFolder()
-            if (v.folder.isNotBlank()) vaultFolder = v.folder
+            val effectivePath = v.resolvedPath.ifBlank { v.folder }
+            if (effectivePath.isNotBlank()) vaultFolder = effectivePath
+            vaultStatusNotice = v.statusNotice
+            isVaultAppPrivate = v.isAppPrivateStorage
+            isVaultWritable = v.isWritable
         } catch (_: Exception) {
         }
 
@@ -417,6 +444,7 @@ fun SettingsScreen(
         try {
             val browserCfg = AeginBridge.getBrowserConfig()
             browserSearchUrlDraft = browserCfg.defaultSearchUrl
+            savedBrowserSearchUrl = browserCfg.defaultSearchUrl
             if (browserCfg.presets.isNotEmpty()) {
                 browserSearchPresets = browserCfg.presets
             }
@@ -710,51 +738,26 @@ fun SettingsScreen(
         }
     }
 
-    fun handleSaveLLM() {
+    fun autoSaveAssignedModels(
+        newWorker: String = workerProvider,
+        newGovernance: String = governanceProvider
+    ) {
         scope.launch {
-            isVaultScanning = true
             try {
-                val eligible = eligibleCandidateNames().toSet()
-                if (workerProvider != "Auto" && workerProvider !in eligible) {
-                    showAlert(
-                        "Untested worker model",
-                        "'$workerProvider' must be configured and pass Test connection before it can be assigned as the Worker AI Model."
-                    )
-                    return@launch
-                }
-                if (governanceProvider != "Disable" && governanceProvider != "Auto" && governanceProvider !in eligible) {
-                    showAlert(
-                        "Untested governance model",
-                        "'$governanceProvider' must be configured and pass Test connection before it can be assigned as the Governance AI Model."
-                    )
-                    return@launch
-                }
-
-                assistantProvider = workerProvider
-                AeginBridge.setStorageItem("selected_llm_provider", workerProvider)
+                assistantProvider = newWorker
+                AeginBridge.setStorageItem("selected_llm_provider", newWorker)
                 AeginBridge.setStorageItem(
                     "selected_llm_mode",
                     when {
-                        workerProvider.equals("Auto", ignoreCase = true) -> "auto"
-                        workerProvider.equals("On-Device Model", ignoreCase = true) -> "local"
+                        newWorker.equals("Auto", ignoreCase = true) -> "auto"
+                        newWorker.equals("On-Device Model", ignoreCase = true) -> "local"
                         else -> "cloud"
                     }
                 )
                 persistSettingsPreservingAssistant()
                 refreshConfiguredAndTestedStates()
-
-                val res = AeginBridge.setVaultFolder(vaultFolder)
-                val stats = AeginBridge.getVaultStats()
-                vaultDocCount = stats.documentCount
-                vaultChunkCount = stats.chunkCount
-                showAlert(
-                    "Setup complete",
-                    "Configuration saved and Personal Knowledge Folder indexed for '$vaultFolder' (${res.filesScanned} files, ${stats.chunkCount} sections)."
-                )
             } catch (e: Exception) {
-                showAlert("Error", "Failed to save configuration: ${e.message}")
-            } finally {
-                isVaultScanning = false
+                showAlert("Error", "Failed to save AI model assignment: ${e.message}")
             }
         }
     }
@@ -763,19 +766,55 @@ fun SettingsScreen(
         scope.launch {
             isVaultScanning = true
             try {
-                vaultFolder = targetFolder
                 val res = AeginBridge.setVaultFolder(targetFolder)
+                val refreshedCfg = AeginBridge.getVaultFolder()
+                val effectivePath = refreshedCfg.resolvedPath.ifBlank { res.folder.ifBlank { targetFolder } }
+                vaultFolder = effectivePath
+                vaultStatusNotice = refreshedCfg.statusNotice
+                isVaultAppPrivate = refreshedCfg.isAppPrivateStorage
+                isVaultWritable = refreshedCfg.isWritable
                 val stats = AeginBridge.getVaultStats()
                 vaultDocCount = stats.documentCount
                 vaultChunkCount = stats.chunkCount
+                val noticeSuffix = if (refreshedCfg.statusNotice.isNotBlank()) "\n\n${refreshedCfg.statusNotice}" else ""
                 showAlert(
                     "Files indexed",
-                    "Updated Personal Knowledge Folder '$targetFolder'. Files indexed: ${res.filesScanned}, searchable sections: ${stats.chunkCount}."
+                    "Knowledge Vault: '$effectivePath'. Files indexed: ${res.filesScanned}, searchable sections: ${stats.chunkCount}.$noticeSuffix"
                 )
             } catch (e: Exception) {
-                showAlert("Indexing error", e.message ?: "Failed to index Personal Knowledge Folder.")
+                showAlert("Indexing error", e.message ?: "Failed to index Knowledge Vault.")
             } finally {
                 isVaultScanning = false
+            }
+        }
+    }
+
+    fun handleImportFilesToVault() {
+        scope.launch {
+            isImportingVaultFiles = true
+            try {
+                val result = AeginBridge.importFilesToVault()
+                val refreshedCfg = AeginBridge.getVaultFolder()
+                val effectivePath = refreshedCfg.resolvedPath.ifBlank { refreshedCfg.folder }
+                if (effectivePath.isNotBlank()) vaultFolder = effectivePath
+                vaultStatusNotice = refreshedCfg.statusNotice
+                isVaultAppPrivate = refreshedCfg.isAppPrivateStorage
+                isVaultWritable = refreshedCfg.isWritable
+                val stats = AeginBridge.getVaultStats()
+                vaultDocCount = stats.documentCount
+                vaultChunkCount = stats.chunkCount
+                if (result.importedCount > 0) {
+                    showAlert(
+                        "Files imported",
+                        "${result.message}\n\nDocuments indexed: ${stats.documentCount} (${stats.chunkCount} searchable sections)."
+                    )
+                } else if (result.message.isNotBlank() && result.message != "No files selected.") {
+                    showAlert("Import Files", result.message)
+                }
+            } catch (e: Exception) {
+                showAlert("Import Error", e.message ?: "Failed to copy files into Knowledge Vault.")
+            } finally {
+                isImportingVaultFiles = false
             }
         }
     }
@@ -869,7 +908,7 @@ fun SettingsScreen(
                             )
                             val fileCountLabel = if (vaultDocCount == 1) "1 file" else "$vaultDocCount files"
                             Text(
-                                text = "Background AI: ${AeginDisplayMapper.providerDisplayName(workerProvider)} • Knowledge Folder: $fileCountLabel",
+                                text = "Background AI: ${AeginDisplayMapper.providerDisplayName(workerProvider)} • Knowledge Vault: $fileCountLabel",
                                 color = theme.subText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -894,7 +933,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     tabs.forEach { tab ->
-                        val isSelected = activeTab == tab
+                        val isSelected = currentTab == tab
                         val tabLabel = when (tab) {
                             "General" -> "Settings"
                             "Security" -> "Privacy"
@@ -910,7 +949,7 @@ fun SettingsScreen(
                                         listOf(Color.Transparent, Color.Transparent)
                                     )
                                 )
-                                .clickable { activeTab = tab }
+                                .clickable { selectTab(tab) }
                                 .padding(vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -948,83 +987,421 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (activeTab == "General") {
+            if (currentTab == "General") {
                 val eligibleModels = providersList.filter { it.name != "Disable" && it.name != "Custom" }
 
-                // 0. APPEARANCE & CORPORATE BRAND THEME (app_theme.json)
-                if (availableThemePresets.isNotEmpty()) {
-                    AppearanceThemeCard(
-                        presets = availableThemePresets,
-                        selectedPresetId = selectedThemePresetId,
-                        isDarkMode = isDarkMode,
-                        onSelectPreset = onSelectThemePreset,
-                        onToggleDarkMode = onToggleDarkMode
-                    )
-                }
-
-                // 0b. DESKTOP COMPANION PAIRING (Desktop Lead / Pair Desktop)
-                DesktopCompanionPairingCard(
-                    pairedStatus = pairedStatus,
-                    desktopRemoteUrlDraft = desktopRemoteUrlDraft,
-                    onDesktopRemoteUrlChange = { desktopRemoteUrlDraft = it },
-                    pairingInputDraft = pairingInputDraft,
-                    onPairingInputChange = { pairingInputDraft = it },
-                    isPairingBusy = isPairingBusy,
-                    onEnableDesktopLead = {
+                // 1. UNIFIED AI SETUP (Model Catalog + Worker & Governance Assignments)
+                AiSetupCard(
+                    models = eligibleModels,
+                    selectedModelName = selectedModelName,
+                    testingModelName = testingModelFromCard,
+                    localModelCheck = localModelCheck,
+                    recommendedLocalModel = capabilities.recommendedModel,
+                    isProviderConfigured = ::isProviderConfigured,
+                    isProviderTested = ::isProviderTested,
+                    onOpenSelectModal = { isModelCatalogModalVisible = true },
+                    onOpenEditModal = ::openEditModal,
+                    onTestConnection = { name ->
+                        scope.launch { runConnectionTestAndPersist(name, showFeedbackDialog = true) }
+                    },
+                    onDownloadLocalModel = { refreshLocalModelCheckAndPrompt(promptIfMissing = true) },
+                    onPauseLocalDownload = {
                         scope.launch {
-                            isPairingBusy = true
+                            val currentModel = AeginBridge.observeLocalModelDownloadState().value.modelName
+                            AeginBridge.pauseLocalModelDownload(currentModel)
+                            localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
+                            refreshConfiguredAndTestedStates()
+                        }
+                    },
+                    onCancelLocalDownload = {
+                        scope.launch {
+                            val target = AeginBridge.observeLocalModelDownloadState().value.modelName.ifBlank { activeLocalModelName() }
+                            AeginBridge.cancelLocalModelDownload(target)
+                            localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
+                            capabilities = AeginBridge.getDeviceCapabilities()
+                            refreshConfiguredAndTestedStates()
+                        }
+                    },
+                    onOpenAddNewModal = ::openAddNewProviderModal,
+                    workerProvider = workerProvider,
+                    governanceProvider = governanceProvider,
+                    isLoadingProviders = isLoadingProviders,
+                    isWorkerVerified = isProviderTested(workerProvider),
+                    isGovVerified = governanceProvider == "Disable" || isProviderTested(governanceProvider),
+                    onOpenWorkerSelectModal = { isWorkerModalVisible = true },
+                    onOpenGovSelectModal = { isGovModalVisible = true },
+                    capabilities = capabilities,
+                    localModelCatalog = localModelCatalog,
+                    isInstallingRuntime = isInstallingLocalRuntime,
+                    onInstallLocalRuntime = {
+                        scope.launch {
+                            isInstallingLocalRuntime = true
                             try {
-                                pairedStatus = AeginBridge.enableDesktopLeadMode(
-                                    port = pairedStatus.port,
-                                    remoteUrl = desktopRemoteUrlDraft
-                                )
+                                val (ok, msg) = AeginBridge.installLocalRuntime()
+                                capabilities = AeginBridge.getDeviceCapabilities()
+                                localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
+                                refreshConfiguredAndTestedStates()
+                                showAlert(if (ok) "Runtime Installed" else "Install Failed", msg)
                             } catch (e: Exception) {
-                                showAlert("Lead Mode Error", e.message ?: "Failed to start Desktop Lead.")
+                                showAlert("Install Failed", e.message ?: "Unable to install local AI runtime.")
                             } finally {
-                                isPairingBusy = false
-                            }
-                        }
-                    },
-                    onDisablePairedMode = {
-                        scope.launch {
-                            isPairingBusy = true
-                            try {
-                                pairedStatus = AeginBridge.disablePairedClusterMode()
-                            } finally {
-                                isPairingBusy = false
-                            }
-                        }
-                    },
-                    onScanWifi = {
-                        scope.launch {
-                            isPairingBusy = true
-                            try {
-                                val found = AeginBridge.discoverLanDesktopLeads()
-                                if (found.isNotEmpty()) {
-                                    pairingInputDraft = found.first()
-                                    showAlert("Desktop Found", "Discovered Aegin Desktop on Wi-Fi: ${found.first()}")
-                                } else {
-                                    showAlert("Not Found", "No Aegin Desktop Lead found on Wi-Fi. Ensure Desktop Lead Mode is enabled on the same network.")
-                                }
-                            } finally {
-                                isPairingBusy = false
-                            }
-                        }
-                    },
-                    onPairDesktop = {
-                        scope.launch {
-                            isPairingBusy = true
-                            try {
-                                pairedStatus = AeginBridge.pairWithDesktop(pairingInputDraft)
-                                showAlert("Paired Mode", pairedStatus.statusMessage)
-                            } catch (e: Exception) {
-                                showAlert("Pairing Failed", e.message ?: "Unable to pair with Desktop.")
-                            } finally {
-                                isPairingBusy = false
+                                isInstallingLocalRuntime = false
                             }
                         }
                     }
                 )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "📁 Knowledge Vault",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "This folder organizes your personal knowledge. Add documents to this folder to use them in AI inference. Supported formats: PDF (.pdf), Word (.docx), plain text (.txt, .md, .log), and structured text (.csv, .json, .xml, .yaml, .html).",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+
+                    OutlinedTextField(
+                        value = vaultFolder,
+                        onValueChange = { vaultFolder = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("Active Folder Path", color = theme.subText) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = theme.text,
+                            unfocusedTextColor = theme.text,
+                            focusedContainerColor = theme.inputBg,
+                            unfocusedContainerColor = theme.inputBg,
+                            focusedBorderColor = theme.primary,
+                            unfocusedBorderColor = theme.border
+                        )
+                    )
+
+                    if (vaultStatusNotice.isNotBlank()) {
+                        val noticeColor = if (!isVaultWritable) theme.danger else Color(0xFFF59E0B)
+                        Text(
+                            text = "${if (!isVaultWritable) "⚠️" else "ℹ️"} $vaultStatusNotice",
+                            color = noticeColor,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(noticeColor.copy(alpha = 0.08f))
+                                .border(1.dp, noticeColor.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val normalizedVault = vaultFolder.trim().replace('\\', '/').trimEnd('/')
+                        val isDefaultSelected = normalizedVault.equals("Documents/Reveila", ignoreCase = true) ||
+                            normalizedVault.equals("Documents/Reveila Vault", ignoreCase = true) ||
+                            normalizedVault.equals("Documents/ReveilaVault", ignoreCase = true) ||
+                            normalizedVault.endsWith("/Documents/Reveila", ignoreCase = true) ||
+                            normalizedVault.endsWith("/reveila/ReveilaVault", ignoreCase = true)
+                        val isCustomSelected = !isDefaultSelected
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(if (isDefaultSelected) theme.primary.copy(alpha = 0.15f) else theme.inputBg)
+                                .border(
+                                    1.dp,
+                                    if (isDefaultSelected) theme.primary else theme.border,
+                                    CircleShape
+                                )
+                                .clickable {
+                                    vaultFolder = "Documents/Reveila"
+                                    scope.launch {
+                                        AeginBridge.ensureVaultDirectory("Documents/Reveila")
+                                    }
+                                    handleSaveAndScanVault("Documents/Reveila")
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Default",
+                                color = if (isDefaultSelected) theme.primary else theme.subText,
+                                fontWeight = if (isDefaultSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(if (isCustomSelected) theme.primary.copy(alpha = 0.15f) else theme.inputBg)
+                                .border(
+                                    1.dp,
+                                    if (isCustomSelected) theme.primary else theme.border,
+                                    CircleShape
+                                )
+                                .clickable {
+                                    showCustomVaultDialog = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Custom",
+                                color = if (isCustomSelected) theme.primary else theme.subText,
+                                fontWeight = if (isCustomSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(theme.inputBg)
+                                .padding(12.dp)
+                        ) {
+                            Text("Documents", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = "$vaultDocCount",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                color = theme.text
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(theme.inputBg)
+                                .padding(12.dp)
+                        ) {
+                            Text("Indexed Sections", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = "$vaultChunkCount",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                color = theme.text
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(resolvedTheme.pillButton.primaryEnabledBrush)
+                                .clickable(enabled = !isVaultScanning && !isImportingVaultFiles) { handleSaveAndScanVault() }
+                                .pillMinWidthAtLeastHeight()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isVaultScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = resolvedTheme.pillButton.primaryEnabledText
+                                )
+                            } else {
+                                Text(
+                                    text = "Save & Re-Index",
+                                    color = resolvedTheme.pillButton.primaryEnabledText,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(theme.cyan.copy(alpha = 0.14f))
+                                .border(1.dp, theme.cyan.copy(alpha = 0.5f), CircleShape)
+                                .clickable(enabled = !isImportingVaultFiles && !isVaultScanning) { handleImportFilesToVault() }
+                                .pillMinWidthAtLeastHeight()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isImportingVaultFiles) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = theme.cyan
+                                )
+                            } else {
+                                Text(
+                                    text = "➕ Import Files",
+                                    color = theme.cyan,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Web Search Default URL Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "🌐 Web Search",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Choose the default search engine used for web and news lookups. Individual tasks (like News Brief) can override this with their own saved URL.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    var userDefinedSearchSelected by remember { mutableStateOf(false) }
+                    val knownPresetUrls = remember(browserSearchPresets) {
+                        browserSearchPresets.mapNotNull { it.url.trim().takeIf { u -> u.isNotEmpty() } }.toSet()
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        browserSearchPresets.forEach { preset ->
+                            val isCustomPreset = preset.id == "custom" || preset.url.isBlank()
+                            val trimmedDraft = browserSearchUrlDraft.trim()
+                            val selected = if (isCustomPreset) {
+                                userDefinedSearchSelected || (trimmedDraft.isNotEmpty() && trimmedDraft !in knownPresetUrls)
+                            } else {
+                                !userDefinedSearchSelected && trimmedDraft == preset.url
+                            }
+                            AeginPillButton(
+                                text = preset.label,
+                                onClick = {
+                                    if (isCustomPreset) {
+                                        userDefinedSearchSelected = true
+                                        if (browserSearchUrlDraft.isBlank()) {
+                                            browserSearchUrlDraft = com.reveila.aegin.bridge.BrowserSearchConfig.DEFAULT_DUCKDUCKGO_URL
+                                        }
+                                    } else {
+                                        userDefinedSearchSelected = false
+                                        browserSearchUrlDraft = preset.url
+                                        scope.launch {
+                                            isSavingBrowserSearch = true
+                                            try {
+                                                val saved = AeginBridge.saveBrowserConfig(preset.url)
+                                                browserSearchUrlDraft = saved.defaultSearchUrl
+                                                savedBrowserSearchUrl = saved.defaultSearchUrl
+                                            } catch (e: Exception) {
+                                                showAlert("Save Error", e.message ?: "Could not save web search URL.")
+                                            } finally {
+                                                isSavingBrowserSearch = false
+                                            }
+                                        }
+                                    }
+                                },
+                                selected = selected,
+                                variant = AeginPillButtonVariant.SURFACE,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = browserSearchUrlDraft,
+                        onValueChange = {
+                            browserSearchUrlDraft = it
+                            val trimmed = it.trim()
+                            if (trimmed.isNotEmpty() && trimmed !in knownPresetUrls) {
+                                userDefinedSearchSelected = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        placeholder = {
+                            Text(
+                                "Enter a search URL template with {query} (defaults to DuckDuckGo)",
+                                color = theme.subText,
+                                fontSize = 12.sp
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = theme.text,
+                            unfocusedTextColor = theme.text,
+                            focusedContainerColor = theme.inputBg,
+                            unfocusedContainerColor = theme.inputBg,
+                            focusedBorderColor = theme.cyan,
+                            unfocusedBorderColor = theme.border
+                        )
+                    )
+                    val hasUnsavedCustomSearchUrl = browserSearchUrlDraft.trim() != savedBrowserSearchUrl.trim()
+                    if (userDefinedSearchSelected || hasUnsavedCustomSearchUrl) {
+                        AeginPillButton(
+                            text = when {
+                                isSavingBrowserSearch -> "Saving..."
+                                !hasUnsavedCustomSearchUrl -> "Saved"
+                                else -> "Save Search URL"
+                            },
+                            variant = AeginPillButtonVariant.PRIMARY,
+                            enabled = !isSavingBrowserSearch && hasUnsavedCustomSearchUrl,
+                            fontSize = 12.sp,
+                            onClick = {
+                                scope.launch {
+                                    isSavingBrowserSearch = true
+                                    try {
+                                        val effectiveUrl = browserSearchUrlDraft.trim()
+                                            .ifBlank { com.reveila.aegin.bridge.BrowserSearchConfig.DEFAULT_DUCKDUCKGO_URL }
+                                        val saved = AeginBridge.saveBrowserConfig(effectiveUrl)
+                                        browserSearchUrlDraft = saved.defaultSearchUrl
+                                        savedBrowserSearchUrl = saved.defaultSearchUrl
+                                        showAlert(
+                                            "Web Search Updated",
+                                            "Default web search URL saved:\n${saved.defaultSearchUrl}"
+                                        )
+                                    } catch (e: Exception) {
+                                        showAlert("Save Error", e.message ?: "Could not save web search URL.")
+                                    } finally {
+                                        isSavingBrowserSearch = false
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
 
                 // 0c. PROACTIVE ALERTS & CHANNELS (Slack / Microsoft Teams / Email [+ Custom in Individual edition])
                 ProactiveAlertChannelsCard(
@@ -1129,241 +1506,181 @@ fun SettingsScreen(
                     )
                 }
 
-                // 1. UNIFIED AI SETUP (Model Catalog + Worker & Governance Assignments)
-                AiSetupCard(
-                    models = eligibleModels,
-                    selectedModelName = selectedModelName,
-                    testingModelName = testingModelFromCard,
-                    localModelCheck = localModelCheck,
-                    recommendedLocalModel = capabilities.recommendedModel,
-                    isProviderConfigured = ::isProviderConfigured,
-                    isProviderTested = ::isProviderTested,
-                    onOpenSelectModal = { isModelCatalogModalVisible = true },
-                    onOpenEditModal = ::openEditModal,
-                    onTestConnection = { name ->
-                        scope.launch { runConnectionTestAndPersist(name, showFeedbackDialog = true) }
-                    },
-                    onDownloadLocalModel = { refreshLocalModelCheckAndPrompt(promptIfMissing = true) },
-                    onPauseLocalDownload = {
+                // 0b. DESKTOP COMPANION PAIRING (Desktop Lead / Pair Desktop)
+                DesktopCompanionPairingCard(
+                    pairedStatus = pairedStatus,
+                    desktopRemoteUrlDraft = desktopRemoteUrlDraft,
+                    onDesktopRemoteUrlChange = { desktopRemoteUrlDraft = it },
+                    pairingInputDraft = pairingInputDraft,
+                    onPairingInputChange = { pairingInputDraft = it },
+                    isPairingBusy = isPairingBusy,
+                    onEnableDesktopLead = {
                         scope.launch {
-                            val currentModel = AeginBridge.observeLocalModelDownloadState().value.modelName
-                            AeginBridge.pauseLocalModelDownload(currentModel)
-                            localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
-                            refreshConfiguredAndTestedStates()
-                        }
-                    },
-                    onCancelLocalDownload = {
-                        scope.launch {
-                            val target = AeginBridge.observeLocalModelDownloadState().value.modelName.ifBlank { activeLocalModelName() }
-                            AeginBridge.cancelLocalModelDownload(target)
-                            localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
-                            capabilities = AeginBridge.getDeviceCapabilities()
-                            refreshConfiguredAndTestedStates()
-                        }
-                    },
-                    onOpenAddNewModal = ::openAddNewProviderModal,
-                    workerProvider = workerProvider,
-                    governanceProvider = governanceProvider,
-                    isLoadingProviders = isLoadingProviders,
-                    isWorkerVerified = isProviderTested(workerProvider),
-                    isGovVerified = governanceProvider == "Disable" || isProviderTested(governanceProvider),
-                    onOpenWorkerSelectModal = { isWorkerModalVisible = true },
-                    onOpenGovSelectModal = { isGovModalVisible = true },
-                    onSaveConfiguration = ::handleSaveLLM,
-                    capabilities = capabilities,
-                    localModelCatalog = localModelCatalog,
-                    isInstallingRuntime = isInstallingLocalRuntime,
-                    onInstallLocalRuntime = {
-                        scope.launch {
-                            isInstallingLocalRuntime = true
+                            isPairingBusy = true
                             try {
-                                val (ok, msg) = AeginBridge.installLocalRuntime()
-                                capabilities = AeginBridge.getDeviceCapabilities()
-                                localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
-                                refreshConfiguredAndTestedStates()
-                                showAlert(if (ok) "Runtime Installed" else "Install Failed", msg)
+                                pairedStatus = AeginBridge.enableDesktopLeadMode(
+                                    port = pairedStatus.port,
+                                    remoteUrl = desktopRemoteUrlDraft
+                                )
                             } catch (e: Exception) {
-                                showAlert("Install Failed", e.message ?: "Unable to install local AI runtime.")
+                                showAlert("Lead Mode Error", e.message ?: "Failed to start Cluster Lead.")
                             } finally {
-                                isInstallingLocalRuntime = false
+                                isPairingBusy = false
+                            }
+                        }
+                    },
+                    onDisablePairedMode = {
+                        scope.launch {
+                            isPairingBusy = true
+                            try {
+                                pairedStatus = AeginBridge.disablePairedClusterMode()
+                            } finally {
+                                isPairingBusy = false
+                            }
+                        }
+                    },
+                    onScanWifi = {
+                        scope.launch {
+                            isPairingBusy = true
+                            try {
+                                val found = AeginBridge.discoverLanDesktopLeads()
+                                if (found.isNotEmpty()) {
+                                    pairingInputDraft = found.first()
+                                    showAlert("Lead Node Found", "Discovered a Cluster Lead on Wi-Fi: ${found.first()}")
+                                } else {
+                                    showAlert("Not Found", "No Cluster Lead found on Wi-Fi. Ensure a Lead Node is active on the same network.")
+                                }
+                            } finally {
+                                isPairingBusy = false
+                            }
+                        }
+                    },
+                    onPairDesktop = {
+                        scope.launch {
+                            isPairingBusy = true
+                            try {
+                                pairedStatus = AeginBridge.pairWithDesktop(pairingInputDraft)
+                                showAlert("Cluster Connection", pairedStatus.statusMessage)
+                            } catch (e: Exception) {
+                                showAlert("Connection Failed", e.message ?: "Unable to connect to Cluster Lead.")
+                            } finally {
+                                isPairingBusy = false
                             }
                         }
                     }
                 )
 
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Personal Knowledge Folder",
-                    color = theme.text,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                // 0. APPEARANCE & CORPORATE BRAND THEME (app_theme.json)
+                if (availableThemePresets.isNotEmpty()) {
+                    AppearanceThemeCard(
+                        presets = availableThemePresets,
+                        selectedPresetId = selectedThemePresetId,
+                        isDarkMode = isDarkMode,
+                        onSelectPreset = onSelectThemePreset,
+                        onToggleDarkMode = onToggleDarkMode
+                    )
+                }
 
+            }
+
+
+            if (currentTab == "Security") {
+                // 1. QUICK PRIVACY CONTROLS (most frequently used toggles on top)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(theme.card)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "This folder organizes your personal knowledge. Add documents to this folder to use them in AI inference. Supported formats: PDF (.pdf), Word (.docx), plain text (.txt, .md, .log), and structured text (.csv, .json, .xml, .yaml, .html).",
-                        color = theme.subText,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
+                        text = "🔐 Quick Privacy Controls",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
                     )
 
-                    OutlinedTextField(
-                        value = vaultFolder,
-                        onValueChange = { vaultFolder = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        placeholder = { Text("Folder Path (e.g. Documents/Reveila)", color = theme.subText) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = theme.text,
-                            unfocusedTextColor = theme.text,
-                            focusedContainerColor = theme.inputBg,
-                            unfocusedContainerColor = theme.inputBg,
-                            focusedBorderColor = theme.primary,
-                            unfocusedBorderColor = theme.border
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.inputBg)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Pause Background AI",
+                                color = theme.text,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Temporarily pause scheduled tasks and document indexing.",
+                                color = theme.subText,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Switch(
+                            checked = isSuspended,
+                            onCheckedChange = { handleToggleSuspend(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = theme.primary,
+                                uncheckedThumbColor = theme.subText,
+                                uncheckedTrackColor = theme.card,
+                                uncheckedBorderColor = theme.border
+                            )
                         )
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val isDefaultSelected = vaultFolder.equals("Documents/Reveila", ignoreCase = true) ||
-                            vaultFolder.equals("Documents/Reveila Vault", ignoreCase = true) ||
-                            vaultFolder.equals("Documents/ReveilaVault", ignoreCase = true)
-                        val isCustomSelected = !isDefaultSelected
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(CircleShape)
-                                .background(if (isDefaultSelected) theme.primary.copy(alpha = 0.15f) else theme.inputBg)
-                                .border(
-                                    1.dp,
-                                    if (isDefaultSelected) theme.primary else theme.border,
-                                    CircleShape
-                                )
-                                .clickable {
-                                    vaultFolder = "Documents/Reveila"
-                                    scope.launch {
-                                        AeginBridge.ensureVaultDirectory("Documents/Reveila")
-                                    }
-                                    handleSaveAndScanVault("Documents/Reveila")
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Default",
-                                color = if (isDefaultSelected) theme.primary else theme.subText,
-                                fontWeight = if (isDefaultSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                maxLines = 1
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(CircleShape)
-                                .background(if (isCustomSelected) theme.primary.copy(alpha = 0.15f) else theme.inputBg)
-                                .border(
-                                    1.dp,
-                                    if (isCustomSelected) theme.primary else theme.border,
-                                    CircleShape
-                                )
-                                .clickable {
-                                    showCustomVaultDialog = true
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Custom",
-                                color = if (isCustomSelected) theme.primary else theme.subText,
-                                fontWeight = if (isCustomSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                maxLines = 1
-                            )
-                        }
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.inputBg)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(theme.inputBg)
-                                .padding(12.dp)
-                        ) {
-                            Text("Documents", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
-                                text = "$vaultDocCount",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Black,
-                                color = theme.text
+                                text = "Biometric App Lock",
+                                color = if (biometricSupport.isSupported) theme.text else theme.subText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (biometricSupport.isSupported) {
+                                    "Require fingerprint or face authentication when opening Aegin."
+                                } else {
+                                    biometricSupport.reason.ifBlank { "Not supported on this device." }
+                                },
+                                color = theme.subText,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
                             )
                         }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(theme.inputBg)
-                                .padding(12.dp)
-                        ) {
-                            Text("Indexed Sections", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
-                            Text(
-                                text = "$vaultChunkCount",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Black,
-                                color = theme.text
+                        Switch(
+                            checked = biometricSupport.isSupported && isBiometricEnabled,
+                            enabled = biometricSupport.isSupported,
+                            onCheckedChange = { if (biometricSupport.isSupported) toggleBiometrics(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = theme.primary,
+                                uncheckedThumbColor = theme.subText,
+                                uncheckedTrackColor = theme.card,
+                                uncheckedBorderColor = theme.border
                             )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(resolvedTheme.pillButton.primaryEnabledBrush)
-                                .clickable(enabled = !isVaultScanning) { handleSaveAndScanVault() }
-                                .pillMinWidthAtLeastHeight()
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isVaultScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = resolvedTheme.pillButton.primaryEnabledText
-                                )
-                            } else {
-                                Text(
-                                    text = "Save & Re-Index",
-                                    color = resolvedTheme.pillButton.primaryEnabledText,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                        )
                     }
                 }
 
-                // Web Search & Virtual Browser Default URL Card
+                // 2. SECURITY EVENTS (activity, approvals & protections)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1374,104 +1691,27 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "🌐 Web Search & Virtual Browser",
+                        text = "📋 Privacy & Safety Audit Logs",
                         color = theme.text,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Choose the default search engine or news feed URL used by the Virtual Browser. Individual tasks (like News Brief) can override this with their own saved URL.",
+                        text = "Inspect active on-device privacy protections, pending action approvals, and recent safety audit events.",
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        browserSearchPresets.forEach { preset ->
-                            val selected = browserSearchUrlDraft.trim() == preset.url
-                            AeginPillButton(
-                                text = preset.label,
-                                onClick = { browserSearchUrlDraft = preset.url },
-                                selected = selected,
-                                variant = AeginPillButtonVariant.SURFACE,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = browserSearchUrlDraft,
-                        onValueChange = { browserSearchUrlDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        placeholder = {
-                            Text(
-                                "Leave blank for Smart Auto, or enter a URL / template with {query}",
-                                color = theme.subText,
-                                fontSize = 12.sp
-                            )
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = theme.text,
-                            unfocusedTextColor = theme.text,
-                            focusedContainerColor = theme.inputBg,
-                            unfocusedContainerColor = theme.inputBg,
-                            focusedBorderColor = theme.cyan,
-                            unfocusedBorderColor = theme.border
-                        )
+                    AeginPillButton(
+                        text = "Open Audit Logs",
+                        onClick = { onOpenSecurityPortal() },
+                        variant = AeginPillButtonVariant.SURFACE,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(resolvedTheme.pillButton.primaryEnabledBrush)
-                            .clickable(enabled = !isSavingBrowserSearch) {
-                                scope.launch {
-                                    isSavingBrowserSearch = true
-                                    try {
-                                        val saved = AeginBridge.saveBrowserConfig(browserSearchUrlDraft.trim())
-                                        browserSearchUrlDraft = saved.defaultSearchUrl
-                                        showAlert(
-                                            "Browser Search Updated",
-                                            if (saved.defaultSearchUrl.isBlank()) {
-                                                "Virtual Browser set to Smart Auto (News RSS + DuckDuckGo fallback)."
-                                            } else {
-                                                "Default Virtual Browser search URL saved:\n${saved.defaultSearchUrl}"
-                                            }
-                                        )
-                                    } catch (e: Exception) {
-                                        showAlert("Save Error", e.message ?: "Could not save browser search URL.")
-                                    } finally {
-                                        isSavingBrowserSearch = false
-                                    }
-                                }
-                            }
-                            .pillMinWidthAtLeastHeight()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (isSavingBrowserSearch) "Saving..." else "Save Search URL",
-                            color = resolvedTheme.pillButton.primaryEnabledText,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.sp
-                        )
-                    }
                 }
-            }
 
-
-            if (activeTab == "Security") {
-                Text(
-                    text = "Security",
-                    color = theme.text,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
+                // 3. GOVERNANCE POLICY (detailed rules & risk thresholds)
                 GovernancePolicyEditorCard(
                     policy = governancePolicy,
                     appEdition = appEdition,
@@ -1509,238 +1749,110 @@ fun SettingsScreen(
                         }
                     }
                 )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.card)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Suspend Execution",
-                            color = theme.text,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Pause background AI tasks and indexing.",
-                            color = theme.subText,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
-                    }
-                    Switch(
-                        checked = isSuspended,
-                        onCheckedChange = { handleToggleSuspend(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = theme.primary,
-                            uncheckedThumbColor = theme.subText,
-                            uncheckedTrackColor = theme.inputBg,
-                            uncheckedBorderColor = theme.border
-                        )
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.card)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Biometric Lock",
-                            color = theme.text,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Require biometric authentication on startup.",
-                            color = theme.subText,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
-                    }
-                    Switch(
-                        checked = isBiometricEnabled,
-                        onCheckedChange = { toggleBiometrics(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = theme.primary,
-                            uncheckedThumbColor = theme.subText,
-                            uncheckedTrackColor = theme.inputBg,
-                            uncheckedBorderColor = theme.border
-                        )
-                    )
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.card)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Privacy & Safety Portal",
-                        color = theme.text,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Review on-device privacy protections, approvals, and recent safety activity.",
-                        color = theme.subText,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    )
-                    AeginPillButton(
-                        text = "Open Privacy & Safety Portal",
-                        onClick = { onOpenSecurityPortal() },
-                        variant = AeginPillButtonVariant.SURFACE,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
             }
 
-            if (activeTab == "Advanced") {
-                Text(
-                    text = "Diagnostics & Device Health",
-                    color = theme.text,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
+            if (currentTab == "Advanced") {
+                // 1. SYSTEM & ENGINE HEALTH (at-a-glance status tiles + quick index sync)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(theme.card)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "On-Device AI Readiness",
-                        color = theme.text,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Device Tier: ${AeginDisplayMapper.hardwareTier(capabilities.hardwareTier)} • Recommended: ${AeginDisplayMapper.modelDisplayName(capabilities.recommendedModel)}",
-                        color = if (capabilities.canRunLocalGguf) theme.success else theme.warning,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Memory: ${capabilities.totalRamGb} GB total (${capabilities.availableRamGb} GB free) • Storage: ${capabilities.freeDiskGb} GB free",
-                        color = theme.subText,
-                        fontSize = 12.sp
-                    )
-                    val gpuSummary = when {
-                        capabilities.hasDiscreteGpu && capabilities.gpuName.isNotBlank() ->
-                            "${capabilities.gpuName} (${capabilities.gpuVramGb} GB VRAM)"
-                        capabilities.hasUnifiedMemoryGpu ->
-                            "${capabilities.gpuName.ifBlank { "Unified GPU" }} (${capabilities.gpuVramGb} GB)"
-                        capabilities.supportsVulkanCompute -> "Vulkan Available"
-                        else -> "CPU-Only"
-                    }
-                    Text(
-                        text = "Processor: ${capabilities.cpuAbi}${if (capabilities.cpuCores > 0) " (${capabilities.cpuCores} cores)" else ""} • Fast Math: ${if (capabilities.supportsSimdDotProd) "Yes" else "No"} • GPU: $gpuSummary",
-                        color = theme.subText,
-                        fontSize = 12.sp
-                    )
-                    if (capabilities.downgradedReason.isNotBlank()) {
-                        Text(
-                            text = "Auto-Adjustment: ${capabilities.downgradedReason}",
-                            color = theme.warning,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
-                        )
-                    }
-                    Text(
-                        text = "Offline Model Storage Folder:",
-                        color = theme.text,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = capabilities.modelsStagingPath.ifBlank { "$storageMountPath/models" },
-                        color = theme.subText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
-                    )
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.card)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Engine & Companion Health",
-                        color = theme.text,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Edition: ${appEdition.uppercase()} • Companion Mode: ${pairedStatus.mode} • ${if (pairedStatus.isServerRunning || pairedStatus.leaderReachable) "Connected" else "Standalone / Stand-by"}",
-                        color = theme.subText,
-                        fontSize = 12.sp
-                    )
-                    Text(
-                        text = "System Storage Mount Path:",
-                        color = theme.text,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = storageMountPath,
-                        color = theme.subText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
-                    )
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.card)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Personal Knowledge Index Sync",
-                        color = theme.text,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Re-scan your Personal Knowledge Folder so Aegin picks up new or edited files.",
-                        color = theme.subText,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    )
+                    val engineStatusLabel = when {
+                        !isRunning -> "Stopped"
+                        isSuspended -> "Paused"
+                        else -> "Healthy"
+                    }
+                    val engineStatusColor = when {
+                        !isRunning -> theme.danger
+                        isSuspended -> theme.warning
+                        else -> theme.success
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "⚡ System Health",
+                            color = theme.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = engineStatusLabel,
+                            color = engineStatusColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(engineStatusColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .padding(10.dp)
+                        ) {
+                            Text("Edition", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = appEdition.replaceFirstChar { it.uppercase() },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.text
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .padding(10.dp)
+                        ) {
+                            Text("Cluster Mode", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            val linked = pairedStatus.isServerRunning || pairedStatus.leaderReachable
+                            Text(
+                                text = if (linked) "Connected" else "Standalone",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (linked) theme.success else theme.text
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .padding(10.dp)
+                        ) {
+                            Text("Knowledge Index", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = "$vaultDocCount files • $vaultChunkCount sections",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.text
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -1753,47 +1865,237 @@ fun SettingsScreen(
                                         val stats = AeginBridge.getVaultStats()
                                         vaultDocCount = stats.documentCount
                                         vaultChunkCount = stats.chunkCount
-                                        showAlert("Index Sync", "Personal Knowledge Folder scan completed successfully.")
+                                        showAlert("Index Sync", "Knowledge Vault scan completed ($vaultDocCount files, $vaultChunkCount sections).")
                                     } catch (e: Exception) {
                                         showAlert("Scan Failed", e.message ?: "Error triggering scan")
                                     }
                                 }
                             }
                             .pillMinWidthAtLeastHeight()
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Force Re-Scan Now",
+                            text = "Re-Scan Knowledge Index",
                             color = resolvedTheme.pillButton.primaryEnabledText,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
+                // 2. ON-DEVICE AI HARDWARE READINESS (scannable metric tiles)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(theme.card)
-                        .border(1.dp, theme.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🩺 On-Device AI Readiness",
+                            color = theme.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val readyColor = if (capabilities.canRunLocalGguf) theme.success else theme.warning
+                        Text(
+                            text = if (capabilities.canRunLocalGguf) "Ready" else "Limited",
+                            color = readyColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(readyColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .padding(10.dp)
+                        ) {
+                            Text("Hardware Tier", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = AeginDisplayMapper.hardwareTier(capabilities.hardwareTier),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.text
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .padding(10.dp)
+                        ) {
+                            Text("Recommended Model", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = AeginDisplayMapper.modelDisplayName(capabilities.recommendedModel),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    val gpuSummary = when {
+                        capabilities.hasDiscreteGpu && capabilities.gpuName.isNotBlank() ->
+                            "${capabilities.gpuName} (${capabilities.gpuVramGb} GB)"
+                        capabilities.hasUnifiedMemoryGpu ->
+                            "${capabilities.gpuName.ifBlank { "Unified GPU" }} (${capabilities.gpuVramGb} GB)"
+                        capabilities.supportsVulkanCompute -> "Vulkan"
+                        else -> "CPU"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .padding(10.dp)
+                        ) {
+                            Text("Memory (RAM)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = "${capabilities.availableRamGb} GB free / ${capabilities.totalRamGb} GB",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.text
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .padding(10.dp)
+                        ) {
+                            Text("Disk Storage", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(
+                                text = "${capabilities.freeDiskGb} GB free",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.text
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.inputBg)
+                            .padding(10.dp)
+                    ) {
+                        Text("Processor & Graphics", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                        Text(
+                            text = "${capabilities.cpuAbi}${if (capabilities.cpuCores > 0) " (${capabilities.cpuCores} cores)" else ""} • $gpuSummary",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (capabilities.downgradedReason.isNotBlank()) {
+                        Text(
+                            text = "ℹ️ ${capabilities.downgradedReason}",
+                            color = theme.warning,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+
+                // 3. STORAGE LOCATIONS (quiet technical reference for debugging)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "📂 Storage Locations",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Offline Models", color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = capabilities.modelsStagingPath.ifBlank { "$storageMountPath/models" },
+                            color = theme.text,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Knowledge Vault", color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = vaultFolder,
+                            color = theme.text,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("System Data", color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = storageMountPath,
+                            color = theme.text,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                // 4. DANGER ZONE (Reset at the very bottom)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.danger.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Reset Application Environment",
+                        text = "⚠️ Reset Application",
                         color = theme.text,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Wipes all local state, storage parameters, and keys. This operation cannot be rolled back.",
+                        text = "Choose between a soft reset (keeps downloaded models & Knowledge Vault) or a full factory reset.",
                         color = theme.subText,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
                     )
                     Box(
                         modifier = Modifier
@@ -1806,10 +2108,10 @@ fun SettingsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Reset Everything",
+                            text = "Reset Options...",
                             color = theme.danger,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1826,7 +2128,7 @@ fun SettingsScreen(
         val testedCandidates = eligibleCandidateNames()
         val workerItems = listOf("Auto") + testedCandidates
         ProviderListDialog(
-            title = "Select Task Execution AI",
+            title = "Select Worker Model",
             items = workerItems,
             isConfigured = { isProviderConfigured(it) },
             isTested = { isProviderTested(it) },
@@ -1836,6 +2138,7 @@ fun SettingsScreen(
             onSelect = { chosen ->
                 workerProvider = chosen
                 isWorkerModalVisible = false
+                autoSaveAssignedModels(newWorker = chosen)
             },
             onCancel = { isWorkerModalVisible = false }
         )
@@ -1866,7 +2169,7 @@ fun SettingsScreen(
             addAll(testedCandidates)
         }
         ProviderListDialog(
-            title = "Select Safety Guard AI",
+            title = "Select Governance Model",
             items = govChoices,
             isConfigured = { isProviderConfigured(it) },
             isTested = { isProviderTested(it) },
@@ -1876,6 +2179,7 @@ fun SettingsScreen(
             onSelect = { chosen ->
                 governanceProvider = chosen
                 isGovModalVisible = false
+                autoSaveAssignedModels(newGovernance = chosen)
             },
             onCancel = { isGovModalVisible = false }
         )
@@ -2086,34 +2390,94 @@ fun SettingsScreen(
     if (showConfirmResetDialog) {
         AlertDialog(
             onDismissRequest = { showConfirmResetDialog = false },
-            title = { Text("Confirm Destructive Reset") },
+            title = { Text("Choose Reset Level") },
             text = {
-                Text("Are you absolutely sure you want to reset the environment? All configuration parameters will clear.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showConfirmResetDialog = false
-                        scope.launch {
-                            try {
-                                AeginBridge.invoke("OrchestrationService", "resetApplication", emptyList())
-                                AeginBridge.invoke("KnowledgeVault", "clear", emptyList())
-                                AeginBridge.clearStorage()
-                                vaultDocCount = 0
-                                vaultChunkCount = 0
-                                showAlert(
-                                    "Reset Complete",
-                                    "Application reset complete. Configuration parameters have been cleared."
-                                )
-                            } catch (e: Exception) {
-                                showAlert("Reset Warning", e.message ?: "Reset executed.")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Select how much local state to clear:",
+                        color = theme.subText,
+                        fontSize = 12.sp
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.inputBg)
+                            .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                            .clickable {
+                                showConfirmResetDialog = false
+                                scope.launch {
+                                    try {
+                                        AeginBridge.invoke("OrchestrationService", "resetApplication", emptyList())
+                                        AeginBridge.invoke("KnowledgeVault", "clear", emptyList())
+                                        AeginBridge.clearStorage()
+                                        vaultDocCount = 0
+                                        vaultChunkCount = 0
+                                        showAlert(
+                                            "Soft Reset Complete",
+                                            "Chat sessions, search index, and preferences were cleared. Downloaded GGUF models and Knowledge Vault files were preserved."
+                                        )
+                                    } catch (e: Exception) {
+                                        showAlert("Reset Warning", e.message ?: "Reset executed.")
+                                    }
+                                }
                             }
-                        }
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Soft Reset (Keep Models & Vault)",
+                            color = theme.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Clears chat sessions, search index, and saved preferences. Preserves downloaded GGUF models and Knowledge Vault files.",
+                            color = theme.subText,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
                     }
-                ) {
-                    Text("Reset Platform", color = theme.danger)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.danger.copy(alpha = 0.08f))
+                            .border(1.dp, theme.danger.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                showConfirmResetDialog = false
+                                scope.launch {
+                                    try {
+                                        val (ok, msg) = AeginBridge.factoryResetEnvironment()
+                                        vaultDocCount = 0
+                                        vaultChunkCount = 0
+                                        localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
+                                        capabilities = AeginBridge.getDeviceCapabilities()
+                                        showAlert(if (ok) "Factory Reset Complete" else "Reset Warning", msg)
+                                    } catch (e: Exception) {
+                                        showAlert("Reset Warning", e.message ?: "Factory reset failed.")
+                                    }
+                                }
+                            }
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Full Factory Reset (Wipe Everything)",
+                            color = theme.danger,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Deletes all configs, logs, downloaded GGUF models, and app-private vault data, returning Reveila to its original unconfigured state.",
+                            color = theme.subText,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
                 }
             },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showConfirmResetDialog = false }) {
                     Text("Cancel")
@@ -2279,11 +2643,10 @@ private fun ProviderSelectorRow(
     val theme = LocalAeginColors.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = label.uppercase(),
+            text = label,
             color = theme.text,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 1.sp
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
         )
         Text(
             text = description,
@@ -2514,35 +2877,32 @@ private fun AiSetupCard(
     isGovVerified: Boolean,
     onOpenWorkerSelectModal: () -> Unit,
     onOpenGovSelectModal: () -> Unit,
-    onSaveConfiguration: () -> Unit,
     capabilities: DeviceCapabilityReport = DeviceCapabilityReport(),
     localModelCatalog: List<LocalModelManifestEntry> = emptyList(),
     isInstallingRuntime: Boolean = false,
     onInstallLocalRuntime: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
-    Spacer(modifier = Modifier.height(4.dp))
-    Text(
-        text = "Configure AI Providers",
-        color = theme.text,
-        fontSize = 16.sp,
-        fontWeight = FontWeight.Bold
-    )
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(theme.card)
-            .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+            .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
+            text = "🤖 Configure AI Providers",
+            color = theme.text,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
             text = "Choose an AI provider to edit its properties.",
             color = theme.subText,
-            fontSize = 13.sp,
-            lineHeight = 18.sp
+            fontSize = 12.sp,
+            lineHeight = 17.sp
         )
 
         val activeModel = models.find { it.name.equals(selectedModelName, ignoreCase = true) }
@@ -2741,25 +3101,23 @@ private fun AiSetupCard(
         }
     }
 
-    Spacer(modifier = Modifier.height(4.dp))
-    Text(
-        text = "Assign Autonomous AI Providers",
-        color = theme.text,
-        fontSize = 16.sp,
-        fontWeight = FontWeight.Bold
-    )
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(theme.card)
-            .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+            .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(
+            text = "⚡ Assign AI Models",
+            color = theme.text,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
         ProviderSelectorRow(
-            label = "Task Execution AI",
+            label = "Worker Model",
             description = "Default model for automated tasks and smart routing.",
             selectedProvider = workerProvider,
             isLoading = isLoadingProviders,
@@ -2768,7 +3126,7 @@ private fun AiSetupCard(
         )
 
         ProviderSelectorRow(
-            label = "Safety Guard AI",
+            label = "Governance Model",
             description = "Reviews requests and tasks for safety and policy risks (prefers private on-device or self-hosted models).",
             selectedProvider = governanceProvider,
             isLoading = isLoadingProviders,
@@ -2799,26 +3157,6 @@ private fun AiSetupCard(
                 color = govNotice.second,
                 fontSize = 11.sp,
                 lineHeight = 15.sp
-            )
-        }
-
-        val savePillStyle = LocalAeginTheme.current.pillButton
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(savePillStyle.primaryEnabledBrush)
-                .clickable { onSaveConfiguration() }
-                .pillMinWidthAtLeastHeight()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Save AI Configuration",
-                color = savePillStyle.primaryEnabledText,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -3792,11 +4130,10 @@ private fun AppearanceThemeCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Appearance & Brand Theme",
-                    color = theme.subText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp
+                    text = "🎨 App Themes",
+                    color = theme.text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "Configured via app_theme.json • Font: ${resolvedTheme.typography.fontFamilyName}",
@@ -3902,41 +4239,6 @@ private fun AppearanceThemeCard(
                 }
             }
         }
-
-        // Compact live preview of pill button states driven by app_theme.json
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AeginPillButton(
-                text = "Enabled",
-                leadingIcon = AeginIconType.SPARKLES,
-                enabled = true,
-                onClick = {}
-            )
-            AeginPillButton(
-                text = "Selected",
-                leadingIcon = AeginIconType.CHECK,
-                enabled = true,
-                selected = true,
-                onClick = {}
-            )
-            AeginPillButton(
-                text = "Disabled",
-                leadingIcon = AeginIconType.SHIELD,
-                enabled = false,
-                onClick = {}
-            )
-            AeginPillButton(
-                text = "Primary",
-                variant = AeginPillButtonVariant.PRIMARY,
-                enabled = true,
-                onClick = {}
-            )
-        }
     }
 }
 
@@ -3973,18 +4275,19 @@ private fun ProactiveAlertChannelsCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Proactive Alerts & Channels",
-                        color = theme.subText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        text = "🔌 Connect Apps",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = if (isEnterprise) "ENTERPRISE" else "INDIVIDUAL",
-                        color = if (isEnterprise) theme.accent else theme.cyan,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    if (isEnterprise) {
+                        Text(
+                            text = "ENTERPRISE",
+                            color = theme.accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
                 Text(
                     text = if (isEnterprise) {
@@ -4360,6 +4663,26 @@ private fun AlertChannelConfigDialog(
     }
 }
 
+private val KNOWN_KEYWORD_ACRONYMS = setOf("SSN", "API", "JWT", "PII", "DLP", "AWS", "ID", "HIPAA", "PCI", "SOC2", "GDPR", "PIN", "CVV")
+
+private fun formatRestrictedKeywordLabel(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return trimmed
+    // Preserve user's natural mixed-case entry (e.g. "Project Apollo")
+    val hasLower = trimmed.any { it.isLowerCase() }
+    if (hasLower && !trimmed.contains('_')) return trimmed
+    return trimmed.split('_', ' ')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { part ->
+            val upper = part.uppercase()
+            if (upper in KNOWN_KEYWORD_ACRONYMS) {
+                upper
+            } else {
+                part.lowercase().replaceFirstChar { it.uppercase() }
+            }
+        }
+}
+
 @Composable
 private fun GovernancePolicyEditorCard(
     policy: com.reveila.aegin.bridge.GovernancePolicyConfig,
@@ -4404,18 +4727,19 @@ private fun GovernancePolicyEditorCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Governance Policy",
-                        color = theme.subText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        text = "🛡️ Governance Policy",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = if (isEnterprise) "ENTERPRISE • READ-ONLY" else "INDIVIDUAL • EDITABLE",
-                        color = if (isEnterprise) theme.accent else theme.success,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    if (isEnterprise) {
+                        Text(
+                            text = "ENTERPRISE • READ-ONLY",
+                            color = theme.accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
                 Text(
                     text = if (isEnterprise) {
@@ -4507,8 +4831,9 @@ private fun GovernancePolicyEditorCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     draftKeywords.forEach { kw ->
+                        val displayKw = formatRestrictedKeywordLabel(kw)
                         AeginPillButton(
-                            text = if (isEnterprise) kw else "$kw ×",
+                            text = if (isEnterprise) displayKw else "$displayKw ×",
                             enabled = !isEnterprise && !isSaving,
                             onClick = {
                                 draftKeywords = draftKeywords.filterNot { it.equals(kw, ignoreCase = true) }
@@ -4527,7 +4852,7 @@ private fun GovernancePolicyEditorCard(
                     OutlinedTextField(
                         value = newKeywordDraft,
                         onValueChange = { newKeywordDraft = it },
-                        placeholder = { Text("Add keyword (e.g. TAX_ID, SECRET_PROJ)", color = theme.mutedText, fontSize = 11.sp) },
+                        placeholder = { Text("Add keyword (e.g. Tax ID, Secret Project)", color = theme.mutedText, fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -4544,7 +4869,7 @@ private fun GovernancePolicyEditorCard(
                         leadingIcon = AeginIconType.PLUS,
                         enabled = !isSaving && newKeywordDraft.trim().isNotEmpty(),
                         onClick = {
-                            val clean = newKeywordDraft.trim().uppercase()
+                            val clean = newKeywordDraft.trim()
                             if (clean.isNotEmpty() && draftKeywords.none { it.equals(clean, ignoreCase = true) }) {
                                 draftKeywords = draftKeywords + clean
                             }
@@ -4624,11 +4949,10 @@ private fun DesktopCompanionPairingCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Cluster & Node Connection",
-                    color = theme.subText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp
+                    text = "🔗 Cluster",
+                    color = theme.text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = pairedStatus.statusMessage,

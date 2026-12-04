@@ -595,7 +595,7 @@ fun HomeScreen(
         }
         activeProcessNote = when {
             isAutoMode -> "Choosing the best AI for your request..."
-            isLocalMode -> "Searching your Personal Knowledge Folder & thinking privately..."
+            isLocalMode -> "Searching your Knowledge Vault & thinking privately..."
             else -> "Routing prompt via $cloudProviderName..."
         }
 
@@ -825,8 +825,8 @@ fun HomeScreen(
                     ChatMessage(
                         id = (Clock.System.now().toEpochMilliseconds() + 1).toString(),
                         sender = "agent",
-                        text = "No files are indexed in your Personal Knowledge Folder ($vaultFolder) yet, so \"$shortcutLabel\" has nothing to scan.\n\nAdd supported files (.pdf, .docx, .txt, .md, .log, .csv, .json, .xml, .yaml, .html) to that folder, choose a folder in Menu → Settings, or paste your text directly in this chat.",
-                        modeBadge = "Personal Knowledge Folder"
+                        text = "No files are indexed in your Knowledge Vault ($vaultFolder) yet, so \"$shortcutLabel\" has nothing to scan.\n\nAdd supported files (.pdf, .docx, .txt, .md, .log, .csv, .json, .xml, .yaml, .html) to that folder, choose a folder in Menu → Settings, or paste your text directly in this chat.",
+                        modeBadge = "Knowledge Vault"
                     )
                 )
                 persistCurrentThreadMessages()
@@ -2328,7 +2328,7 @@ fun HomeScreen(
                         iconType = AeginIconType.SETTINGS,
                         accentColor = theme.violet,
                         title = "Settings",
-                        subtitle = "AI models & Personal Knowledge Folder",
+                        subtitle = "AI models & Knowledge Vault",
                         onClick = {
                             isMenuExpanded = false
                             onNavigateToSettings()
@@ -2531,7 +2531,7 @@ fun HomeScreen(
                 }
                 "ANALYZE" -> {
                     val scopeDesc = if (scopePaths.isEmpty()) {
-                        "all files in my Personal Knowledge Folder"
+                        "all files in my Knowledge Vault"
                     } else {
                         "all files in ${scopeLabels.joinToString(", ")}"
                     }
@@ -2540,9 +2540,9 @@ fun HomeScreen(
                 }
                 else -> {
                     val targetPrompt = if (scopePaths.isEmpty()) {
-                        "Summarize the key insights and decisions from all files in my Personal Knowledge Folder."
+                        "Summarize the key insights and decisions from all files in my Knowledge Vault."
                     } else {
-                        "Summarize the key insights and decisions from the selected scope in my Personal Knowledge Folder (${scopeLabels.joinToString(", ")})."
+                        "Summarize the key insights and decisions from the selected scope in my Knowledge Vault (${scopeLabels.joinToString(", ")})."
                     }
                     dispatchPrompt(targetPrompt, vaultScopePaths = scopePaths)
                 }
@@ -2625,11 +2625,11 @@ private fun HomeQuickActionPillsBar(
     val pillStyle = resolvedTheme.pillButton
     val quickChips = remember {
         listOf(
-            QuickChipSpec("Summarize", "Summarize Files", AeginIconType.SPARKLES, "Summarize the key insights and decisions from the files in my Personal Knowledge Folder."),
+            QuickChipSpec("Summarize", "Summarize Files", AeginIconType.SPARKLES, "Summarize the key insights and decisions from the files in my Knowledge Vault."),
             QuickChipSpec("Analyze", "Analyze Folder", AeginIconType.THREAD, "Analyze relationships, cause-and-effect patterns, key drivers, and ranked breakdowns across all files in scope. Cite specific filenames, dates, and figures."),
-            QuickChipSpec("Actions", "Action Items", AeginIconType.BOLT, "Review the files in my Personal Knowledge Folder and list the most urgent action items."),
-            QuickChipSpec("Milestones", "Find Milestones", AeginIconType.CHECK, "Search the files in my Personal Knowledge Folder for project plans, roadmaps, and key milestones."),
-            QuickChipSpec("Privacy", "Privacy Check", AeginIconType.SHIELD, "Review the files in my Personal Knowledge Folder and flag any sensitive or confidential details.")
+            QuickChipSpec("Actions", "Action Items", AeginIconType.BOLT, "Review the files in my Knowledge Vault and list the most urgent action items."),
+            QuickChipSpec("Milestones", "Find Milestones", AeginIconType.CHECK, "Search the files in my Knowledge Vault for project plans, roadmaps, and key milestones."),
+            QuickChipSpec("Privacy", "Privacy Check", AeginIconType.SHIELD, "Review the files in my Knowledge Vault and flag any sensitive or confidential details.")
         )
     }
     val hasPinnedScope = pinnedFolderCount > 0

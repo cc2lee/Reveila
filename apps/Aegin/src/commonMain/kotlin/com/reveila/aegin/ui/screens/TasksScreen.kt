@@ -133,16 +133,16 @@ fun TasksScreen(
                 defaultSourceUrl = "https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
             ),
             TaskPresetTemplate(
-                title = "Knowledge Folder Watch",
+                title = "Knowledge Vault Watch",
                 category = "RAG MONITOR",
-                prompt = "Scan my Personal Knowledge Folder for newly added or updated files and summarize key changes.",
+                prompt = "Scan my Knowledge Vault for newly added or updated files and summarize key changes.",
                 defaultRecurrence = "HOURLY",
                 accentColor = Color(0xFFFF6B2C)
             ),
             TaskPresetTemplate(
                 title = "Morning Digest",
                 category = "DAILY BRIEF",
-                prompt = "Compile a structured morning briefing with top 3 priorities and risk items from the files in my Personal Knowledge Folder.",
+                prompt = "Compile a structured morning briefing with top 3 priorities and risk items from the files in my Knowledge Vault.",
                 defaultRecurrence = "DAILY",
                 accentColor = Color(0xFF06B6D4)
             ),
@@ -1841,7 +1841,7 @@ fun SecurityPortalModal(
                     }
                     Column {
                         Text(
-                            text = "Privacy & Safety Portal",
+                            text = "Privacy & Safety Audit Logs",
                             color = theme.text,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Black
@@ -1870,7 +1870,7 @@ fun SecurityPortalModal(
                 Triple("Private On-Device AI", "Active", "Local AI runs directly on your device without sending your private files over the internet."),
                 Triple("Approval Safeguard", "Enabled", "Sensitive automated actions pause and wait for your explicit approval before running."),
                 Triple("Verified System Bridge", "Verified", "All internal app actions and background workflows run through verified checks."),
-                Triple("Personal Knowledge Folder", "Isolated", "File search indexes stay stored locally inside your chosen folder.")
+                Triple("Knowledge Vault", "Isolated", "File search indexes stay stored locally inside your chosen folder.")
             )
 
             pillars.forEach { (title, badge, desc) ->
