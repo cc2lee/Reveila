@@ -286,8 +286,8 @@ open class LocalLlamaProvider : BaseLlmProvider() {
         val configuredEp = endpoint?.trim() ?: ""
         if (configuredEp.startsWith("http://") || configuredEp.startsWith("https://")) {
             getHttpClientService()?.let { http ->
-                if (http.readTimeout < 90) {
-                    http.readTimeout = 90
+                if (http.readTimeout < 240) {
+                    http.readTimeout = 240
                 }
             }
 
@@ -296,12 +296,10 @@ open class LocalLlamaProvider : BaseLlmProvider() {
                 baseEp = if (baseEp.endsWith("/")) "${baseEp}completion" else "$baseEp/completion"
             }
 
-            val candidateEndpoints = listOfNotNull(
-                baseEp,
-                "http://127.0.0.1:8080/completion",
-                "http://10.0.2.2:8080/completion"
-            ).distinct()
+            // Only probe the configured endpoint (avoid hanging 21s on Android-emulator 10.0.2.2 on Desktop)
+            val candidateEndpoints = listOf(baseEp).distinct()
 
+            var lastError: String? = null
             for (ep in candidateEndpoints) {
                 try {
                     this.endpoint = ep
@@ -310,10 +308,28 @@ open class LocalLlamaProvider : BaseLlmProvider() {
                         this.endpoint = configuredEp
                         return res
                     }
-                } catch (_: Exception) {
+                    logger.warning("LocalLlamaProvider received empty content from $ep")
+                } catch (e: Exception) {
+                    lastError = e.message
+                    logger.warning("LocalLlamaProvider HTTP call to $ep failed: ${e.message}")
                 }
             }
             this.endpoint = configuredEp
+
+            if (lastError != null && lastError.contains("timed out", ignoreCase = true)) {
+                val jsonTimeout = buildJsonObject {
+                    put("status", "COMPLETED")
+                    put("reasoning", "Local llama-server timed out during inference.")
+                    put(
+                        "result",
+                        "Local llama-server at $baseEp is running, but timed out while evaluating your prompt. " +
+                            "CPU-only inference on large models (e.g. 14B) can be slow—try a smaller 3B/7B GGUF model, " +
+                            "or connect a GPU-accelerated Ollama model in Settings."
+                    )
+                    put("confidence-score", 0.5)
+                }
+                return LlmResponse().apply { content = jsonTimeout.toString() }
+            }
         }
 
         // 3. Sovereign on-device KnowledgeVault RAG synthesis fallback

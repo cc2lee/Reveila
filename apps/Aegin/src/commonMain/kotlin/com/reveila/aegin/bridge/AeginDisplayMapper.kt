@@ -50,7 +50,7 @@ object AeginDisplayMapper {
     private val TASK_CATEGORY_LABELS: Map<String, String> = mapOf(
         "LOCAL_TEXT_TRANSFORM" to "Summarize & Rewrite",
         "LOCAL_STRUCTURED_EXTRACT" to "Extract & Organize",
-        "LOCAL_DEVICE_ACTION" to "Quick Device Actions",
+        "LOCAL_DEVICE_ACTION" to "Quick Device & Doc Actions",
         "CLOUD_LIVE_RETRIEVAL" to "Live Web Info",
         "CLOUD_DEEP_REASONING" to "Deep Analysis",
         "CLOUD_MULTI_STEP_AGENT" to "Multi-Step Workflow",

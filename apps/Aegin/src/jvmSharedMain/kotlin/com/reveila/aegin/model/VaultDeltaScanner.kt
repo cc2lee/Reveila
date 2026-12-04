@@ -161,7 +161,9 @@ class VaultDeltaScanner(
                     val meta = mapOf<String, Any?>(
                         "title" to file.name,
                         "relativePath" to item.relativePath,
-                        "uri" to file.toURI().toString()
+                        "uri" to file.toURI().toString(),
+                        "lastModified" to fingerprint.lastModified,
+                        "sizeBytes" to fingerprint.sizeBytes
                     )
                     sink.indexDocument(item.relativePath, content, meta)
                     indexedFiles[item.relativePath] = IndexedFileState(

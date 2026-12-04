@@ -514,38 +514,58 @@ open class AgentSessionManager : SystemComponent() {
                 val attrs = entity.attributes
                 val spaceId = attrs["spaceId"]?.toString()?.takeIf { it.isNotBlank() } ?: continue
                 val normalized = AgentSession.normalizeSpaceId(spaceId)
-                spacesById[normalized] = linkedMapOf(
-                    "spaceId" to normalized,
-                    "spaceName" to AgentSession.displayNameForSpace(normalized, attrs["spaceName"]?.toString()),
-                    "latestSessionId" to (attrs["latestSessionId"]?.toString() ?: AgentSession.sessionIdForSpace(normalized)),
-                    "summary" to (attrs["summary"]?.toString() ?: ""),
-                    "messageCount" to ((attrs["messageCount"] as? Number)?.toInt() ?: 0),
-                    "lastMessagePreview" to (attrs["lastMessagePreview"]?.toString() ?: ""),
-                    "updatedAt" to ((attrs["updatedAt"] as? Number)?.toLong() ?: 0L)
-                )
+                val updatedAt = (attrs["updatedAt"] as? Number)?.toLong() ?: 0L
+                val existing = spacesById[normalized]
+                val existingUpdated = (existing?.get("updatedAt") as? Number)?.toLong() ?: -1L
+                val existingCount = (existing?.get("messageCount") as? Number)?.toInt() ?: 0
+                val rowCount = (attrs["messageCount"] as? Number)?.toInt() ?: 0
+                if (existing == null || updatedAt >= existingUpdated) {
+                    spacesById[normalized] = linkedMapOf(
+                        "spaceId" to normalized,
+                        "spaceName" to AgentSession.displayNameForSpace(normalized, attrs["spaceName"]?.toString()),
+                        "latestSessionId" to (attrs["latestSessionId"]?.toString() ?: AgentSession.sessionIdForSpace(normalized)),
+                        "summary" to (attrs["summary"]?.toString()?.takeIf { it.isNotBlank() }
+                            ?: existing?.get("summary")?.toString().orEmpty()),
+                        "messageCount" to (existingCount + rowCount),
+                        "lastMessagePreview" to (attrs["lastMessagePreview"]?.toString()?.takeIf { it.isNotBlank() }
+                            ?: existing?.get("lastMessagePreview")?.toString().orEmpty()),
+                        "updatedAt" to updatedAt
+                    )
+                } else {
+                    existing["messageCount"] = existingCount + rowCount
+                }
             }
         } catch (_: Exception) {
         }
 
+        val sessionsBySpace = linkedMapOf<String, MutableList<AgentSession>>()
         for (session in collectAllMergedSessions()) {
             val normalized = AgentSession.normalizeSpaceId(session.spaceId)
-            val msgs = session.messagesForSpace(normalized)
+            sessionsBySpace.getOrPut(normalized) { mutableListOf() }.add(session)
+        }
+        for ((normalized, group) in sessionsBySpace) {
+            val latestSession = group.maxByOrNull { it.updatedAt } ?: continue
+            val allMsgs = group.flatMap { it.messagesForSpace(normalized) }.sortedBy { it.timestamp }
             val existing = spacesById[normalized]
             val existingUpdated = (existing?.get("updatedAt") as? Number)?.toLong() ?: 0L
-            if (existing == null || session.updatedAt > existingUpdated) {
-                val rawPreview = msgs.lastOrNull { it.role == LlmRole.USER || it.role == LlmRole.ASSISTANT }
+            if (existing == null || latestSession.updatedAt >= existingUpdated) {
+                val rawPreview = allMsgs.lastOrNull { it.role == LlmRole.USER || it.role == LlmRole.ASSISTANT }
                     ?.content
                     ?: existing?.get("lastMessagePreview")?.toString().orEmpty()
                 val preview = extractReadablePreview(rawPreview)
                 val existingSummary = existing?.get("summary")?.toString().orEmpty()
+                val latestSummary = group.sortedByDescending { it.updatedAt }
+                    .firstOrNull { it.summary.isNotBlank() }
+                    ?.summary
+                    .orEmpty()
                 spacesById[normalized] = linkedMapOf(
                     "spaceId" to normalized,
-                    "spaceName" to AgentSession.displayNameForSpace(normalized, session.spaceName),
-                    "latestSessionId" to session.sessionId,
-                    "summary" to session.summary.ifBlank { existingSummary },
-                    "messageCount" to msgs.size,
+                    "spaceName" to AgentSession.displayNameForSpace(normalized, latestSession.spaceName),
+                    "latestSessionId" to latestSession.sessionId,
+                    "summary" to latestSummary.ifBlank { existingSummary },
+                    "messageCount" to allMsgs.size,
                     "lastMessagePreview" to preview,
-                    "updatedAt" to session.updatedAt
+                    "updatedAt" to latestSession.updatedAt
                 )
             }
         }
@@ -592,6 +612,14 @@ open class AgentSessionManager : SystemComponent() {
         try {
             val ds = resolveDataService()
             ds?.delete("ChatSpace", mapOf("spaceId" to mapOf("value" to target)))
+            // Also clean up any legacy ChatSpace rows (e.g., task-<id>-<runId>) that normalize to target
+            val chatSpaceEntities = ds?.getRepository("ChatSpace")?.fetchAll().orEmpty()
+            for (entity in chatSpaceEntities) {
+                val rawSpaceId = entity.attributes["spaceId"]?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                if (rawSpaceId != target && AgentSession.normalizeSpaceId(rawSpaceId) == target) {
+                    ds?.delete("ChatSpace", mapOf("spaceId" to mapOf("value" to rawSpaceId)))
+                }
+            }
         } catch (e: Exception) {
             logger.warning("Failed to delete ChatSpace [$target]: ${e.message}")
         }

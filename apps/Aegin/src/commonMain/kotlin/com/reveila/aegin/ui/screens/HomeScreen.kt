@@ -136,9 +136,7 @@ fun HomeScreen(
     activeSpaceName: String = "Assistant",
     onSelectSpace: (String, String) -> Unit = { _, _ -> },
     initialPrompt: String? = null,
-    onConsumedInitialPrompt: () -> Unit = {},
-    requestedToolWindow: ActiveLargeToolWindow? = null,
-    onConsumedRequestedToolWindow: () -> Unit = {}
+    onConsumedInitialPrompt: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
     val windowSizeClass = LocalAeginWindowSizeClass.current
@@ -168,16 +166,6 @@ fun HomeScreen(
     var toolSnapshot by remember { mutableStateOf(ToolHubSnapshot()) }
     var activeLargeWindow by remember { mutableStateOf(ActiveLargeToolWindow.NONE) }
     var isAuthorizingTool by remember { mutableStateOf(false) }
-
-    LaunchedEffect(requestedToolWindow) {
-        if (requestedToolWindow != null && requestedToolWindow != ActiveLargeToolWindow.NONE) {
-            isMenuExpanded = false
-            isStatusExpanded = false
-            activeLargeWindow = requestedToolWindow
-            toolSnapshot = AeginBridge.getToolActivitySnapshot()
-            onConsumedRequestedToolWindow()
-        }
-    }
 
     val isAutoMode = activeSelection == "AUTO"
     val isLocalMode = activeSelection == "LOCAL"
@@ -890,6 +878,10 @@ fun HomeScreen(
         refreshVaultSummary()
         refreshRecentSpaces()
         loadActiveMode()
+        if (activeSelection == "NONE") {
+            delay(800)
+            loadActiveMode()
+        }
         delay(600)
 
         // Background task telemetry loop (never locks up interactive Assistant chat)
@@ -2367,36 +2359,6 @@ fun HomeScreen(
                             onOpenSecurityPortal()
                         }
                     )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(
-                            "🌐 Web" to ActiveLargeToolWindow.BROWSER,
-                            ">_ Shell" to ActiveLargeToolWindow.TERMINAL,
-                            "⬇️ Files" to ActiveLargeToolWindow.DOWNLOADS
-                        ).forEach { (label, winTarget) ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(theme.inputBg)
-                                    .border(1.dp, theme.glassBorder, CircleShape)
-                                    .clickable {
-                                        isMenuExpanded = false
-                                        activeLargeWindow = winTarget
-                                        scope.launch { toolSnapshot = AeginBridge.getToolActivitySnapshot() }
-                                    }
-                                    .padding(vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(label, color = theme.text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
                 }
             }
         }

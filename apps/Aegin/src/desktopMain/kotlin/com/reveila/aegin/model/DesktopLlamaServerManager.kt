@@ -118,17 +118,23 @@ class DesktopLlamaServerManager(
         systemHome: File,
         modelFile: File,
         contextSize: Int = 4096,
-        startupTimeoutMs: Long = 25_000L
+        startupTimeoutMs: Long = 60_000L,
+        forceReload: Boolean = false
     ): Boolean {
         if (!modelFile.isFile || !ResumableModelDownloader.hasValidGgufHeader(modelFile)) {
             return false
         }
         synchronized(lock) {
             val currentProc = process
-            if (currentProc != null && currentProc.isAlive &&
+            if (!forceReload && currentProc != null && currentProc.isAlive &&
                 activeModelPath.equals(modelFile.absolutePath, ignoreCase = true) &&
                 isServerHealthy()
             ) {
+                return true
+            }
+            if (!forceReload && currentProc == null && isServerHealthy()) {
+                // Reuse an already-healthy llama-server on host:port instead of spawning a duplicate process
+                activeModelPath = modelFile.absolutePath
                 return true
             }
 

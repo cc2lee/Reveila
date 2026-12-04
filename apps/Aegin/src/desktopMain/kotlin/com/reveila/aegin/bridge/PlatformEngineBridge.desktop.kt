@@ -150,6 +150,13 @@ actual object PlatformEngineBridge {
             return@withContext true
         }
         if (!isStarting.compareAndSet(false, true)) {
+            // Wait for the in-progress startup triggered by another caller (e.g. AeginApp vs HomeScreen)
+            // instead of returning early while the engine is still initializing.
+            val deadline = System.currentTimeMillis() + 30_000L
+            while (isStarting.get() && !engine.isRunning() && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(50)
+            }
+            isStarted.set(engine.isRunning())
             return@withContext engine.isRunning()
         }
         try {
@@ -815,7 +822,7 @@ actual object PlatformEngineBridge {
                     keepFilename = check.modelName
                 )
                 if (desktopLlamaServer.isRuntimeAvailable(activeSystemHome)) {
-                    desktopLlamaServer.startOrReload(activeSystemHome, targetFile)
+                    desktopLlamaServer.startOrReload(activeSystemHome, targetFile, forceReload = true)
                 }
             }
         }
@@ -846,6 +853,12 @@ actual object PlatformEngineBridge {
         spaceId: String?,
         spaceName: String?
     ): Flow<String> = flow {
+        val wantsLocal = assistantMode.equals("local", ignoreCase = true) ||
+            assistantMode.equals("On-Device Model", ignoreCase = true) ||
+            (assistantMode.isNullOrBlank() && getStorageItem("selected_llm_mode").equals("local", ignoreCase = true))
+        if (wantsLocal) {
+            ensureDesktopLocalLlmReady()
+        }
         val raw = if (!spaceId.isNullOrBlank()) {
             invoke(
                 "AgenticFabric",
@@ -860,30 +873,36 @@ actual object PlatformEngineBridge {
         emit(raw)
     }.flowOn(Dispatchers.IO)
 
+    private fun resolvePreferredLocalModelFile(): File? {
+        val modelsDir = File(activeSystemHome, "models")
+        val preferredModel = try {
+            val raw = engine.invoke("LlmProviderFactory", "getSettings", arrayOf<Any?>("llm.json"), "127.0.0.1", uiSubject)?.toString().orEmpty()
+            val (providers, _, _) = AeginBridge.parseLlmSettingsJson(raw)
+            providers.firstOrNull { it.name.equals("On-Device Model", ignoreCase = true) }?.model?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        return if (preferredModel.isNotEmpty()) {
+            File(modelsDir, preferredModel).takeIf { ResumableModelDownloader.hasValidGgufHeader(it) }
+        } else {
+            null
+        } ?: modelsDir.listFiles { f -> f.isFile && f.extension.equals("gguf", ignoreCase = true) }
+            ?.firstOrNull { ResumableModelDownloader.hasValidGgufHeader(it) }
+    }
+
+    private fun ensureDesktopLocalLlmReady() {
+        try {
+            if (desktopLlamaServer.isServerHealthy(timeoutMs = 1000)) return
+            if (!desktopLlamaServer.isRuntimeAvailable(activeSystemHome)) return
+            val candidate = resolvePreferredLocalModelFile() ?: return
+            desktopLlamaServer.startOrReload(activeSystemHome, candidate, forceReload = false)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun startDesktopLocalLlmIfAvailableAsync() {
         llamaControlExecutor.execute {
-            try {
-                if (!desktopLlamaServer.isRuntimeAvailable(activeSystemHome)) return@execute
-                val modelsDir = File(activeSystemHome, "models")
-                val preferredModel = try {
-                    val raw = engine.invoke("LlmProviderFactory", "getSettings", arrayOf<Any?>("llm.json"), "127.0.0.1", uiSubject)?.toString().orEmpty()
-                    val (providers, _, _) = AeginBridge.parseLlmSettingsJson(raw)
-                    providers.firstOrNull { it.name.equals("On-Device Model", ignoreCase = true) }?.model?.trim().orEmpty()
-                } catch (_: Exception) {
-                    ""
-                }
-                val candidate = if (preferredModel.isNotEmpty()) {
-                    File(modelsDir, preferredModel).takeIf { ResumableModelDownloader.hasValidGgufHeader(it) }
-                } else {
-                    null
-                } ?: modelsDir.listFiles { f -> f.isFile && f.extension.equals("gguf", ignoreCase = true) }
-                    ?.firstOrNull { ResumableModelDownloader.hasValidGgufHeader(it) }
-
-                if (candidate != null) {
-                    desktopLlamaServer.startOrReload(activeSystemHome, candidate)
-                }
-            } catch (_: Exception) {
-            }
+            ensureDesktopLocalLlmReady()
         }
     }
 

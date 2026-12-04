@@ -438,8 +438,18 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val shortRunId = Uuid.randomUuid().take(6)
         val sandboxId = "sbx-$taskId-$shortRunId"
         val orch = resolveOrchestration()
-        val isolatedSession = orch?.createSession("task-$taskId-$shortRunId", traceId)
-            ?: AgentSession("task-$taskId-$shortRunId", traceId, 10)
+        val isolatedSession = orch?.createSession(
+            sessionId = "task-$taskId-$shortRunId",
+            parentTraceId = traceId,
+            spaceId = AgentSession.TASKS_SPACE_ID,
+            spaceName = AgentSession.TASKS_SPACE_NAME
+        ) ?: AgentSession(
+            sessionId = "task-$taskId-$shortRunId",
+            parentTraceId = traceId,
+            windowSize = 10,
+            spaceId = AgentSession.TASKS_SPACE_ID,
+            spaceName = AgentSession.TASKS_SPACE_NAME
+        )
 
         val sandbox = TaskExecutionSandbox(
             sandboxId = sandboxId,

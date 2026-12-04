@@ -22,6 +22,8 @@ open class AgentSession @JvmOverloads constructor(
         const val SPACE_SUMMARY: String = "_space_summary"
         const val DEFAULT_SPACE_ID: String = "main-space"
         const val DEFAULT_SPACE_NAME: String = "Main Space"
+        const val TASKS_SPACE_ID: String = "tasks"
+        const val TASKS_SPACE_NAME: String = "Tasks"
         const val CONVERSATION_SUMMARY_PREFIX: String = "Earlier conversation summary:"
 
         fun isConversationSummaryMessage(role: LlmRole, content: String): Boolean =
@@ -57,15 +59,20 @@ open class AgentSession @JvmOverloads constructor(
                     }
                 }
             }.trim('-')
-            return if (slug.isEmpty()) DEFAULT_SPACE_ID else slug
+            if (slug.isEmpty()) return DEFAULT_SPACE_ID
+            if (slug.startsWith("task-")) return TASKS_SPACE_ID
+            return slug
         }
 
         fun displayNameForSpace(spaceId: String, preferredName: String? = null): String {
+            val normalized = normalizeSpaceId(spaceId)
+            if (normalized == TASKS_SPACE_ID) {
+                return TASKS_SPACE_NAME
+            }
             val cleaned = preferredName?.trim().orEmpty()
             if (cleaned.isNotEmpty() && !cleaned.startsWith("space:", ignoreCase = true) && !cleaned.startsWith("space-", ignoreCase = true)) {
                 return cleaned
             }
-            val normalized = normalizeSpaceId(spaceId)
             return normalized.split("-")
                 .filter { it.isNotBlank() }
                 .joinToString(" ") { word ->

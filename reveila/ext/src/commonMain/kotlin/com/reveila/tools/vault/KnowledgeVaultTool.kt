@@ -16,7 +16,8 @@ class KnowledgeVaultTool(
         PRIMARY tool for inspecting and analyzing files in the user's Knowledge Vault (bills, invoices, notes, reports, PDFs, DOCX, CSV, etc.).
         Use this tool for folder-wide aggregation (e.g. top 5 expenses, totals), comparisons, and relationship / cause-effect analysis across multiple files.
         Commands:
-        - list_files: { "action": "list_files", "folder": "optional subfolder like expenses/" } (lists all indexed folders and files in scope)
+        - list_files: { "action": "list_files", "folder": "optional subfolder like expenses/" } (lists all indexed folders and files with modification timestamps and NEW/UPDATED/UNCHANGED status)
+        - recent_changes: { "action": "recent_changes", "folder": "optional subfolder", "sinceHours": 24, "advanceCheckpoint": true } (returns deterministic New, Updated, and Deleted files since the last watch checkpoint or lookback window)
         - analyze_folder: { "action": "analyze_folder", "folder": "expenses/" } (reads EVERY file in the folder into a structured multi-file dossier for totals, rankings, and cause-effect analysis)
         - read_file: { "action": "read_file", "path": "expenses/electric-bill.pdf" } (reads full content of a specific file)
         - search: { "action": "search", "query": "cloud hosting charges", "folder": "optional subfolder" }
@@ -62,9 +63,26 @@ class KnowledgeVaultTool(
                         appendLine("Indexed Folders (${folders.size}): ${folders.joinToString(", ").ifBlank { "(none)" }}")
                         appendLine("Files in Scope (${docs.size}):")
                         docs.forEachIndexed { idx, meta ->
-                            appendLine("${idx + 1}. ${meta.relativePath} (${meta.length} chars, ${meta.chunkCount} chunks)")
+                            appendLine("${idx + 1}. ${meta.relativePath} (${meta.length} chars, ${meta.chunkCount} chunks, modified=${vault.formatTimestamp(meta.lastModified)}, status=${meta.changeStatus})")
                         }
                     }.trim()
+                }
+
+                "recent_changes", "changes", "diff", "whats_new" -> {
+                    val sinceHours = (args["sinceHours"] as? Number)?.toDouble()
+                        ?: (args["hours"] as? Number)?.toDouble()
+                    val sinceMs = if (sinceHours != null && sinceHours > 0.0) {
+                        com.reveila.system.platform.PlatformSystem.currentTimeMillis() - (sinceHours * 3_600_000.0).toLong()
+                    } else {
+                        null
+                    }
+                    val advanceCheckpoint = (args["advanceCheckpoint"] as? Boolean)
+                        ?: (sinceMs == null)
+                    vault.getRecentChangesReport(
+                        scopePaths = scopeList,
+                        sinceEpochMs = sinceMs,
+                        advanceCheckpoint = advanceCheckpoint
+                    )
                 }
 
                 "analyze_folder", "analyze", "dossier", "read_folder" -> {
@@ -100,7 +118,7 @@ class KnowledgeVaultTool(
                     }
                 }
 
-                else -> "Unknown knowledge_vault action: '$action'. Available actions: list_files, analyze_folder, read_file, search."
+                else -> "Unknown knowledge_vault action: '$action'. Available actions: list_files, recent_changes, analyze_folder, read_file, search."
             }
         } catch (e: Exception) {
             "KnowledgeVault Tool Error [$action]: ${e.message}"

@@ -791,7 +791,9 @@ object AeginBridge {
                 }
             }
         }.trim('-')
-        return slug.ifEmpty { "main-space" }
+        if (slug.isEmpty()) return "main-space"
+        if (slug.startsWith("task-")) return "tasks"
+        return slug
     }
 
     suspend fun getSpaceHistory(spaceId: String, limit: Int = 100): List<SpaceMessageEntry> {

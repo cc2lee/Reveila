@@ -9,7 +9,12 @@ import com.reveila.service.EntityMutationListener
 import com.reveila.service.MutationType
 import com.reveila.system.SystemComponent
 import com.reveila.system.concurrency.PlatformLock
+import com.reveila.system.io.createPlatformFileSystem
 import com.reveila.system.platform.PlatformSystem
+import com.reveila.util.json.JsonUtil
+import kotlinx.datetime.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 
 /**
  * KnowledgeVault: The sovereign document and knowledge management component.
@@ -32,6 +37,10 @@ open class KnowledgeVault(
     private val documentHashes = mutableMapOf<String, Int>()
     private var focusKeywords: List<String> = listOf("strategy", "confidential", "roadmap", "architectural")
     private var searchScopePaths: List<String> = emptyList()
+    private val persistedFileMtimes = mutableMapOf<String, Long>()
+    private val changeHistory = mutableListOf<VaultChangeEvent>()
+    private var lastWatchCheckpoint: Long = 0L
+    private val fs by lazy { createPlatformFileSystem() }
     private val lock = PlatformLock()
 
     data class DocumentMeta(
@@ -40,7 +49,18 @@ open class KnowledgeVault(
         val relativePath: String,
         val chunkCount: Int,
         val length: Int,
-        val timestamp: Long
+        val timestamp: Long,
+        val lastModified: Long = timestamp,
+        val firstIndexedAt: Long = timestamp,
+        val changeStatus: String = "NEW"
+    )
+
+    data class VaultChangeEvent(
+        val relativePath: String,
+        val changeType: String, // "ADDED" | "UPDATED" | "DELETED"
+        val fileLastModified: Long,
+        val detectedAt: Long,
+        val length: Int = 0
     )
 
     override fun onStart() {
@@ -48,6 +68,7 @@ open class KnowledgeVault(
         if (!propKeywords.isNullOrBlank()) {
             setFocusKeywords(propKeywords)
         }
+        loadChangeLogFromDisk()
         logger.info("KnowledgeVault started. Ready for document embeddings and semantic retrieval.")
     }
 
@@ -115,20 +136,48 @@ open class KnowledgeVault(
                 vectorStore.insert(chunkId, vector, payload)
             }
 
+            val now = PlatformSystem.currentTimeMillis()
             val title = metadata["title"]?.toString() ?: id
             val relativePath = (metadata["relativePath"]?.toString() ?: id).replace('\\', '/').trimStart('/')
+            val fileLastModified = (metadata["lastModified"] as? Number)?.toLong()?.takeIf { it > 0L }
+                ?: metadata["lastModified"]?.toString()?.toLongOrNull()?.takeIf { it > 0L }
+                ?: now
+            val prevPersistedMtime = persistedFileMtimes[relativePath]
+            val changeStatus = when {
+                previousMeta != null -> "UPDATED"
+                prevPersistedMtime != null && prevPersistedMtime == fileLastModified -> "UNCHANGED"
+                prevPersistedMtime != null -> "UPDATED"
+                else -> "NEW"
+            }
+            val firstIndexedAt = previousMeta?.firstIndexedAt ?: now
             documentIndex[id] = DocumentMeta(
                 id = id,
                 title = title,
                 relativePath = relativePath,
                 chunkCount = chunks.size,
                 length = content.length,
-                timestamp = PlatformSystem.currentTimeMillis()
+                timestamp = now,
+                lastModified = fileLastModified,
+                firstIndexedAt = firstIndexedAt,
+                changeStatus = changeStatus
             )
             documentContents[id] = content
             documentHashes[id] = contentHash
+            persistedFileMtimes[relativePath] = fileLastModified
+            if (changeStatus == "NEW" || changeStatus == "UPDATED") {
+                recordChangeEventLocked(
+                    VaultChangeEvent(
+                        relativePath = relativePath,
+                        changeType = if (changeStatus == "NEW") "ADDED" else "UPDATED",
+                        fileLastModified = fileLastModified,
+                        detectedAt = now,
+                        length = content.length
+                    )
+                )
+            }
+            persistChangeLogLocked()
 
-            logger.info("Indexed document [$id] (${chunks.size} chunks, ${content.length} chars) into vector store.")
+            logger.info("Indexed document [$id] (${chunks.size} chunks, ${content.length} chars, status=$changeStatus) into vector store.")
             false
         }
 
@@ -149,6 +198,18 @@ open class KnowledgeVault(
                 for (i in 0 until meta.chunkCount) {
                     vectorStore.delete("${id}_chunk_$i")
                 }
+                val now = PlatformSystem.currentTimeMillis()
+                persistedFileMtimes.remove(meta.relativePath)
+                recordChangeEventLocked(
+                    VaultChangeEvent(
+                        relativePath = meta.relativePath,
+                        changeType = "DELETED",
+                        fileLastModified = meta.lastModified,
+                        detectedAt = now,
+                        length = 0
+                    )
+                )
+                persistChangeLogLocked()
                 logger.info("Removed document [$id] (${meta.chunkCount} chunks) from vector store.")
                 true
             } else {
@@ -614,6 +675,159 @@ open class KnowledgeVault(
             """{"id":"$id","title":"$title","relativePath":"$relPath","chunkCount":$chunkCount,"length":$length,"timestamp":$ts}"""
         }
         return "[$items]"
+    }
+
+    open fun formatTimestamp(epochMs: Long): String {
+        if (epochMs <= 0L) return "unknown"
+        return try {
+            val ldt = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(TimeZone.currentSystemDefault())
+            val month = ldt.monthNumber.toString().padStart(2, '0')
+            val day = ldt.dayOfMonth.toString().padStart(2, '0')
+            val hour = ldt.hour.toString().padStart(2, '0')
+            val minute = ldt.minute.toString().padStart(2, '0')
+            "${ldt.year}-$month-$day $hour:$minute"
+        } catch (_: Exception) {
+            epochMs.toString()
+        }
+    }
+
+    /**
+     * Returns a deterministic change report (Added / Updated / Deleted files with modification timestamps)
+     * since [sinceEpochMs] or since the last saved watch checkpoint.
+     */
+    open fun getRecentChangesReport(
+        scopePaths: List<String> = emptyList(),
+        sinceEpochMs: Long? = null,
+        advanceCheckpoint: Boolean = false
+    ): String = lock.withLock {
+        val now = PlatformSystem.currentTimeMillis()
+        val effectiveSince = sinceEpochMs ?: lastWatchCheckpoint
+        val normalizedScopes = scopePaths
+            .map { it.trim().replace('\\', '/').trimStart('/').lowercase() }
+            .filter { it.isNotEmpty() }
+
+        fun inScope(path: String): Boolean {
+            if (normalizedScopes.isEmpty()) return true
+            val lp = path.replace('\\', '/').trimStart('/').lowercase()
+            return normalizedScopes.any { s ->
+                if (s == "__root__") !lp.contains('/')
+                else if (s.endsWith("/")) lp.startsWith(s)
+                else lp == s || lp.startsWith("$s/")
+            }
+        }
+
+        val matchingEvents = changeHistory.filter { ev ->
+            ev.detectedAt > effectiveSince && inScope(ev.relativePath)
+        }
+
+        // Collapse multiple events for the same file within the window to its latest event
+        val latestByPath = linkedMapOf<String, VaultChangeEvent>()
+        for (ev in matchingEvents) {
+            latestByPath[ev.relativePath] = ev
+        }
+
+        val added = latestByPath.values.filter { it.changeType == "ADDED" }
+        val updated = latestByPath.values.filter { it.changeType == "UPDATED" }
+        val deleted = latestByPath.values.filter { it.changeType == "DELETED" }
+
+        if (advanceCheckpoint) {
+            lastWatchCheckpoint = now
+            persistChangeLogLocked()
+        }
+
+        buildString {
+            val sinceLabel = if (effectiveSince > 0L) formatTimestamp(effectiveSince) else "initial baseline"
+            appendLine("Knowledge Vault Change Report (since $sinceLabel, checked at ${formatTimestamp(now)}):")
+            appendLine("Summary: ${added.size} new, ${updated.size} updated, ${deleted.size} deleted (total indexed files: ${documentIndex.size})")
+            if (added.isNotEmpty()) {
+                appendLine("\nNew Files (${added.size}):")
+                added.forEachIndexed { idx, ev ->
+                    appendLine("${idx + 1}. ${ev.relativePath} (modified=${formatTimestamp(ev.fileLastModified)}, ${ev.length} chars)")
+                }
+            }
+            if (updated.isNotEmpty()) {
+                appendLine("\nUpdated Files (${updated.size}):")
+                updated.forEachIndexed { idx, ev ->
+                    appendLine("${idx + 1}. ${ev.relativePath} (modified=${formatTimestamp(ev.fileLastModified)}, ${ev.length} chars)")
+                }
+            }
+            if (deleted.isNotEmpty()) {
+                appendLine("\nDeleted Files (${deleted.size}):")
+                deleted.forEachIndexed { idx, ev ->
+                    appendLine("${idx + 1}. ${ev.relativePath} (deleted at ${formatTimestamp(ev.detectedAt)})")
+                }
+            }
+            if (added.isEmpty() && updated.isEmpty() && deleted.isEmpty()) {
+                appendLine("\nNo file additions, modifications, or deletions detected since $sinceLabel.")
+            }
+        }.trim()
+    }
+
+    private fun resolveChangeLogPath(): String? {
+        val home = context?.properties?.getProperty("system.home")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return fs.resolve(home, "data/vault-change-log.json")
+    }
+
+    private fun recordChangeEventLocked(event: VaultChangeEvent) {
+        changeHistory.add(event)
+        while (changeHistory.size > 500) {
+            changeHistory.removeAt(0)
+        }
+    }
+
+    private fun loadChangeLogFromDisk() {
+        val path = resolveChangeLogPath() ?: return
+        if (!fs.exists(path)) return
+        try {
+            val raw = fs.readText(path)
+            if (raw.isBlank()) return
+            val map = JsonUtil.parseJsonStringToMap(raw)
+            lock.withLock {
+                lastWatchCheckpoint = (map["lastWatchCheckpoint"] as? Number)?.toLong() ?: 0L
+                persistedFileMtimes.clear()
+                val snaps = map["fileMtimes"] as? Map<*, *>
+                snaps?.forEach { (k, v) ->
+                    val key = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                    val mtime = (v as? Number)?.toLong() ?: return@forEach
+                    persistedFileMtimes[key] = mtime
+                }
+                changeHistory.clear()
+                val events = (map["events"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+                for (ev in events) {
+                    val rp = ev["relativePath"]?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                    val ct = ev["changeType"]?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                    val lm = (ev["fileLastModified"] as? Number)?.toLong() ?: 0L
+                    val dt = (ev["detectedAt"] as? Number)?.toLong() ?: 0L
+                    val len = (ev["length"] as? Number)?.toInt() ?: 0
+                    changeHistory.add(VaultChangeEvent(rp, ct, lm, dt, len))
+                }
+            }
+        } catch (e: Exception) {
+            logger.warning("Failed to load vault change log from [$path]: ${e.message}")
+        }
+    }
+
+    private fun persistChangeLogLocked() {
+        val path = resolveChangeLogPath() ?: return
+        try {
+            val parent = path.substringBeforeLast('/').substringBeforeLast('\\')
+            if (parent.isNotBlank()) fs.createDirectories(parent)
+            val payload = mapOf(
+                "lastWatchCheckpoint" to lastWatchCheckpoint,
+                "fileMtimes" to persistedFileMtimes.toMap(),
+                "events" to changeHistory.takeLast(500).map { ev ->
+                    mapOf(
+                        "relativePath" to ev.relativePath,
+                        "changeType" to ev.changeType,
+                        "fileLastModified" to ev.fileLastModified,
+                        "detectedAt" to ev.detectedAt,
+                        "length" to ev.length
+                    )
+                }
+            )
+            fs.writeText(path, JsonUtil.toPrettyJsonString(payload), append = false)
+        } catch (_: Exception) {
+        }
     }
 
     open fun clear(): Boolean {
