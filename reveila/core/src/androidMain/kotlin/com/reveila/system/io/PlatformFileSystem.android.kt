@@ -77,9 +77,7 @@ class AndroidPlatformFileSystem : PlatformFileSystem {
     }
 
     override fun getDefaultSystemHome(): String {
-        val env = System.getenv("REVEILA_HOME")
-        if (!env.isNullOrBlank()) return env
-        val sysProp = System.getProperty("reveila.system.home")
+        val sysProp = System.getProperty("system.home")
         if (!sysProp.isNullOrBlank()) return sysProp
         return "/data/local/tmp/reveila"
     }

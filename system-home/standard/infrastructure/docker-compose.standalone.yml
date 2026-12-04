@@ -14,7 +14,6 @@ services:
     container_name: reveila-fabric-standalone
     
     environment:
-      - REVEILA_HOME=/reveila
       - WEB_ROOT=/reveila/web
       - SPRING_CONFIG_ADDITIONAL_LOCATION=file:/reveila/configs/reveila.properties
       - SPRING_PROFILES_ACTIVE=prod

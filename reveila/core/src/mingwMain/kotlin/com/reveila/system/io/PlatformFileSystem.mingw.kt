@@ -110,8 +110,6 @@ class MingwPlatformFileSystem : PlatformFileSystem {
     }
 
     override fun getDefaultSystemHome(): String {
-        val env = PlatformSystem.getEnv("REVEILA_HOME")
-        if (!env.isNullOrBlank()) return env
         val userProfile = PlatformSystem.getEnv("USERPROFILE") ?: "C:\\Reveila"
         return "$userProfile\\.reveila"
     }

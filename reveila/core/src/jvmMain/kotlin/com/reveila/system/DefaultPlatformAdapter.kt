@@ -36,11 +36,7 @@ open class DefaultPlatformAdapter @Throws(Exception::class) @JvmOverloads constr
 
         private fun resolveSystemHome(): String? {
             val sysProp = System.getProperty(Constants.SYSTEM_HOME)
-                ?: System.getProperty("reveila.system.home")
             if (!sysProp.isNullOrBlank()) return sysProp
-
-            val envHome = System.getenv("REVEILA_HOME")
-            if (!envHome.isNullOrBlank()) return envHome
 
             val candidates = listOf(
                 "system-home/standard",

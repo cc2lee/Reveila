@@ -109,8 +109,6 @@ class LinuxPlatformFileSystem : PlatformFileSystem {
     }
 
     override fun getDefaultSystemHome(): String {
-        val env = PlatformSystem.getEnv("REVEILA_HOME")
-        if (!env.isNullOrBlank()) return env
         val userHome = PlatformSystem.getEnv("HOME") ?: "/tmp"
         return "$userHome/.reveila"
     }

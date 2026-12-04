@@ -75,11 +75,18 @@ public class DockerGuardedRuntime extends AbstractGuardedRuntime {
 
         HostConfig hostConfig = buildHostConfig(pluginId, perimeter);
         List<String> envVars = buildEnvironmentVariables(getContext(), plugin, perimeter, arguments, jitCredentials);
+        String sandboxSystemHome = resolveContextProperty(getContext(), "sandbox.system.home", "/app");
 
         CreateContainerResponse container = dockerClient.createContainerCmd("reveila-plugin-executor:latest")
                 .withHostConfig(hostConfig)
                 .withEnv(envVars)
-                .withCmd("java", "-cp", "/app/plugin.jar:/app/reveila-core.jar", "com.reveila.system.PluginRunner")
+                .withCmd(
+                        "java",
+                        "-D" + Constants.SYSTEM_HOME + "=" + sandboxSystemHome,
+                        "-cp",
+                        "/app/plugin.jar:/app/reveila-core.jar",
+                        "com.reveila.system.PluginRunner"
+                )
                 .exec();
 
         dockerClient.startContainerCmd(container.getId()).exec();

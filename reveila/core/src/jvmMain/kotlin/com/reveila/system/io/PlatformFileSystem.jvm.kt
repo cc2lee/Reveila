@@ -89,9 +89,7 @@ class JvmPlatformFileSystem : PlatformFileSystem {
     }
 
     override fun getDefaultSystemHome(): String {
-        val env = System.getenv("REVEILA_HOME")
-        if (!env.isNullOrBlank()) return env
-        val sysProp = System.getProperty("reveila.system.home")
+        val sysProp = System.getProperty("system.home")
         if (!sysProp.isNullOrBlank()) return sysProp
         return Paths.get(System.getProperty("user.home"), ".reveila").toString()
     }

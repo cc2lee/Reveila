@@ -2,7 +2,6 @@
 FROM eclipse-temurin:21-jre-alpine
 
 # Define the Sovereign Root
-ENV REVEILA_HOME=/reveila
 WORKDIR /reveila
 
 # Create necessary directories inside the container

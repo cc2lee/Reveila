@@ -120,9 +120,6 @@ actual class PlatformFileSystem actual constructor() {
     }
 
     actual fun getDefaultSystemHome(): String {
-        val env = NSProcessInfo.processInfo.environment["REVEILA_HOME"] as? String
-        if (!env.isNullOrBlank()) return env
-
         val home = NSHomeDirectory()
         return (home as NSString).stringByAppendingPathComponent(".reveila")
     }

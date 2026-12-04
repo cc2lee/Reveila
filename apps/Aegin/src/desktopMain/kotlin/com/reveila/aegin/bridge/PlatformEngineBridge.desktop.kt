@@ -64,7 +64,7 @@ actual object PlatformEngineBridge {
     }
 
     private fun resolveWritableSystemHome(): File {
-        val explicitProp = System.getProperty("system.home") ?: System.getProperty("reveila.system.home")
+        val explicitProp = System.getProperty("system.home")
         val targetDir = if (!explicitProp.isNullOrBlank()) {
             File(explicitProp)
         } else {

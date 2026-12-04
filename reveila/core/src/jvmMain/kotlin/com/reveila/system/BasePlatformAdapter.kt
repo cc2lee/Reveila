@@ -307,12 +307,6 @@ open class BasePlatformAdapter @Throws(Exception::class) @JvmOverloads construct
         if (path.isNullOrBlank()) {
             path = System.getProperty(Constants.SYSTEM_HOME)
             if (path.isNullOrBlank()) {
-                path = System.getProperty("reveila.system.home")
-            }
-            if (path.isNullOrBlank()) {
-                path = System.getenv("REVEILA_HOME")
-            }
-            if (path.isNullOrBlank()) {
                 val candidates = listOf(
                     "system-home/standard",
                     "../system-home/standard",
@@ -330,7 +324,7 @@ open class BasePlatformAdapter @Throws(Exception::class) @JvmOverloads construct
             if (path.isNullOrBlank()) {
                 throw ConfigurationException(
                     "SYSTEM STARTUP ERROR: System Home directory not specified. Please set the " +
-                        Constants.SYSTEM_HOME + " system property as a command line argument, or the REVEILA_HOME environment variable.",
+                        Constants.SYSTEM_HOME + " system property as a command line argument.",
                     null,
                     "101"
                 )
