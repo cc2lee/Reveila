@@ -27,8 +27,8 @@ Reveila uses one unified engine across all setups—start small and grow anytime
 * **Default behavior:** `system.standalone=true` (zero LAN broadcasts, zero open ports—safe on public Wi-Fi).
 * **Setup:**
   1. Launch the **Aegin** app (Desktop or Android).
-  2. Open **Settings → AI Models** to select **On-Device Model** (local GGUF, works offline), **Gemini**, **OpenAI**, or **Auto** (smart routing between local & cloud).
-  3. Start chatting in the **Assistant** tab.
+  2. Open **Settings → Configure AI Providers** to set up an **On-Device Model** (offline GGUF), a **Self-Hosted** model (LAN/VPN/Tailscale server like Ollama or LM Studio), or a **Cloud** provider (**OpenAI**, **Google Gemini**, **DeepSeek**, **Qwen**, or any custom OpenAI-compatible API).
+  3. Start chatting in the **Assistant** tab (default mode is **Auto**).
 
 ### Option B: Multi-Device Cluster (Desktop / Home Lab / Cloud VM Lead + Mobile Edge)
 * **Best for:** Keeping your phone light & battery-friendly while offloading 7B–14B local GGUF inference, Knowledge Vault indexing, proactive alerts, and background tasks to a Desktop PC, GPU Tower/Mac Mini, or Cloud VM—while syncing standing instructions across all your devices.
@@ -112,10 +112,16 @@ When Cluster Mode is enabled, Aegin manages these keys automatically:
 
 The **Assistant** tab is your universal control plane. You do not need to learn special commands—just write naturally.
 
-### Choosing an AI Mode
-* **Auto (Recommended):** Routes private/lightweight queries to your **On-Device Model** and complex reasoning or live web lookups to your configured Cloud LLM.
-* **On-Device Model:** 100% local, offline inference.
-* **Cloud Provider (Gemini / OpenAI):** Always uses the selected cloud model while still enforcing your local governance and safety rules.
+### Choosing an AI Model (Top-Left Model Selector Dropdown)
+Tap the **Model Pill** in the top-left corner of the Assistant screen to switch models instantly. The dropdown shows **Auto**, only your **configured & ready models** from `llm.json` with universal location icons, and a **`Configure Models...`** shortcut at the bottom:
+
+* **Auto (Recommended):** Automatically picks the best configured model for each prompt—prioritizing **On-Device** first (Microchip/CPU icon), then **Self-Hosted** (Desktop Computer icon), then **Cloud** (Cloud icon) based on capability, cost, speed, and reliability. If no On-Device GGUF model is installed, Auto seamlessly falls back to a capable Cloud or Self-Hosted model.
+* **Direct Model Selection:** Choose any configured **On-Device**, **Self-Hosted**, or **Cloud** model directly. The top-left pill updates its icon and label to match the active model.
+* **Capability Mismatch Protection:** If you pick a model manually and send a task it doesn't support (e.g., Live Web Info on an offline On-Device model), Aegin alerts you with a dropdown of capable models (plus **Auto**) so you can **Switch & Send** in one tap.
+* **Custom Capabilities & Hosting Type (`Settings → Configure AI Providers`):**
+  * Toggle any off-device provider between **Cloud** and **Self-Hosted** right at the top of the edit form.
+  * Cloud providers come with all **6 built-in capabilities** enabled by default, and you can add **custom capabilities** (e.g., `"Video Generation"`) via **`+ Add Custom Capability`** so specialized models are automatically matched when you ask for those tasks.
+  * When switching **On-Device** GGUF models, choose whether to delete or keep previously downloaded `.gguf` files to manage storage.
 
 ### Organizing with Spaces
 * Create Spaces for different areas of your life or work (e.g., *Work*, *Health*, *Taxes*).
@@ -191,10 +197,11 @@ You can schedule, inspect, pause, resume, or cancel both **exact date/time remin
 
 The **Knowledge Vault** indexes your local documents so the AI can answer questions, compare files, and perform folder-wide analysis (like expense breakdowns or timelines).
 
-1. Place or import documents into your configured Vault directory (or organize them into subfolders like `expenses/`, `contracts/`, `notes/`).
+1. Place or import documents into your configured Vault directory via **Knowledge Vault → Import Files** (or organize them into subfolders like `expenses/`, `contracts/`, `notes/`).
 2. Ask natural-language questions:
    * *"What were my top 5 expenses across all files in my expenses folder?"*
    * *"Compare the renewal terms in `contracts/vendor-a.pdf` and `contracts/vendor-b.pdf`."*
+   * *"What files were added or changed in my vault this week?"* *(uses OS modification timestamps + the persisted Vault change log)*
    * *"Save this meeting summary to my Vault under `notes/q4-kickoff.md`."*
 
 ---
@@ -205,18 +212,16 @@ Connect your messaging apps so you can **chat with Reveila from anywhere** and r
 
 ### Step 1: Configure Outbound Delivery
 
-#### Personal Edition (`app.edition=individual`) — In-App Settings UI
-Individual users do **not** edit configuration files directly; all channel settings and tokens are managed inside the Aegin app UI:
+#### Personal Edition (`app.edition=individual`) — In-App Settings UI (`Connect Apps`)
+Individual users do **not** edit configuration files directly; all channel settings and credentials are managed inside the Aegin app UI:
 
-1. Open **Settings → Channels & Notifications** in the Aegin app.
-2. Select the channel you want to connect (**WhatsApp**, **Microsoft Teams**, **Slack**, **Email**, or **Custom Webhook**) and toggle it **Enabled**.
-3. Enter the required fields in the UI:
-   * **WhatsApp:** Cloud API Endpoint URL, Access Token (automatically stored encrypted in your local Secret Vault), and your recipient phone number.
-   * **Microsoft Teams:** Incoming Webhook URL (stored securely in your Secret Vault).
-   * **Slack:** Incoming Webhook URL or Bot Token + target channel (e.g., `#alerts`).
-   * **Email:** Email gateway endpoint, API Key, sender address, and recipient email(s).
-   * **Minimum Severity:** Choose `INFO` to receive all reminders and task updates, or `WARNING` / `ACTION_REQUIRED` for urgent alerts only.
-4. Click **Save**, then click **Test Connection** to confirm delivery immediately.
+1. Open **Settings → Connect Apps** (for plugin-driven two-way chat connectors like **Email (SMTP / IMAP)**) or **Settings → Channels & Notifications** (for proactive alert channels).
+2. **Email (SMTP / IMAP) Bidirectional Chat:**
+   * Enter your SMTP host (`host:port`), IMAP host (`host:port`), email address, App Password (encrypted in your local Secret Vault), Allowed Sender Email(s), and Subject Filter (default: `"Aegin Prompt:"`).
+   * Click **Save** and **Test Connection** to verify both SMTP send and IMAP receive.
+   * Send an email with subject `Aegin Prompt: <your topic>` to chat with Aegin from anywhere, and simply **Reply** (`Re: Aegin Response: ...`) to continue the conversation. All email chats appear cleanly in the **`Email`** Space with automatic live refresh and auto-scroll.
+   * **In-Line Email Approval:** If an email request triggers a governed action (such as saving a file to your Vault), Aegin emails you the action details, risk level, and a 4-digit one-time code. Reply **`APPROVE <code>`** or **`DENY <code>`** within 15 minutes from your verified email address to complete or cancel the action remotely (requests requiring passwords/API keys remain app-only for security).
+3. **Other Proactive Channels:** Toggle **WhatsApp**, **Microsoft Teams**, **Slack**, or **Custom Webhook** enabled, enter credentials/webhooks, choose Minimum Severity (`INFO`, `WARNING`, `ACTION_REQUIRED`), and click **Test Connection**.
 
 #### Enterprise Edition (`app.edition=enterprise`) — Admin Config & Secret Vault
 In Enterprise deployments, outbound channels are centrally provisioned and locked by IT/Security Administrators (arbitrary `CUSTOM_WEBHOOK` endpoints are restricted to enterprise-approved channels):

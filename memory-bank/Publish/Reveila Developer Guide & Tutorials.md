@@ -43,7 +43,7 @@ Run the standalone Java verification app ([ReveilaTestApp](../../apps/java-test/
 
 ## 3. Core Concepts in 5 Minutes
 
-1. **`Reveila` & `SystemContext`:** The `Reveila` engine reads `reveila.properties` and component manifests from `system.home` (`configs/shared/standard.json` + active platform config such as `configs/java/java.json`), validates dependencies with `ConfigurationLinter`, wraps components in `SystemProxy`, and boots them in dependency order.
+1. **`Reveila` & `SystemContext`:** The `Reveila` engine reads `reveila.properties` and component manifests from `system.home` (configured exclusively via `-Dsystem.home=<path>`; legacy `REVEILA_HOME` env lookups and `-Dreveila.system.home` aliases have been removed), validates dependencies with `ConfigurationLinter`, wraps components in `SystemProxy`, and boots them in dependency order.
 2. **`SystemComponent`:** Extend [SystemComponent.kt](../../reveila/core/src/commonMain/kotlin/com/reveila/system/SystemComponent.kt) and implement `onStart()` / `onStop()`. Obtain collaborators cleanly through `getComponent("MetadataRegistry")` or `context?.getProxy("SecretManager")`.
 3. **Configuration Overlays (`system-home`):**
    * `reveila.properties` controls operational mode (`system.standalone`, `platform`, `ai.llm.model.name`, `plugin.local.dir`).
@@ -245,7 +245,7 @@ Edit [capabilities.json](../../system-home/standard/configs/capabilities.json) t
 YAML frontmatter controls `chat_format`, `stop_token`, `max_history_messages`, `parameter_size_b`, and `response_mode`.
 
 ### 8.3 Scheduled Autonomous Tasks (`tasks/*.json`)
-Place task files in `${REVEILA_HOME}/tasks/` (see [daily-news.json](../../system-home/standard/tasks/daily-news.json)) so `AutonomousAgent.doTask` executes them in isolated `TaskExecutionSandbox` workers:
+Place task files in `<system.home>/tasks/` (see [daily-news.json](../../system-home/standard/tasks/daily-news.json)) so `AutonomousAgent.doTask` executes them in isolated `TaskExecutionSandbox` workers and posts updates into the unified `Tasks` space:
 
 ```json
 {
@@ -262,13 +262,17 @@ Place task files in `${REVEILA_HOME}/tasks/` (see [daily-news.json](../../system
 }
 ```
 
-### 8.4 Per-Model Cost Routing (`configs/settings/llm.json`)
-Configure blended USD per 1M tokens per provider (`"Cost.Per1MTokens"`) and per model (`"Model.Pricing"`) using consistent `Title.Dot.Case` provider keys (`"Api.Key"`, `"Model.Pricing"`, `"Intent.Options"`). In `Auto` mode, `AutoModelRouter` enforces each category's capability floor first and then balances capability, cost, latency, and health.
+### 8.4 Model Capabilities, Hosting Types & Cost Routing (`configs/settings/llm.json`)
+- Configure blended USD per 1M tokens per provider (`"Cost.Per1MTokens"`) and per model (`"Model.Pricing"`) using consistent `Title.Dot.Case` provider keys (`"Type"`, `"Api.Key"`, `"Model.Pricing"`, `"Intent.Options"`).
+- **Hosting Types:** `"Local"` (On-Device GGUF), `"Self-Hosted"` (private LAN/VPN/Tailscale OpenAI-compatible server), and `"Cloud"` (public API). New custom providers default to `"Cloud"` with all 6 built-in capabilities enabled and can be toggled between `Cloud` and `Self-Hosted` in Settings.
+- **Custom Capabilities:** Add arbitrary capability tags (e.g., `"Video Generation"`) to any provider's `"Intent.Options"`. `LlmProviderFactory` indexes both built-in and custom capabilities in `capabilityToProviders` and ranks configured providers via `AutoModelRouter` (On-Device → Self-Hosted → Cloud, weighted by capability floor, cost, latency, and health).
+- **Automatic Cloud Fallback:** `LocalLlamaProvider.isConfigured()` checks for an active JNI model, HTTP `llama-server`, or downloaded `.gguf` file under `<system.home>/models/`. If no on-device model is installed, `Auto` mode automatically routes `LOCAL_*` tasks to the best capable Self-Hosted or Cloud provider.
 
-### 8.5 Proactive Push Alerts & Edition Gating (`configs/settings/channels.json` & `reveila.properties`)
-- Configure **Slack**, **Microsoft Teams**, and **Email** connectors in `configs/settings/channels.json` (or via **Settings → Proactive Alerts & Channels** in Aegin; raw webhook URLs and API keys are encrypted automatically into `SecretManager` as `REF:` placeholders).
-- Set `app.edition=individual` (allows personal `CUSTOM_WEBHOOK` channels and in-app `governance-policy.json` customization) or `app.edition=enterprise` (locks channels to IT-approved entries and makes `governance-policy.json` read-only at the engine layer).
-- Set `node.runtime=mobile | desktop | server` to match the host wrapper (KMP Mobile, KMP Desktop with embedded `DesktopClusterHttpServer`, or Headless Spring Boot/Docker Server for Internet-facing clusters).
+### 8.5 Proactive Push Alerts, Chat Connector Plugins & Email OTP Approvals
+- **Plugin-Driven Chat Connectors (`type = "chat-connector"`):** Drop connector manifests into `configs/plugins/*.json` (see reference [EmailConnector.json](../../system-home/standard/configs/plugins/EmailConnector.json)). `ChatConnectorRegistry` dynamically renders their setup forms under **Settings → Connect Apps**, storing secrets in `SecretManager` (`REF:` handles).
+- **Email (SMTP / IMAP) Bidirectional Chat:** `PlatformEmailTransport` (`jvmMain`, `androidMain`, `nativeMain`) provides zero-dependency TLS SMTP/IMAP with server-side subject filtering (`"Aegin Prompt:"`), `Re: Aegin Response:` follow-up threading, IMAP UID + `\Answered` state persistence (`email-connector-state.json`), and multipart MIME `text/plain` extraction.
+- **In-Line Email HITL Approval:** When an inbound email triggers a governed tool escalation (`ESCALATE`), `AutonomousAgent` generates a 15-minute 4-digit OTP code (`APPROVE <code>` / `DENY <code>`) restricted to the verified sender email (excluding `requiresCredentials` actions, which remain app-only) and resolves it via `AgenticFabric.resolvePendingToolAuthorizationJson`.
+- **Proactive Alert Channels & Edition Gating:** Configure **Slack**, **Microsoft Teams**, and **Email** in `configs/settings/channels.json`; set `app.edition=individual | enterprise` and `node.runtime=mobile | desktop | server` in `reveila.properties`.
 
 ### 8.6 Sandboxed AI Document Persistence (`vault_save_document`)
 Agents save generated documents (`.txt`, `.md`, `.json`, `.csv`) via `vault_save_document` (`save` / `save_batch`) rather than shell commands. `VaultPathGuard` confines all writes to `<VaultRoot>/AI-Generated/` and explicitly pinned Knowledge Vault roots, blocking path traversal (`..`) and out-of-root escapes.

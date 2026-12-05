@@ -1,5 +1,7 @@
 # Build, Run & Release Guide
 
+> **System Home Standard:** All runtimes resolve their configuration/data root via `-Dsystem.home=<path>` (Desktop defaults to `~/.reveila/aegin-home`; Docker sandboxes pass `-Dsystem.home=<sandboxSystemHome>`). The legacy `REVEILA_HOME` environment variable and `-Dreveila.system.home` alias have been removed.
+
 ## 1. Aegin Desktop (Windows / macOS / Linux)
 
 ```powershell
@@ -34,6 +36,9 @@ Start-Process "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe" -ArgumentLis
 ```powershell
 .\gradlew.bat :apps:Aegin:compileDebugKotlinAndroid
 .\gradlew.bat :apps:Aegin:installDebug
+
+# Clean cold restart on emulator after reinstalling (avoids stale Compose surface)
+adb -s emulator-5554 shell am start -S -n com.reveila.aegin.debug/com.reveila.aegin.MainActivity
 ```
 
 ### Publish to Google Play
