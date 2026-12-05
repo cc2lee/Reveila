@@ -39,6 +39,9 @@ open class LlmProviderFactory : SystemComponent() {
         )
 
         val DEFAULT_CLOUD_INTENTS: List<String> = listOf(
+            TaskRoutingCategory.LOCAL_TEXT_TRANSFORM.name,
+            TaskRoutingCategory.LOCAL_STRUCTURED_EXTRACT.name,
+            TaskRoutingCategory.LOCAL_DEVICE_ACTION.name,
             TaskRoutingCategory.CLOUD_LIVE_RETRIEVAL.name,
             TaskRoutingCategory.CLOUD_DEEP_REASONING.name,
             TaskRoutingCategory.CLOUD_MULTI_STEP_AGENT.name
@@ -64,6 +67,8 @@ open class LlmProviderFactory : SystemComponent() {
 
     private val providers: MutableMap<String, LlmProvider> = mutableMapOf()
     private val providerMeta: MutableMap<String, ProviderMeta> = mutableMapOf()
+    private val capabilityToProviders: MutableMap<String, MutableList<LlmProvider>> = linkedMapOf()
+    private val capabilityDisplayNames: MutableMap<String, String> = linkedMapOf()
     private val testedFlags: MutableMap<String, Boolean> = mutableMapOf()
     private val testedFingerprints: MutableMap<String, String> = mutableMapOf()
     private val runtimeStats: MutableMap<String, ProviderRuntimeStats> = mutableMapOf()
@@ -119,6 +124,8 @@ open class LlmProviderFactory : SystemComponent() {
 
     open fun loadProviders() {
         providers.clear()
+        capabilityToProviders.clear()
+        capabilityDisplayNames.clear()
         providerMeta.clear()
         testedFlags.clear()
         testedFingerprints.clear()
@@ -792,28 +799,40 @@ open class LlmProviderFactory : SystemComponent() {
 
     /**
      * Ranks all enabled, configured providers that support [intentCategory] using
-     * [AutoModelRouter] (capability fit + token cost + performance + tested status + live telemetry).
+     * [AutoModelRouter] (capability fit + local-first + token cost + performance + tested status + live telemetry).
      */
     open fun rankProvidersForIntent(intentCategory: String?): List<ScoredRoutingCandidate> {
         val category = TaskRoutingCategory.fromRawOrSafeDefault(intentCategory)
         val targetCategory = category.name
-        val capableCandidates = providers.values
-            .filter { it.isEnabled() && it.isConfigured() && it.supportsIntent(targetCategory) }
+        val capableCandidates = getConfiguredProvidersForCapability(targetCategory)
             .map { buildRoutingCandidate(it) }
         return AutoModelRouter.rankCandidates(capableCandidates, category)
     }
 
     /**
      * Selects the best configured [LlmProvider] capable of handling [intentCategory] using
-     * [AutoModelRouter]'s capability + cost/performance + live-telemetry ranking:
-     * - `LOCAL_*` intents stay local-first (Local > Self-Hosted > Economy Cloud).
-     * - `CLOUD_LIVE_RETRIEVAL` favors fast, low-cost models (Self-Hosted / Economy Cloud).
-     * - `CLOUD_DEEP_REASONING` & `CLOUD_MULTI_STEP_AGENT` favor high-capability models with cost as a tie-breaker.
-     * - Verified (`Tested`) providers are preferred over untested ones, and recent failures/high latency penalize a provider.
+     * [AutoModelRouter]'s capability + local-first + cost/performance + live-telemetry ranking:
+     * - Retrieves all configured models declaring [intentCategory] from the capability map.
+     * - Prioritizes local-first (On-Device > Self-Hosted > Cloud), then cost/performance, tested status, and live telemetry.
+     * - When no local model is configured, automatically picks the best capable Self-Hosted or Cloud provider.
      * - Fallback if no provider declares [intentCategory]: ranks all configured non-local providers for `CLOUD_*`,
-     *   or falls back to On-Device Model / active provider.
+     *   or any configured provider (local first, then Self-Hosted/Cloud) for `LOCAL_*`.
      */
     open fun getProviderForIntent(intentCategory: String?): LlmProvider? {
+        val rawCat = intentCategory?.trim().orEmpty()
+        if (rawCat.isNotEmpty() && !isBuiltInCapability(rawCat)) {
+            val customProviders = getConfiguredProvidersForCapability(rawCat)
+            if (customProviders.isNotEmpty()) {
+                val rankedCustom = AutoModelRouter.rankCandidates(
+                    customProviders.map { buildRoutingCandidate(it) },
+                    TaskRoutingCategory.LOCAL_TEXT_TRANSFORM
+                )
+                val winner = rankedCustom.firstOrNull()?.let { providers[it.candidate.name.lowercase()] }
+                    ?: customProviders.first()
+                logger.info("CapabilityMap routed custom capability '$rawCat' -> ${winner.getName()}")
+                return winner
+            }
+        }
         val category = TaskRoutingCategory.fromRawOrSafeDefault(intentCategory)
         val ranked = rankProvidersForIntent(category.name)
         if (ranked.isNotEmpty()) {
@@ -823,20 +842,204 @@ open class LlmProviderFactory : SystemComponent() {
         }
 
         // Fallback if no provider explicitly declares support for targetCategory in Intent.Options
-        if (category.isCloudRoute) {
-            val cloudFallbackCandidates = providers.values
-                .filter { !isLocalProvider(it) && it.isEnabled() && it.isConfigured() }
-                .map { buildRoutingCandidate(it) }
-            val fallbackWinner = AutoModelRouter.rankCandidates(cloudFallbackCandidates, category).firstOrNull()
-            if (fallbackWinner != null) {
-                return providers[fallbackWinner.candidate.name.lowercase()]
-            }
+        val fallbackCandidates = providers.values
+            .filter { it.isEnabled() && it.isConfigured() && (!category.isCloudRoute || !isLocalProvider(it)) }
+            .map { buildRoutingCandidate(it) }
+        val fallbackWinner = AutoModelRouter.rankCandidates(fallbackCandidates, category).firstOrNull()
+        if (fallbackWinner != null) {
+            logger.info("AutoModelRouter fallback selected ${fallbackWinner.reason} for ${category.name}")
+            return providers[fallbackWinner.candidate.name.lowercase()]
         }
         return getProvider("On-Device Model") ?: getActiveProvider()
     }
 
     open fun getProviderNameForIntent(intentCategory: String?): String {
         return getProviderForIntent(intentCategory)?.getName() ?: "On-Device Model"
+    }
+
+    private fun isBuiltInCapability(capability: String): Boolean {
+        val norm = capability.trim().uppercase()
+        return TaskRoutingCategory.entries.any { it.name == norm }
+    }
+
+    /**
+     * Rebuilds the in-memory `capability -> List<LlmProvider>` index from all registered providers.
+     */
+    private fun rebuildCapabilityIndex() {
+        capabilityToProviders.clear()
+        capabilityDisplayNames.clear()
+        for (provider in providers.values) {
+            if (!provider.isEnabled()) continue
+            for (rawIntent in provider.getSupportedIntents()) {
+                val trimmed = rawIntent.trim()
+                if (trimmed.isEmpty()) continue
+                val key = trimmed.lowercase()
+                capabilityDisplayNames.putIfAbsent(key, trimmed)
+                capabilityToProviders.getOrPut(key) { mutableListOf() }.add(provider)
+            }
+        }
+    }
+
+    /**
+     * Returns all configured providers that declare [capability] (built-in or custom).
+     */
+    open fun getConfiguredProvidersForCapability(capability: String): List<LlmProvider> {
+        val key = capability.trim().lowercase()
+        if (key.isEmpty()) return emptyList()
+        val indexed = capabilityToProviders[key].orEmpty()
+            .filter { it.isEnabled() && it.isConfigured() }
+        if (indexed.isNotEmpty()) return indexed
+        return providers.values.filter { it.isEnabled() && it.isConfigured() && it.supportsIntent(capability) }
+    }
+
+    /**
+     * Returns a snapshot Map of every declared capability (built-in and custom) to the names of
+     * configured providers that support it.
+     */
+    open fun getCapabilityToProviderNamesMap(): Map<String, List<String>> {
+        val out = linkedMapOf<String, List<String>>()
+        for ((key, list) in capabilityToProviders) {
+            val configuredNames = list.filter { it.isEnabled() && it.isConfigured() }.map { it.getName() }
+            if (configuredNames.isNotEmpty()) {
+                val display = capabilityDisplayNames[key] ?: key
+                out[display] = configuredNames
+            }
+        }
+        return out
+    }
+
+    /**
+     * Matches [prompt] against user-defined custom capabilities registered in `llm.json`
+     * (e.g. "Video Generation" matches "generate a video of a sunset").
+     */
+    open fun matchCustomCapability(prompt: String): String? {
+        val lowerPrompt = prompt.lowercase()
+        val promptTokens = lowerPrompt.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+        if (promptTokens.isEmpty()) return null
+
+        var bestMatch: Pair<String, Int>? = null
+        for ((key, list) in capabilityToProviders) {
+            val display = capabilityDisplayNames[key] ?: key
+            if (isBuiltInCapability(display)) continue
+            if (list.none { it.isEnabled() && it.isConfigured() }) continue
+
+            if (lowerPrompt.contains(key)) {
+                val score = key.length + 100
+                if (bestMatch == null || score > bestMatch.second) {
+                    bestMatch = display to score
+                }
+                continue
+            }
+
+            val capWords = key.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+            if (capWords.isEmpty()) continue
+            val allMatched = capWords.all { cw ->
+                val stem = if (cw.length >= 6) cw.take(5) else cw
+                promptTokens.any { pt -> pt == cw || pt.startsWith(stem) || cw.startsWith(pt.take(5)) }
+            }
+            if (allMatched) {
+                val score = capWords.size * 10 + key.length
+                if (bestMatch == null || score > bestMatch.second) {
+                    bestMatch = display to score
+                }
+            }
+        }
+        return bestMatch?.first
+    }
+
+    /**
+     * Evaluates whether [selectedProviderName] can handle [prompt] (checking both custom capabilities
+     * and the 6 built-in categories), returning a JSON payload with capable fallback provider names.
+     */
+    open fun assessPromptForProviderJson(prompt: String, selectedProviderName: String): String {
+        val cleanSelected = selectedProviderName.trim()
+        val customMatch = matchCustomCapability(prompt)
+        val requiredCapability: String
+        val isCustom: Boolean
+        if (customMatch != null) {
+            requiredCapability = customMatch
+            isCustom = true
+        } else {
+            val sysHome = context?.properties?.getProperty("system.home")
+            val assessment = TaskCapabilityRouter.assessTask(
+                intent = "auto",
+                prompt = prompt,
+                executionTarget = "auto",
+                systemHome = sysHome,
+                localProvider = null
+            )
+            requiredCapability = assessment.category.name
+            isCustom = false
+        }
+
+        val capableProviders = if (isCustom) {
+            getConfiguredProvidersForCapability(requiredCapability)
+                .sortedByDescending { isProviderTested(it.getName()) }
+                .map { it.getName() }
+        } else {
+            val ranked = rankProvidersForIntent(requiredCapability).map { it.candidate.name }
+            if (ranked.isNotEmpty()) {
+                ranked
+            } else {
+                val cat = TaskRoutingCategory.fromRawOrSafeDefault(requiredCapability)
+                providers.values
+                    .filter { it.isEnabled() && it.isConfigured() && (!cat.isCloudRoute || !isLocalProvider(it)) }
+                    .sortedByDescending { isProviderTested(it.getName()) }
+                    .map { it.getName() }
+            }
+        }
+
+        if (cleanSelected.isEmpty() || cleanSelected.equals(AUTO_PROVIDER, ignoreCase = true)) {
+            return JsonUtil.toJsonString(
+                mapOf(
+                    "isCapable" to true,
+                    "requiredCapability" to requiredCapability,
+                    "isCustomCapability" to isCustom,
+                    "selectedProvider" to AUTO_PROVIDER,
+                    "reason" to "",
+                    "capableProviders" to capableProviders
+                )
+            )
+        }
+
+        val explicit = providers[cleanSelected.lowercase()]
+        if (explicit == null || !explicit.isConfigured()) {
+            return JsonUtil.toJsonString(
+                mapOf(
+                    "isCapable" to false,
+                    "requiredCapability" to requiredCapability,
+                    "isCustomCapability" to isCustom,
+                    "selectedProvider" to cleanSelected,
+                    "reason" to "'$cleanSelected' is not configured yet.",
+                    "capableProviders" to capableProviders
+                )
+            )
+        }
+
+        val isLocal = isLocalProvider(explicit)
+        val liveWebConflict = !isCustom &&
+            requiredCapability == TaskRoutingCategory.CLOUD_LIVE_RETRIEVAL.name &&
+            isLocal
+        val supportsCap = !liveWebConflict && explicit.supportsIntent(requiredCapability)
+
+        val reason = if (supportsCap) {
+            ""
+        } else if (liveWebConflict) {
+            "'${explicit.getName()}' is an offline on-device model and cannot perform Live Web Info."
+        } else {
+            "'${explicit.getName()}' does not have the '$requiredCapability' capability enabled."
+        }
+
+        return JsonUtil.toJsonString(
+            mapOf(
+                "isCapable" to supportsCap,
+                "requiredCapability" to requiredCapability,
+                "isCustomCapability" to isCustom,
+                "selectedProvider" to explicit.getName(),
+                "reason" to reason,
+                "capableProviders" to capableProviders.filterNot { it.equals(explicit.getName(), ignoreCase = true) }
+            )
+        )
     }
 
     /**
@@ -1012,6 +1215,7 @@ open class LlmProviderFactory : SystemComponent() {
         try {
             provider.start()
             providers[name.lowercase()] = wrapWithTracker(provider)
+            rebuildCapabilityIndex()
         } catch (e: Exception) {
             logger.warning("Failed to start provider [$name]: ${e.message}")
         }

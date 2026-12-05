@@ -331,6 +331,7 @@ enum class AeginIconType {
     MENU,
     BACK,
     DEVICE,
+    SELF_HOSTED,
     CLOUD,
     FOLDERS_STACK,
     CLUSTER,
@@ -567,26 +568,55 @@ fun AeginVectorIcon(
             }
 
             AeginIconType.DEVICE -> {
-                // Crisp smartphone line-art silhouette with top earpiece and bottom home indicator
+                // Universal On-Device Microchip / CPU icon (outer package + inner die + 2 pins per side)
                 drawRoundRect(
                     color = tint,
-                    topLeft = Offset(w * 0.26f, h * 0.11f),
-                    size = Size(w * 0.48f, h * 0.78f),
-                    cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+                    topLeft = Offset(w * 0.24f, h * 0.24f),
+                    size = Size(w * 0.52f, h * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.09f, w * 0.09f),
+                    style = stroke
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.39f, h * 0.39f),
+                    size = Size(w * 0.22f, h * 0.22f),
+                    cornerRadius = CornerRadius(w * 0.04f, w * 0.04f),
+                    style = Stroke(width = sw * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                val pinStroke = sw * 0.9f
+                // Top & bottom pins
+                for (px in listOf(0.38f, 0.62f)) {
+                    drawLine(tint, Offset(w * px, h * 0.10f), Offset(w * px, h * 0.23f), strokeWidth = pinStroke, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * px, h * 0.77f), Offset(w * px, h * 0.90f), strokeWidth = pinStroke, cap = StrokeCap.Round)
+                }
+                // Left & right pins
+                for (py in listOf(0.38f, 0.62f)) {
+                    drawLine(tint, Offset(w * 0.10f, h * py), Offset(w * 0.23f, h * py), strokeWidth = pinStroke, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.77f, h * py), Offset(w * 0.90f, h * py), strokeWidth = pinStroke, cap = StrokeCap.Round)
+                }
+            }
+
+            AeginIconType.SELF_HOSTED -> {
+                // Crisp desktop computer monitor (rounded screen + stand + base)
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.12f, h * 0.16f),
+                    size = Size(w * 0.76f, h * 0.50f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
                     style = stroke
                 )
                 drawLine(
                     tint,
-                    Offset(w * 0.42f, h * 0.22f),
-                    Offset(w * 0.58f, h * 0.22f),
-                    strokeWidth = sw * 0.9f,
+                    Offset(w * 0.50f, h * 0.66f),
+                    Offset(w * 0.50f, h * 0.83f),
+                    strokeWidth = sw,
                     cap = StrokeCap.Round
                 )
                 drawLine(
                     tint,
-                    Offset(w * 0.40f, h * 0.77f),
-                    Offset(w * 0.60f, h * 0.77f),
-                    strokeWidth = sw * 0.95f,
+                    Offset(w * 0.30f, h * 0.83f),
+                    Offset(w * 0.70f, h * 0.83f),
+                    strokeWidth = sw,
                     cap = StrokeCap.Round
                 )
             }

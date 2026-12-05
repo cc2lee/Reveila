@@ -932,6 +932,7 @@ open class AgenticFabric : SystemComponent() {
         val factory = llmFactory
         val effectivePreferredProvider: String? = if (factory != null) {
             val systemHome = context?.properties?.getProperty("system.home")
+            val customCapability = factory.matchCustomCapability(intent)
             val assessment = TaskCapabilityRouter.assessTask(
                 intent = "auto",
                 prompt = intent,
@@ -939,6 +940,7 @@ open class AgenticFabric : SystemComponent() {
                 systemHome = systemHome,
                 localProvider = factory.getProvider("On-Device Model")
             )
+            val effectiveTaskCategory = customCapability ?: assessment.taskCategory
 
             val govSel = factory.resolveGovernanceProviderForIntent(assessment.taskCategory)
             if (!govSel.isCapable) {
@@ -949,9 +951,9 @@ open class AgenticFabric : SystemComponent() {
 
             if (!preferredProviderName.isNullOrBlank()) {
                 val explicitSel = if (preferredProviderName.equals("Auto", ignoreCase = true)) {
-                    factory.resolveWorkerProviderForIntent(assessment.taskCategory, forceAuto = true)
+                    factory.resolveWorkerProviderForIntent(effectiveTaskCategory, forceAuto = true)
                 } else {
-                    factory.resolveExplicitProviderForIntent(preferredProviderName, assessment.taskCategory)
+                    factory.resolveExplicitProviderForIntent(preferredProviderName, effectiveTaskCategory)
                 }
                 if (!explicitSel.isCapable) {
                     val alertMsg = "⚠️ ${explicitSel.errorMessage}"

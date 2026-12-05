@@ -581,14 +581,14 @@ fun SettingsScreen(
         editTestFeedback = null
         editData = LlmProviderConfig(
             name = "",
-            type = "Self-Hosted",
+            type = "Cloud",
             provider = "OpenAI",
-            endpoint = "http://localhost:11434/v1/chat/completions",
-            model = "llama3.2",
+            endpoint = "https://api.openai.com/v1/chat/completions",
+            model = "",
             modelOptions = emptyList(),
             temperature = 0.7,
             apiKey = "",
-            intentOptions = AeginBridge.DEFAULT_LOCAL_INTENTS,
+            intentOptions = AeginBridge.DEFAULT_CLOUD_INTENTS,
             tested = false,
             testedFingerprint = ""
         )
@@ -1055,7 +1055,7 @@ fun SettingsScreen(
                                 refreshConfiguredAndTestedStates()
                                 showAlert(if (ok) "Runtime Installed" else "Install Failed", msg)
                             } catch (e: Exception) {
-                                showAlert("Install Failed", e.message ?: "Unable to install local AI runtime.")
+                                showAlert("Install Failed", e.message ?: "Unable to install On-Device AI runtime.")
                             } finally {
                                 isInstallingLocalRuntime = false
                             }
@@ -2193,7 +2193,7 @@ fun SettingsScreen(
             isConfigured = { isProviderConfigured(it) },
             isTested = { isProviderTested(it) },
             emptyHint = if (testedCandidates.isEmpty()) {
-                "Embedded local model is too small or not downloaded for reliable AI Safety Review. Connect a Self-Hosted private-network model (or a 7B+ desktop model) and run Test connection, or keep Safety Review set to Off."
+                "Embedded On-Device model is too small or not downloaded for reliable AI Safety Review. Connect a Self-Hosted private-network model (or a 7B+ desktop On-Device model) and run Test connection, or keep Safety Review set to Off."
             } else null,
             onSelect = { chosen ->
                 governanceProvider = chosen
@@ -2285,7 +2285,7 @@ fun SettingsScreen(
                         refreshConfiguredAndTestedStates()
                         showAlert(if (ok) "Runtime Installed" else "Install Failed", msg)
                     } catch (e: Exception) {
-                        showAlert("Install Failed", e.message ?: "Unable to install local AI runtime.")
+                        showAlert("Install Failed", e.message ?: "Unable to install On-Device AI runtime.")
                     } finally {
                         isInstallingLocalRuntime = false
                     }
@@ -3198,10 +3198,10 @@ private fun AiSetupCard(
             governanceProvider.equals("On-Device Model", ignoreCase = true) && !localSafetyCapable ->
                 "⚠️ Embedded model (${AeginDisplayMapper.modelDisplayName(localFile)}) is not powerful enough for reliable AI Safety Review. Deterministic policy guardrails remain active; set to 'Disable' or connect a Self-Hosted private-network model." to theme.warning
             selectedGovCfg != null && selectedGovCfg.type.equals("Cloud", ignoreCase = true) ->
-                "ℹ️ Privacy notice: Using cloud provider '${selectedGovCfg.name}' for Safety Review sends prompts off-device. For full privacy, use a Self-Hosted model on your private network or a 7B+ desktop local model." to theme.subText
+                "ℹ️ Privacy notice: Using cloud provider '${selectedGovCfg.name}' for Safety Review sends prompts off-device. For full privacy, use a Self-Hosted model on your private network or a 7B+ desktop On-Device model." to theme.subText
             (governanceProvider.equals("Disable", ignoreCase = true) ||
                 (governanceProvider.equals("Auto", ignoreCase = true) && !localSafetyCapable && !hasSelfHosted)) ->
-                "🛡️ Deterministic policy guardrails remain active on-device. Connect a Self-Hosted private-network model or a 7B+ desktop local model to enable private AI Safety Review." to theme.subText
+                "🛡️ Deterministic policy guardrails remain active on-device. Connect a Self-Hosted private-network model or a 7B+ desktop On-Device model to enable private AI Safety Review." to theme.subText
             else -> null
         }
         if (govNotice != null) {
@@ -3441,16 +3441,34 @@ private fun EditProviderDialog(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = when {
-                    isAddingNewProvider -> "➕ Add Cloud or Custom AI"
-                    isDeviceModel -> "📱 On-Device Model"
-                    else -> "☁️ Configure ${editData.name}"
-                },
-                color = theme.text,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isAddingNewProvider) {
+                    val headerIcon = when {
+                        isDeviceModel -> AeginIconType.DEVICE
+                        isSelfHosted -> AeginIconType.SELF_HOSTED
+                        else -> AeginIconType.CLOUD
+                    }
+                    val headerTint = when {
+                        isDeviceModel -> theme.primary
+                        isSelfHosted -> theme.success
+                        else -> theme.cyan
+                    }
+                    AeginVectorIcon(type = headerIcon, tint = headerTint, size = 18.dp, strokeWidth = 1.8.dp)
+                }
+                Text(
+                    text = when {
+                        isAddingNewProvider -> "➕ Add Cloud or Self-Hosted AI"
+                        isDeviceModel -> "On-Device Model"
+                        else -> "Configure ${editData.name}"
+                    },
+                    color = theme.text,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
 
             if (isDeviceModel) {
                 val modelDownloadState by AeginBridge.observeLocalModelDownloadState().collectAsState()
@@ -3469,7 +3487,7 @@ private fun EditProviderDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "🔒 On-Device Local AI",
+                        text = "🔒 On-Device AI",
                         color = theme.primary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
@@ -3533,7 +3551,7 @@ private fun EditProviderDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (isInstallingRuntime) "Installing Local AI Runtime..." else "⬇️ Install Local AI Runtime (llama-server)",
+                                    text = if (isInstallingRuntime) "Installing On-Device AI Runtime..." else "⬇️ Install On-Device AI Runtime (llama-server)",
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
@@ -3625,7 +3643,7 @@ private fun EditProviderDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "✨ Already Running a Local AI App?",
+                            text = "✨ Already Running a Self-Hosted AI App?",
                             color = theme.success,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -3695,19 +3713,66 @@ private fun EditProviderDialog(
                         .background(theme.accent.copy(alpha = 0.12f))
                         .border(1.dp, theme.accent.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                         .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "☁️ Cloud / Off-Device AI",
+                        text = "HOSTING TYPE",
                         color = theme.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            Triple("Cloud", AeginIconType.CLOUD, theme.cyan),
+                            Triple("Self-Hosted", AeginIconType.SELF_HOSTED, theme.success)
+                        ).forEach { (typeVal, typeIcon, chipColor) ->
+                            val selected = if (typeVal == "Self-Hosted") isSelfHosted else !isSelfHosted
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) chipColor.copy(alpha = 0.18f) else theme.card)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) chipColor else theme.border,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        if (!selected) {
+                                            onEditDataChange(editData.copy(type = typeVal))
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AeginVectorIcon(
+                                        type = typeIcon,
+                                        tint = if (selected) chipColor else theme.subText,
+                                        size = 14.dp,
+                                        strokeWidth = 1.7.dp
+                                    )
+                                    Text(
+                                        text = typeVal,
+                                        color = if (selected) chipColor else theme.subText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Text(
                         text = if (isSelfHosted) {
-                            "Runs off-device via an external endpoint instead of the on-device local model. API key is optional."
+                            "Private LAN / localhost / VPN / Tailscale server (e.g. Ollama, LM Studio, vLLM). API key is optional."
                         } else {
-                            "Runs off-device via ${editData.name.ifBlank { "this cloud service" }} instead of the on-device local model. API key required."
+                            "Public Cloud API (${editData.name.ifBlank { "cloud service" }}). API key required."
                         },
                         color = theme.subText,
                         fontSize = 11.sp,
@@ -4092,6 +4157,80 @@ private fun EditProviderDialog(
                             fontWeight = FontWeight.Black
                         )
                     }
+                }
+
+                // Custom user-defined capabilities (e.g. "Video Generation", "Image Generation", "SQL Analytics")
+                val customIntents = editData.intentOptions.filter { cap ->
+                    AeginBridge.PREDEFINED_TASK_INTENTS.none { it.equals(cap, ignoreCase = true) }
+                }
+                customIntents.forEach { customCap ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.primary.copy(alpha = 0.14f))
+                            .border(1.dp, theme.primary, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val updated = editData.intentOptions.filterNot { it.equals(customCap, ignoreCase = true) }
+                                onEditDataChange(editData.copy(intentOptions = updated))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = customCap,
+                                color = theme.primary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Custom capability • Tap to remove",
+                                color = theme.subText,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Text(
+                            text = "×",
+                            color = theme.primary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                }
+
+                var customCapDraft by remember { mutableStateOf("") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customCapDraft,
+                        onValueChange = { customCapDraft = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = "Add custom capability (e.g. Video Generation)",
+                                color = theme.mutedText,
+                                fontSize = 11.sp
+                            )
+                        }
+                    )
+                    AeginPillButton(
+                        text = "Add",
+                        leadingIcon = AeginIconType.PLUS,
+                        enabled = customCapDraft.trim().isNotEmpty(),
+                        onClick = {
+                            val clean = customCapDraft.trim()
+                            if (clean.isNotEmpty() && editData.intentOptions.none { it.equals(clean, ignoreCase = true) }) {
+                                onEditDataChange(editData.copy(intentOptions = editData.intentOptions + clean))
+                            }
+                            customCapDraft = ""
+                        }
+                    )
                 }
             }
 

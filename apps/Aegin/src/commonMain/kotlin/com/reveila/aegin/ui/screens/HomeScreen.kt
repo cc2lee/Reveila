@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -39,16 +40,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -158,6 +164,10 @@ fun HomeScreen(
     var isAutoReady by remember { mutableStateOf(false) }
     var cloudProviderName by remember { mutableStateOf("") }
     var cloudProviderIsSelfHosted by remember { mutableStateOf(false) }
+    val configuredModelsList = remember { mutableStateListOf<com.reveila.aegin.bridge.LlmProviderConfig>() }
+    var capabilityMismatchPrompt by remember { mutableStateOf<String?>(null) }
+    var capabilityMismatchScope by remember { mutableStateOf<List<String>>(emptyList()) }
+    var capabilityMismatchAssessment by remember { mutableStateOf<com.reveila.aegin.bridge.PromptCapabilityAssessment?>(null) }
     var isStatusExpanded by remember { mutableStateOf(false) }
     var isMenuExpanded by remember { mutableStateOf(false) }
     var activeProcessNote by remember { mutableStateOf("Idle • Checking configured AI models...") }
@@ -222,7 +232,7 @@ fun HomeScreen(
         } else {
             val activeBadge = when (activeSelection) {
                 "AUTO" -> "Auto"
-                "LOCAL" -> "Local"
+                "LOCAL" -> "On-Device"
                 else -> cloudProviderName
             }
             val intro = if (normalizedSpaceId == "main-space") {
@@ -335,6 +345,14 @@ fun HomeScreen(
             isClusterPairedReady = clusterReady
             isAutoReady = localAvailable || configuredExternals.isNotEmpty() || clusterReady
 
+            configuredModelsList.clear()
+            if (localAvailable && localConfig != null) {
+                configuredModelsList.add(localConfig)
+            }
+            configuredExternals.sortedByDescending { it.second }.forEach { (cfg, _) ->
+                configuredModelsList.add(cfg)
+            }
+
             cloudProviderName = findConfiguredExternal(aProv)
                 ?: findConfiguredExternal(wProv)
                 ?: findConfiguredExternal(savedProvider)
@@ -416,18 +434,23 @@ fun HomeScreen(
                     targetProvider = "On-Device Model"
                     modeKey = "local"
                     modeLabel = "On-Device AI (Offline)"
-                    modeBadgeLabel = "Local"
+                    modeBadgeLabel = "On-Device"
                 }
                 else -> {
-                    if (!isCloudReady || cloudProviderName.isBlank()) {
+                    val chosen = targetMode.trim().ifBlank { cloudProviderName }
+                    val matchedCfg = configuredModelsList.firstOrNull { it.name.equals(chosen, ignoreCase = true) }
+                    if (chosen.isBlank() || (!isCloudReady && matchedCfg == null)) {
                         isStatusExpanded = false
                         onNavigateToSettings()
                         return@launch
                     }
+                    cloudProviderName = matchedCfg?.name ?: chosen
+                    cloudProviderIsSelfHosted = matchedCfg?.type?.equals("Self-Hosted", ignoreCase = true) == true
+                    val extTitle = if (cloudProviderIsSelfHosted) "Self-Hosted" else "Cloud"
                     activeSelection = "CLOUD"
                     targetProvider = cloudProviderName
                     modeKey = "cloud"
-                    modeLabel = "$externalModeTitle ($cloudProviderName)"
+                    modeLabel = "$extTitle ($cloudProviderName)"
                     modeBadgeLabel = cloudProviderName
                 }
             }
@@ -564,7 +587,11 @@ fun HomeScreen(
         }
     }
 
-    fun dispatchPrompt(rawInput: String, vaultScopePaths: List<String> = emptyList()) {
+    fun dispatchPrompt(
+        rawInput: String,
+        vaultScopePaths: List<String> = emptyList(),
+        skipCapabilityCheck: Boolean = false
+    ) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty() || isThinking) return
 
@@ -582,9 +609,26 @@ fun HomeScreen(
             return
         }
 
+        if (!skipCapabilityCheck && !isAutoMode && !isClusterMode) {
+            val activeProviderForCheck = if (isLocalMode) "On-Device Model" else cloudProviderName
+            if (activeProviderForCheck.isNotBlank()) {
+                scope.launch {
+                    val check = AeginBridge.assessPromptCapability(trimmed, activeProviderForCheck)
+                    if (!check.isCapable) {
+                        capabilityMismatchPrompt = trimmed
+                        capabilityMismatchScope = vaultScopePaths
+                        capabilityMismatchAssessment = check
+                    } else {
+                        dispatchPrompt(trimmed, vaultScopePaths, skipCapabilityCheck = true)
+                    }
+                }
+                return
+            }
+        }
+
         val currentBadge = when {
             isAutoMode -> "Auto"
-            isLocalMode -> "Local"
+            isLocalMode -> "On-Device"
             else -> cloudProviderName
         }
         val userMsg = ChatMessage(
@@ -1036,11 +1080,11 @@ fun HomeScreen(
                 else -> !hasNoActiveModel
             }
             val pillIndicatorColor = when {
-                isLeadNode -> if (isClusterHealthy) theme.success else theme.warning
-                isClusterMember -> if (isClusterHealthy) theme.success else theme.warning
+                hasNoActiveModel -> theme.warning
                 isAutoMode -> theme.success
                 isLocalMode -> theme.primary
                 isClusterMode -> theme.accent
+                isCloudMode && cloudProviderIsSelfHosted -> theme.success
                 isCloudMode -> theme.cyan
                 else -> theme.warning
             }
@@ -1050,12 +1094,25 @@ fun HomeScreen(
                 isLeadNode || isClusterMember -> theme.success.copy(alpha = 0.55f)
                 else -> theme.glassBorder
             }
+            val maxPillChars = if (isWideDesktop) 18 else 13
+            val rawPillLabel = when {
+                isAutoMode -> "Auto"
+                isLocalMode -> "On-Device"
+                isClusterMode -> "Cluster"
+                isCloudMode -> cloudProviderName.ifBlank { externalModeTitle }
+                else -> "No AI Model"
+            }
+            val cappedPillLabel = if (rawPillLabel.length > maxPillChars) {
+                rawPillLabel.take(maxPillChars - 1).trimEnd() + "…"
+            } else {
+                rawPillLabel
+            }
 
-            // Very Left: Unified AI Mode + Node/Cluster Role & Health Pill
+            // Very Left: Unified AI Model Selector Pill (icon + capped model name)
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .widthIn(max = 136.dp)
+                    .widthIn(max = if (isWideDesktop) 168.dp else 136.dp)
                     .clip(CircleShape)
                     .background(theme.card)
                     .border(
@@ -1075,20 +1132,24 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                when {
-                    isLeadNode -> AeginVectorIcon(
-                        type = AeginIconType.CLUSTER_LEAD,
-                        tint = pillIndicatorColor,
-                        size = 14.dp,
-                        strokeWidth = 1.5.dp
-                    )
-                    isClusterMember -> AeginVectorIcon(
-                        type = AeginIconType.CLUSTER,
+                val pillIcon: AeginIconType? = when {
+                    hasNoActiveModel -> null
+                    isAutoMode -> AeginIconType.BOLT
+                    isLocalMode -> AeginIconType.DEVICE
+                    isClusterMode -> AeginIconType.CLUSTER
+                    isCloudMode && cloudProviderIsSelfHosted -> AeginIconType.SELF_HOSTED
+                    isCloudMode -> AeginIconType.CLOUD
+                    else -> null
+                }
+                if (pillIcon != null) {
+                    AeginVectorIcon(
+                        type = pillIcon,
                         tint = pillIndicatorColor,
                         size = 13.dp,
-                        strokeWidth = 1.5.dp
+                        strokeWidth = 1.6.dp
                     )
-                    else -> Box(
+                } else {
+                    Box(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
@@ -1096,13 +1157,7 @@ fun HomeScreen(
                     )
                 }
                 Text(
-                    text = when {
-                        isAutoMode -> "Auto"
-                        isLocalMode -> "Local"
-                        isClusterMode -> "Cluster"
-                        isCloudMode -> cloudProviderName.ifBlank { externalModeTitle }
-                        else -> "No AI Model"
-                    },
+                    text = cappedPillLabel,
                     color = when {
                         hasNoActiveModel -> theme.subText
                         (isLeadNode || isClusterMember) && !isClusterHealthy -> theme.warning
@@ -2026,7 +2081,7 @@ fun HomeScreen(
                     ) {
                         AeginVectorIcon(type = AeginIconType.SPARKLES, tint = theme.primary, size = 14.dp)
                         Text(
-                            text = "Select AI Mode",
+                            text = "Select AI Model",
                             color = theme.subText,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
@@ -2034,66 +2089,163 @@ fun HomeScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Dynamic model dropdown list: Auto + configured/ready models from llm.json + Configure Models...
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        IntelligenceLayerTile(
-                            icon = AeginIconType.BOLT,
-                            title = "Auto",
-                            subtitle = if (isAutoReady) "Smart Routing" else "Not configured",
-                            accentColor = theme.success,
-                            selected = isAutoMode && isAutoReady,
-                            enabled = isAutoReady,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                if (isAutoReady) {
-                                    if (!isAutoMode) selectActiveMode("Auto")
-                                    else isStatusExpanded = false
-                                } else {
-                                    isStatusExpanded = false
-                                    onNavigateToSettings()
+                        // 1. Auto (Smart Routing)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isAutoMode && isAutoReady) theme.success.copy(alpha = 0.14f)
+                                    else theme.inputBg
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isAutoMode && isAutoReady) theme.success else theme.glassBorder,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    if (isAutoReady) {
+                                        if (!isAutoMode) selectActiveMode("Auto") else isStatusExpanded = false
+                                    } else {
+                                        isStatusExpanded = false
+                                        onNavigateToSettings()
+                                    }
                                 }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AeginVectorIcon(type = AeginIconType.BOLT, tint = theme.success, size = 16.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto",
+                                    color = theme.text,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isAutoReady) "Smart routing across your models" else "No models configured yet",
+                                    color = theme.subText,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        )
+                            if (isAutoMode && isAutoReady) {
+                                Text("✓", color = theme.success, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                            }
+                        }
 
-                        IntelligenceLayerTile(
-                            icon = AeginIconType.DEVICE,
-                            title = "Local",
-                            subtitle = if (isLocalReady) "Private & Offline" else "Not configured",
-                            accentColor = theme.primary,
-                            selected = isLocalMode && isLocalReady,
-                            enabled = isLocalReady,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                if (isLocalReady) {
-                                    if (!isLocalMode) selectActiveMode("On-Device Model")
-                                    else isStatusExpanded = false
-                                } else {
-                                    isStatusExpanded = false
-                                    onNavigateToSettings()
+                        // 2. Configured & ready models from llm.json with location icon
+                        configuredModelsList.forEach { cfg ->
+                            val isLocalCfg = cfg.name.equals("On-Device Model", ignoreCase = true) ||
+                                cfg.type.equals("Local", ignoreCase = true)
+                            val isSelfHostedCfg = cfg.type.equals("Self-Hosted", ignoreCase = true)
+                            val isSelectedCfg = when {
+                                isLocalCfg -> isLocalMode && isLocalReady
+                                else -> isCloudMode && cloudProviderName.equals(cfg.name, ignoreCase = true)
+                            }
+                            val locIcon = when {
+                                isLocalCfg -> AeginIconType.DEVICE
+                                isSelfHostedCfg -> AeginIconType.SELF_HOSTED
+                                else -> AeginIconType.CLOUD
+                            }
+                            val locColor = when {
+                                isLocalCfg -> theme.primary
+                                isSelfHostedCfg -> theme.success
+                                else -> theme.cyan
+                            }
+                            val locLabel = when {
+                                isLocalCfg -> "On-Device"
+                                isSelfHostedCfg -> "Self-Hosted"
+                                else -> "Cloud"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isSelectedCfg) locColor.copy(alpha = 0.14f) else theme.inputBg
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelectedCfg) locColor else theme.glassBorder,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        if (!isSelectedCfg) selectActiveMode(cfg.name) else isStatusExpanded = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                AeginVectorIcon(type = locIcon, tint = locColor, size = 16.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = cfg.name,
+                                            color = theme.text,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = locLabel,
+                                            color = locColor,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    val modelDetail = cfg.model.trim().ifBlank { cfg.provider }
+                                    if (modelDetail.isNotBlank()) {
+                                        Text(
+                                            text = modelDetail,
+                                            color = theme.subText,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (isSelectedCfg) {
+                                    Text("✓", color = locColor, fontSize = 13.sp, fontWeight = FontWeight.Black)
                                 }
                             }
-                        )
+                        }
 
-                        IntelligenceLayerTile(
-                            icon = AeginIconType.CLOUD,
-                            title = externalModeTitle,
-                            subtitle = if (isCloudReady && cloudProviderName.isNotBlank()) cloudProviderName else "Not configured",
-                            accentColor = theme.cyan,
-                            selected = isCloudMode && isCloudReady,
-                            enabled = isCloudReady && cloudProviderName.isNotBlank(),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                if (isCloudReady && cloudProviderName.isNotBlank()) {
-                                    if (!isCloudMode) selectActiveMode(cloudProviderName)
-                                    else isStatusExpanded = false
-                                } else {
+                        // 3. Bottom action: Configure Models...
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
                                     isStatusExpanded = false
                                     onNavigateToSettings()
                                 }
-                            }
-                        )
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AeginVectorIcon(type = AeginIconType.SETTINGS, tint = theme.primary, size = 14.dp)
+                            Text(
+                                text = "Configure Models...",
+                                color = theme.primary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
 
                     Box(
@@ -2362,6 +2514,120 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    // Capability Mismatch Alert: when user-selected model cannot handle the prompt's task type
+    capabilityMismatchAssessment?.let { mismatch ->
+        val pendingText = capabilityMismatchPrompt ?: ""
+        val pendingScope = capabilityMismatchScope
+        val options = remember(mismatch) {
+            buildList {
+                addAll(mismatch.capableProviders)
+                if (none { it.equals("Auto", ignoreCase = true) }) {
+                    add("Auto")
+                }
+            }
+        }
+        var chosenModel by remember(mismatch) { mutableStateOf(options.firstOrNull() ?: "Auto") }
+        var dropdownOpen by remember(mismatch) { mutableStateOf(false) }
+        val friendlyCap = if (mismatch.isCustomCapability) {
+            mismatch.requiredCapability
+        } else {
+            AeginDisplayMapper.taskCategory(mismatch.requiredCapability)
+        }
+
+        AlertDialog(
+            onDismissRequest = {
+                capabilityMismatchAssessment = null
+                capabilityMismatchPrompt = null
+            },
+            title = { Text("Model Not Configured for Task") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = mismatch.reason.ifBlank {
+                            "${mismatch.selectedProvider} does not support '$friendlyCap'."
+                        },
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "Select a capable model to run this prompt:",
+                        color = theme.subText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .border(1.dp, theme.glassBorder, RoundedCornerShape(10.dp))
+                                .clickable { dropdownOpen = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (chosenModel == "Auto") "Auto (Smart Routing)" else chosenModel,
+                                color = theme.text,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text("Select ▾", color = theme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        DropdownMenu(
+                            expanded = dropdownOpen,
+                            onDismissRequest = { dropdownOpen = false },
+                            modifier = Modifier.background(theme.card)
+                        ) {
+                            options.forEach { opt ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (opt == "Auto") "Auto (Smart Routing)" else opt,
+                                            color = if (opt == chosenModel) theme.primary else theme.text,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (opt == chosenModel) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    onClick = {
+                                        chosenModel = opt
+                                        dropdownOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = chosenModel
+                        capabilityMismatchAssessment = null
+                        capabilityMismatchPrompt = null
+                        selectActiveMode(target)
+                        scope.launch {
+                            delay(150)
+                            dispatchPrompt(pendingText, pendingScope, skipCapabilityCheck = true)
+                        }
+                    }
+                ) {
+                    Text("Switch & Send")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        capabilityMismatchAssessment = null
+                        capabilityMismatchPrompt = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     when (activeLargeWindow) {
@@ -2861,7 +3127,7 @@ private fun HomeFloatingComposerBar(
                 Text(
                     text = when {
                         isAutoMode -> "Ask Aegin (Auto)..."
-                        isLocalMode -> "Ask Aegin (Local)..."
+                        isLocalMode -> "Ask Aegin (On-Device)..."
                         isClusterMode -> "Ask Aegin (Cluster)..."
                         isCloudMode -> "Ask Aegin ($cloudProviderName)..."
                         else -> "Configure AI Model in Studio..."

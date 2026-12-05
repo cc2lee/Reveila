@@ -559,4 +559,68 @@ class TaskCapabilityRouterTest {
         assertEquals(4.9, customProfile.performanceTier)
         assertEquals("Custom Enterprise", factory.resolveWorkerProviderForIntent("CLOUD_DEEP_REASONING").providerName)
     }
+
+    @Test
+    fun testAutoFallsBackToCapableCloudWhenLocalModelNotConfigured() {
+        val emptySysHome = "/tmp/reveila-test-no-local-models-${kotlin.random.Random.nextInt(100000, 999999)}"
+        val testProps = com.reveila.system.Properties().apply {
+            setProperty("system.home", emptySysHome)
+        }
+        val testContext = object : com.reveila.system.Context {
+            override fun getLogger(): com.reveila.system.logging.PlatformLogger? = null
+            override fun getProxy(name: String): com.reveila.system.Proxy = throw IllegalArgumentException("No proxy: $name")
+            override val properties: com.reveila.system.Properties = testProps
+            override val platformAdapter: com.reveila.system.PlatformAdapter? = null
+        }
+        val factory = object : LlmProviderFactory() {
+            override fun getConfiguredWorkerName(): String = "Auto"
+            override fun getConfiguredGovernanceName(): String = "Disable"
+            override fun getSettings(tab: String): String = """
+                {
+                  "ai.worker.llm": "Auto",
+                  "ai.governance.llm": "Disable",
+                  "onboarded.providers": [
+                    {
+                      "Name": "On-Device Model",
+                      "Type": "Local",
+                      "Endpoint": "local://on-device",
+                      "Model": "gemma-2-2b-it-Q4_K_M.gguf",
+                      "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION"]
+                    },
+                    {
+                      "Name": "DeepSeek",
+                      "Type": "Cloud",
+                      "Provider": "DeepSeek",
+                      "Endpoint": "https://api.deepseek.com/chat/completions",
+                      "Model": "deepseek-chat",
+                      "api.key": "sk-test-deepseek",
+                      "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION", "CLOUD_LIVE_RETRIEVAL", "CLOUD_DEEP_REASONING", "CLOUD_MULTI_STEP_AGENT", "Video Generation"]
+                    },
+                    {
+                      "Name": "OpenAI",
+                      "Type": "Cloud",
+                      "Provider": "OpenAI",
+                      "Endpoint": "https://api.openai.com/v1/chat/completions",
+                      "Model": "gpt-4o",
+                      "api.key": "sk-test-openai",
+                      "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION", "CLOUD_LIVE_RETRIEVAL", "CLOUD_DEEP_REASONING", "CLOUD_MULTI_STEP_AGENT"]
+                    }
+                  ]
+                }
+            """.trimIndent()
+        }.apply {
+            context = testContext
+        }
+        factory.loadProviders()
+
+        // No GGUF model exists in emptySysHome/models -> On-Device Model is NOT configured
+        assertFalse(factory.getProvider("On-Device Model")!!.isConfigured())
+
+        // For a LOCAL_* task, Auto automatically falls back to the best cost/perf capable Cloud model (DeepSeek over GPT-4o)
+        assertEquals("DeepSeek", factory.getProviderForIntent("LOCAL_TEXT_TRANSFORM")?.getName())
+        assertEquals("DeepSeek", factory.resolveWorkerProviderForIntent("LOCAL_DEVICE_ACTION").providerName)
+
+        // Custom capability routes to capable Cloud model via capability map
+        assertEquals("DeepSeek", factory.getProviderForIntent("Video Generation")?.getName())
+    }
 }

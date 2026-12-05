@@ -41,7 +41,7 @@ class AeginMascotController {
         _state.update {
             it.copy(
                 phase = AeginMascotPhase.ROUTING_LOCAL,
-                statusLabel = "Local triage..."
+                statusLabel = "On-Device triage..."
             )
         }
     }

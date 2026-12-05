@@ -221,6 +221,16 @@ data class ConnectionTestResult(
 )
 
 @Serializable
+data class PromptCapabilityAssessment(
+    val isCapable: Boolean = true,
+    val requiredCapability: String = "",
+    val isCustomCapability: Boolean = false,
+    val selectedProvider: String = "Auto",
+    val reason: String = "",
+    val capableProviders: List<String> = emptyList()
+)
+
+@Serializable
 data class ChatConnectorField(
     val name: String,
     val label: String,
@@ -674,6 +684,9 @@ object AeginBridge {
     )
 
     val DEFAULT_CLOUD_INTENTS: List<String> = listOf(
+        "LOCAL_TEXT_TRANSFORM",
+        "LOCAL_STRUCTURED_EXTRACT",
+        "LOCAL_DEVICE_ACTION",
         "CLOUD_LIVE_RETRIEVAL",
         "CLOUD_DEEP_REASONING",
         "CLOUD_MULTI_STEP_AGENT"
@@ -2191,6 +2204,26 @@ object AeginBridge {
             "        {\n            ${parts.joinToString(",\n            ")}\n        }"
         }
         return "{\n    \"channels\": [\n$entries\n    ]\n}"
+    }
+
+    suspend fun assessPromptCapability(prompt: String, selectedProviderName: String): PromptCapabilityAssessment {
+        return try {
+            val raw = invoke("LlmProviderFactory", "assessPromptForProviderJson", listOf(prompt, selectedProviderName))
+            if (raw.isBlank() || raw == "null") return PromptCapabilityAssessment(isCapable = true)
+            val obj = json.parseToJsonElement(raw).jsonObject
+            PromptCapabilityAssessment(
+                isCapable = obj["isCapable"]?.jsonPrimitive?.booleanOrNull ?: true,
+                requiredCapability = obj["requiredCapability"]?.jsonPrimitive?.contentOrNull ?: "",
+                isCustomCapability = obj["isCustomCapability"]?.jsonPrimitive?.booleanOrNull ?: false,
+                selectedProvider = obj["selectedProvider"]?.jsonPrimitive?.contentOrNull ?: selectedProviderName,
+                reason = obj["reason"]?.jsonPrimitive?.contentOrNull ?: "",
+                capableProviders = obj["capableProviders"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    .orEmpty()
+            )
+        } catch (_: Exception) {
+            PromptCapabilityAssessment(isCapable = true)
+        }
     }
 
     suspend fun getAppEdition(): String {

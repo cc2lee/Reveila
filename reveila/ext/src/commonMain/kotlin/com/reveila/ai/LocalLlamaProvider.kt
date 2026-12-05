@@ -576,7 +576,25 @@ open class LocalLlamaProvider : BaseLlmProvider() {
     }
 
     override fun isConfigured(): Boolean {
-        return endpoint != null
+        val ep = endpoint?.trim().orEmpty()
+        if (ep.isEmpty()) return false
+        if (nativeDelegate?.isModelLoaded() == true) return true
+        if (ep.startsWith("http://", ignoreCase = true) || ep.startsWith("https://", ignoreCase = true)) {
+            return true
+        }
+        val sysHome = context?.properties?.getProperty("system.home")?.trim().orEmpty()
+        if (sysHome.isEmpty()) {
+            // Context-less unit tests without a system.home filesystem attached
+            return true
+        }
+        val fs = com.reveila.system.io.PlatformFileSystem()
+        val modelName = model?.trim().orEmpty()
+        if (modelName.isNotEmpty() && !modelName.equals("auto", ignoreCase = true)) {
+            val exactPath = fs.resolve(sysHome, "models/$modelName")
+            if (fs.exists(exactPath)) return true
+        }
+        val modelsDir = fs.resolve(sysHome, "models")
+        return fs.exists(modelsDir) && fs.listRelativePaths(modelsDir, ".gguf").isNotEmpty()
     }
 
     override fun testConnection(timeoutSeconds: Long): Pair<Boolean, String> {

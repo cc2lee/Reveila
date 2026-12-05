@@ -1867,7 +1867,7 @@ fun SecurityPortalModal(
             }
 
             val pillars = listOf(
-                Triple("Private On-Device AI", "Active", "Local AI runs directly on your device without sending your private files over the internet."),
+                Triple("Private On-Device AI", "Active", "On-Device AI runs directly on your device without sending your private files over the internet."),
                 Triple("Approval Safeguard", "Enabled", "Sensitive automated actions pause and wait for your explicit approval before running."),
                 Triple("Verified System Bridge", "Verified", "All internal app actions and background workflows run through verified checks."),
                 Triple("Knowledge Vault", "Isolated", "File search indexes stay stored locally inside your chosen folder.")
