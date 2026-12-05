@@ -1817,54 +1817,78 @@ fun SecurityPortalModal(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Pinned Header (stays visible while scrolling long audit log lists)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(theme.headerBg)
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.BACK,
+                            tint = theme.text,
+                            size = 15.dp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(theme.cyan.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        AeginVectorIcon(type = AeginIconType.SHIELD, tint = theme.cyan, size = 20.dp)
+                        AeginVectorIcon(type = AeginIconType.SHIELD, tint = theme.cyan, size = 18.dp)
                     }
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Privacy & Safety Audit Logs",
                             color = theme.text,
                             fontSize = 18.sp,
-                            fontWeight = FontWeight.Black
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "On-device protection & activity overview",
                             color = theme.subText,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(theme.card)
-                        .border(1.dp, theme.glassBorder, CircleShape)
-                        .clickable { onDismiss() }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text("Close", color = theme.text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                }
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(theme.border)
+                )
             }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
 
             val pillars = listOf(
                 Triple("Private On-Device AI", "Active", "On-Device AI runs directly on your device without sending your private files over the internet."),
@@ -1943,6 +1967,7 @@ fun SecurityPortalModal(
                         AuditLogRow(log)
                     }
                 }
+            }
             }
         }
     }

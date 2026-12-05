@@ -662,6 +662,7 @@ expect object PlatformEngineBridge {
     suspend fun discoverLanDesktopLeads(): List<String>
     suspend fun installLocalRuntime(): Pair<Boolean, String>
     suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp>
+    fun cancelActiveInference()
 }
 
 /**
@@ -1620,11 +1621,27 @@ object AeginBridge {
         }
     }
 
+    fun cancelActiveInference() {
+        PlatformEngineBridge.cancelActiveInference()
+    }
+
+    suspend fun getGovernanceAction(): String {
+        return try {
+            val raw = invoke("LlmProviderFactory", "getSettings", listOf("llm.json"))
+            val root = json.parseToJsonElement(raw).jsonObject
+            val action = root["ai.governance.action"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (action.equals("CONFIRM", ignoreCase = true)) "CONFIRM" else "BLOCK"
+        } catch (_: Exception) {
+            "BLOCK"
+        }
+    }
+
     fun buildLlmSettingsJson(
         providers: List<LlmProviderConfig>,
         workerProvider: String,
         governanceProvider: String,
-        assistantProvider: String? = null
+        assistantProvider: String? = null,
+        governanceAction: String? = null
     ): String {
         val providersJson = providers.filter { it.name != "Custom" }.joinToString(",\n") { p ->
             providerToConfigJson(p)
@@ -1633,10 +1650,14 @@ object AeginBridge {
         val assistantLine = if (!assistantProvider.isNullOrBlank()) {
             "\n          \"ai.assistant.llm\": \"${escapeJson(assistantProvider)}\","
         } else ""
+        val govActionVal = if (governanceAction.equals("CONFIRM", ignoreCase = true)) "CONFIRM" else "BLOCK"
+        val govActionLine = if (governanceAction != null) {
+            "\n          \"ai.governance.action\": \"$govActionVal\","
+        } else ""
         return """
         {
           "ai.worker.llm": "${escapeJson(workerProvider)}",
-          "ai.governance.llm": "${escapeJson(govVal)}",$assistantLine
+          "ai.governance.llm": "${escapeJson(govVal)}",$govActionLine$assistantLine
           "onboarded.providers": [
             $providersJson
           ]

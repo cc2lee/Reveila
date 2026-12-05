@@ -154,6 +154,13 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
     override fun generateStream(prompt: String, maxTokens: Int): Flow<String> =
         generateStreamWithGrammar(prompt, maxTokens, "", "")
 
+    override fun cancelGeneration() {
+        isCancelled.set(true)
+        if (nativeLoaded.get()) {
+            runCatching { nativeAbortGeneration() }
+        }
+    }
+
     private fun generateStreamWithGrammar(
         prompt: String,
         maxTokens: Int,
@@ -316,6 +323,7 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         grammar: String,
         callback: TokenCallback
     )
+    private external fun nativeAbortGeneration()
     private external fun nativeFreeContext(contextPtr: Long)
     private external fun nativeFreeModel(modelPtr: Long)
 }

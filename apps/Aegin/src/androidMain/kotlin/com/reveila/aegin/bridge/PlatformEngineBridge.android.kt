@@ -2326,4 +2326,9 @@ actual object PlatformEngineBridge {
         true to "Built-in on-device AI runtime is already included on Android."
 
     actual suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp> = emptyList()
+
+    actual fun cancelActiveInference() {
+        runCatching { LlamaJniBridge.cancelGeneration() }
+        runCatching { com.reveila.ai.LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+    }
 }

@@ -117,6 +117,7 @@ Tap the **Model Pill** in the top-left corner of the Assistant screen to switch 
 
 * **Auto (Recommended):** Automatically picks the best configured model for each prompt—prioritizing **On-Device** first (Microchip/CPU icon), then **Self-Hosted** (Desktop Computer icon), then **Cloud** (Cloud icon) based on capability, cost, speed, and reliability. If no On-Device GGUF model is installed, Auto seamlessly falls back to a capable Cloud or Self-Hosted model.
 * **Direct Model Selection:** Choose any configured **On-Device**, **Self-Hosted**, or **Cloud** model directly. The top-left pill updates its icon and label to match the active model.
+* **Live Controls & Auto-Scroll:** All chat spaces (`Home`, `Email`, `Tasks`, and custom spaces) automatically scroll to your latest prompt, thinking status, and response. If on-device or cloud generation takes too long, tap the red **Stop (`■`)** button in the composer (or the **`■ Stop`** pill in the thinking row) to abort inference immediately.
 * **Capability Mismatch Protection:** If you pick a model manually and send a task it doesn't support (e.g., Live Web Info on an offline On-Device model), Aegin alerts you with a dropdown of capable models (plus **Auto**) so you can **Switch & Send** in one tap.
 * **Custom Capabilities & Hosting Type (`Settings → Configure AI Providers`):**
   * Toggle any off-device provider between **Cloud** and **Self-Hosted** right at the top of the edit form.
@@ -220,7 +221,10 @@ Individual users do **not** edit configuration files directly; all channel setti
    * Enter your SMTP host (`host:port`), IMAP host (`host:port`), email address, App Password (encrypted in your local Secret Vault), Allowed Sender Email(s), and Subject Filter (default: `"Aegin Prompt:"`).
    * Click **Save** and **Test Connection** to verify both SMTP send and IMAP receive.
    * Send an email with subject `Aegin Prompt: <your topic>` to chat with Aegin from anywhere, and simply **Reply** (`Re: Aegin Response: ...`) to continue the conversation. All email chats appear cleanly in the **`Email`** Space with automatic live refresh and auto-scroll.
-   * **In-Line Email Approval:** If an email request triggers a governed action (such as saving a file to your Vault), Aegin emails you the action details, risk level, and a 4-digit one-time code. Reply **`APPROVE <code>`** or **`DENY <code>`** within 15 minutes from your verified email address to complete or cancel the action remotely (requests requiring passwords/API keys remain app-only for security).
+   * **Unified Remote Approvals (Email & Background Tasks):** If an email request or unattended background task triggers a governed tool action, HITL pause, or `Confirm Continue` notice, Aegin emails you the details and a 4-digit one-time code. Reply **`APPROVE <code>`** (or `/approve <code>`) or **`DENY <code>`** (or `/deny <code>`) within 15 minutes from your verified email address to complete or cancel remotely (requests requiring passwords/API keys remain app-only for security).
+   * **Text-Only `@reference` & `/command` Shortcuts (Email, Slack, Teams, WhatsApp):**
+     * Reference specific Knowledge Vault files or folders inline with **`@file`**, **`@folder`**, or **`@"File Name.pdf"`** (e.g., *"Summarize `@expenses/q4.pdf`"*).
+     * Run instant slash commands without waiting for an LLM: **`/status`**, **`/tasks`**, **`/files [folder]`** (or `/vault`), **`/model [name|list]`**, **`/stop`**, **`/kill [taskId|all]`**, **`/approve <code>`**, **`/deny <code>`**, and **`/help`**.
 3. **Other Proactive Channels:** Toggle **WhatsApp**, **Microsoft Teams**, **Slack**, or **Custom Webhook** enabled, enter credentials/webhooks, choose Minimum Severity (`INFO`, `WARNING`, `ACTION_REQUIRED`), and click **Test Connection**.
 
 #### Enterprise Edition (`app.edition=enterprise`) — Admin Config & Secret Vault
@@ -294,7 +298,7 @@ Point your app's webhook/bot configuration to your Reveila Lead Node's HTTPS URL
 * **Zero-Trust Secret Vault (`SecretManager`):** API keys, passwords, and channel tokens are encrypted at rest and never exposed in plain text to LLMs.
 * **Human-in-the-Loop (HITL) Approvals:** Sensitive tool calls (terminal commands, credential logins, high-risk tasks) pause and display a clear approval card where you can **Approve Once**, **Approve Always**, or **Deny**.
 * **Per-Task & Global Kill Switch:** Immediately halt any running autonomous sandbox—or every active task globally—from the Tasks tab or CISO controls.
-* **Governance Policy (`governance-policy.json`):** Enforces prompt-injection defense, Data Loss Prevention (DLP) redaction (SSNs, credit cards, private keys, JWTs), and optional dual-model auditing.
+* **Governance Policy (`governance-policy.json`) & On-Policy-Match Mode:** Enforces prompt-injection defense, Data Loss Prevention (DLP) redaction (SSNs, credit cards, private keys, JWTs), and dual-model Safety Review auditing. Under **Settings → Assign AI Models → Governance Model**, choose **`Block Prompt`** (default, and mandatory in Enterprise edition) to reject flagged prompts immediately, or **`Confirm Continue`** (Individual edition) to show a polite confirmation dialog before proceeding on restricted-keyword matches.
 * **Flight Recorder:** Maintains a tamper-evident audit trail of prompts, tool executions, approvals, and reminder deliveries.
 
 ---

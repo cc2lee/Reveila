@@ -239,4 +239,5 @@ actual object PlatformEngineBridge {
     actual suspend fun discoverLanDesktopLeads(): List<String> = emptyList()
     actual suspend fun installLocalRuntime(): Pair<Boolean, String> = true to "Built-in runtime."
     actual suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp> = emptyList()
+    actual fun cancelActiveInference() {}
 }

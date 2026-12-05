@@ -212,12 +212,58 @@ open class InboundChannelGateway(
         session?.put("_reply_channel", message.channelId)
         session?.put("_reply_target", message.conversationId)
 
-        val response = fabric.askAgentInSpace(
-            userIntent = message.text,
-            spaceId = normSpace,
-            sessionId = session?.sessionId ?: sessionId
+        val slashCmd = TextChannelCommandParser.parseSlashCommand(message.text)
+        val response: Map<String, Any?> = if (slashCmd != null && slashCmd.command in setOf("help", "stop", "kill", "files", "vault")) {
+            val cmdReply = when (slashCmd.command) {
+                "help" -> TextChannelCommandParser.helpText()
+                "stop", "kill" -> {
+                    runCatching { com.reveila.ai.LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+                    "Stopped any active on-device inference."
+                }
+                "files", "vault" -> {
+                    val kv = runCatching {
+                        val p = context?.getProxy("KnowledgeVault")
+                        (p?.getInstance() as? com.reveila.ai.KnowledgeVault) ?: p as? com.reveila.ai.KnowledgeVault
+                    }.getOrNull()
+                    val filter = slashCmd.args.trim().replace('\\', '/').trimStart('/')
+                    val docs = runCatching { kv?.listDocumentsInScope(emptyList()).orEmpty() }.getOrDefault(emptyList())
+                        .filter { filter.isBlank() || it.relativePath.contains(filter, ignoreCase = true) }
+                    if (docs.isEmpty()) "No matching files in Knowledge Vault."
+                    else buildString {
+                        appendLine("Knowledge Vault Files (${docs.size}):")
+                        docs.take(30).forEach { appendLine("• @${it.relativePath}") }
+                    }.trim()
+                }
+                else -> TextChannelCommandParser.helpText()
+            }
+            mapOf("answer" to cmdReply, "status" to "COMPLETED")
+        } else {
+            val kv = runCatching {
+                val p = context?.getProxy("KnowledgeVault")
+                (p?.getInstance() as? com.reveila.ai.KnowledgeVault) ?: p as? com.reveila.ai.KnowledgeVault
+            }.getOrNull()
+            val refs = TextChannelCommandParser.resolveVaultReferences(message.text, kv)
+            val prevScope = kv?.getSearchScope().orEmpty()
+            try {
+                if (kv != null && refs.matchedScopePaths.isNotEmpty()) {
+                    kv.setSearchScope(refs.matchedScopePaths.joinToString(","))
+                }
+                fabric.askAgentInSpace(
+                    userIntent = refs.normalizedPrompt,
+                    spaceId = normSpace,
+                    sessionId = session?.sessionId ?: sessionId
+                )
+            } finally {
+                if (kv != null && refs.matchedScopePaths.isNotEmpty()) {
+                    kv.setSearchScope(prevScope.joinToString(","))
+                }
+            }
+        }
+        val rawAnswer = response["answer"]?.toString().orEmpty()
+        val answer = TextChannelCommandParser.appendHintFooter(
+            reply = rawAnswer,
+            isHelpCommand = slashCmd?.command == "help"
         )
-        val answer = response["answer"]?.toString().orEmpty()
 
         val deliveries = if (autoDispatchReply && answer.isNotBlank()) {
             try {

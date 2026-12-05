@@ -105,7 +105,7 @@ fun SettingsScreen(
     val resolvedTheme = LocalAeginTheme.current
     val scope = rememberCoroutineScope()
 
-    val tabs = listOf("General", "Security", "Advanced")
+    val tabs = listOf("General", "Security", "Advanced", "Help")
     var localActiveTab by remember(activeTab) { mutableStateOf(activeTab) }
     val currentTab = if (onSelectTab != null) activeTab else localActiveTab
     fun selectTab(tab: String) {
@@ -124,6 +124,7 @@ fun SettingsScreen(
     var workerProvider by remember { mutableStateOf("Auto") }
     var selectedModelName by remember { mutableStateOf("On-Device Model") }
     var governanceProvider by remember { mutableStateOf("Disable") }
+    var governanceAction by remember { mutableStateOf("BLOCK") }
     var assistantProvider by remember { mutableStateOf("") }
 
     var vaultFolder by remember { mutableStateOf("Documents/Reveila") }
@@ -229,7 +230,8 @@ fun SettingsScreen(
                 providers = providersList,
                 workerProvider = workerProvider,
                 governanceProvider = governanceProvider,
-                assistantProvider = assistantProvider.takeIf { it.isNotBlank() }
+                assistantProvider = assistantProvider.takeIf { it.isNotBlank() },
+                governanceAction = governanceAction
             )
             AeginBridge.invoke("LlmProviderFactory", "saveSettings", listOf("llm.json", configJson))
         } catch (_: Exception) {
@@ -481,6 +483,7 @@ fun SettingsScreen(
             providersList.addAll(parsed.filter { it.name != "Custom" })
             workerProvider = wProv
             governanceProvider = gProv
+            governanceAction = AeginBridge.getGovernanceAction()
             assistantProvider = AeginBridge.extractAssistantLlm(res)
             selectedModelName = if (wProv != "Auto" && wProv != "Disable" && providersList.any { it.name == wProv }) {
                 wProv
@@ -495,6 +498,7 @@ fun SettingsScreen(
             providersList.addAll(defaults.filter { it.name != "Custom" })
             workerProvider = wProv
             governanceProvider = gProv
+            governanceAction = AeginBridge.getGovernanceAction()
             selectedModelName = providersList.firstOrNull()?.name ?: "On-Device Model"
         } finally {
             isLoadingProviders = false
@@ -949,6 +953,7 @@ fun SettingsScreen(
                         val tabLabel = when (tab) {
                             "General" -> "Settings"
                             "Security" -> "Privacy"
+                            "Help" -> "Help"
                             else -> "Diagnostics"
                         }
                         Box(
@@ -1037,6 +1042,12 @@ fun SettingsScreen(
                     onOpenAddNewModal = ::openAddNewProviderModal,
                     workerProvider = workerProvider,
                     governanceProvider = governanceProvider,
+                    governanceAction = governanceAction,
+                    isEnterpriseEdition = appEdition.equals("enterprise", ignoreCase = true),
+                    onGovernanceActionChange = { nextAction ->
+                        governanceAction = nextAction
+                        scope.launch { persistSettingsPreservingAssistant() }
+                    },
                     isLoadingProviders = isLoadingProviders,
                     isWorkerVerified = isProviderTested(workerProvider),
                     isGovVerified = governanceProvider == "Disable" || isProviderTested(governanceProvider),
@@ -2137,6 +2148,60 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            if (currentTab == "Help") {
+                val clipboard = LocalClipboardManager.current
+                var copiedEmail by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Help & Support",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Need assistance or have feedback? Contact our support team:",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.inputBg)
+                            .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "support@reveila.com",
+                            color = theme.primary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        AeginPillButton(
+                            text = if (copiedEmail) "Copied" else "Copy",
+                            onClick = {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString("support@reveila.com"))
+                                copiedEmail = true
+                            },
+                            variant = AeginPillButtonVariant.SURFACE,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
         }
             }
         }
@@ -2925,6 +2990,9 @@ private fun AiSetupCard(
     onOpenAddNewModal: () -> Unit,
     workerProvider: String,
     governanceProvider: String,
+    governanceAction: String = "BLOCK",
+    isEnterpriseEdition: Boolean = false,
+    onGovernanceActionChange: (String) -> Unit = {},
     isLoadingProviders: Boolean,
     isWorkerVerified: Boolean,
     isGovVerified: Boolean,
@@ -3186,6 +3254,69 @@ private fun AiSetupCard(
             isVerified = isGovVerified,
             onOpenSelectModal = onOpenGovSelectModal
         )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "ON POLICY MATCH",
+                color = theme.accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black
+            )
+            val effectiveAction = if (isEnterpriseEdition) "BLOCK" else governanceAction
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple("BLOCK", "Block Prompt", theme.danger),
+                    Triple("CONFIRM", "Confirm Continue", theme.warning)
+                ).forEach { (actionVal, label, chipColor) ->
+                    val selected = effectiveAction.equals(actionVal, ignoreCase = true)
+                    val enabled = !isEnterpriseEdition || actionVal == "BLOCK"
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (selected) chipColor.copy(alpha = 0.16f) else theme.inputBg
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) chipColor else theme.border,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable(enabled = enabled) {
+                                if (!selected) onGovernanceActionChange(actionVal)
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = when {
+                                !enabled -> theme.subText.copy(alpha = 0.45f)
+                                selected -> chipColor
+                                else -> theme.subText
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Text(
+                text = when {
+                    isEnterpriseEdition -> "Enterprise edition enforces Block Prompt for all policy rejections."
+                    effectiveAction.equals("CONFIRM", ignoreCase = true) ->
+                        "Alerts you with the flagged keyword(s) and lets you choose Cancel or Continue Anyway (prompt injections & unsafe commands are still blocked)."
+                    else ->
+                        "Immediately blocks prompts flagged by your governance policy or Governance Model (default)."
+                },
+                color = theme.subText,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
 
         val localProviderCfg = models.find { it.name.equals("On-Device Model", ignoreCase = true) }
         val localFile = localProviderCfg?.model?.ifBlank { recommendedLocalModel }.orEmpty()
@@ -4914,6 +5045,19 @@ private fun ProactiveAlertChannelsCard(
                 )
             }
         }
+
+        Text(
+            text = "💡 Text Shortcuts (Email / Slack / Teams / WhatsApp): Use @file or @folder to reference Knowledge Vault docs, or send /help for instant commands (/status, /tasks, /files, /model, /stop, /kill, /approve, /deny).",
+            color = theme.subText,
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(theme.inputBg)
+                .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        )
 
         channels.forEach { ch ->
             val isConfigured = ch.hasCredentialsConfigured()

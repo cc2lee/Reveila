@@ -1079,4 +1079,8 @@ actual object PlatformEngineBridge {
             null
         }
     }
+
+    actual fun cancelActiveInference() {
+        runCatching { com.reveila.ai.LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+    }
 }

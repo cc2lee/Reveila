@@ -297,6 +297,7 @@ open class LlmProviderFactory : SystemComponent() {
             val configMap: MutableMap<String, Any?> = JsonUtil.parseJsonStringToMap(jsonContent).toMutableMap()
             val workerLlm = context?.properties?.getProperty("ai.worker.llm")
             val govLlm = context?.properties?.getProperty("ai.governance.llm")
+            val govAction = context?.properties?.getProperty("ai.governance.action")
             val assistantLlm = context?.properties?.getProperty("ai.assistant.llm")
             val maxMsgs = context?.properties?.getProperty("ai.session.maxMessages")
 
@@ -305,6 +306,9 @@ open class LlmProviderFactory : SystemComponent() {
             }
             if (govLlm != null) {
                 configMap["ai.governance.llm"] = govLlm
+            }
+            if (!govAction.isNullOrBlank()) {
+                configMap["ai.governance.action"] = govAction
             }
             if (!assistantLlm.isNullOrBlank()) {
                 configMap["ai.assistant.llm"] = assistantLlm
@@ -422,8 +426,10 @@ open class LlmProviderFactory : SystemComponent() {
         }
 
         for ((key, value) in configMap) {
-            if (value != null) {
-                mainProps.setProperty(key, value.toString())
+            if (value != null && key != "onboarded.providers") {
+                val strVal = value.toString()
+                mainProps.setProperty(key, strVal)
+                context?.properties?.setProperty(key, strVal)
             }
         }
 

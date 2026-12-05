@@ -320,6 +320,7 @@ enum class AeginIconType {
     SPARKLES,
     VAULT,
     LOCK,
+    KEY,
     SHIELD,
     PLUS,
     THREAD,
@@ -459,6 +460,39 @@ fun AeginVectorIcon(
                     start = Offset(w * 0.50f, h * 0.67f),
                     end = Offset(w * 0.50f, h * 0.76f),
                     strokeWidth = sw * 0.9f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            AeginIconType.KEY -> {
+                // Crisp geometric key icon (bow ring on left + horizontal shaft + two teeth)
+                val bowRadius = w * 0.17f
+                val bowCenter = Offset(w * 0.30f, h * 0.50f)
+                drawCircle(
+                    color = tint,
+                    radius = bowRadius,
+                    center = bowCenter,
+                    style = stroke
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(bowCenter.x + bowRadius, h * 0.50f),
+                    end = Offset(w * 0.88f, h * 0.50f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.70f, h * 0.50f),
+                    end = Offset(w * 0.70f, h * 0.66f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.86f, h * 0.50f),
+                    end = Offset(w * 0.86f, h * 0.70f),
+                    strokeWidth = sw,
                     cap = StrokeCap.Round
                 )
             }

@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -13,9 +14,18 @@
 
 namespace {
 std::once_flag g_backend_init_flag;
+std::atomic<bool> g_abort_generation{false};
 }
 
 extern "C" {
+
+JNIEXPORT void JNICALL
+Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeAbortGeneration(
+        JNIEnv * /* env */,
+        jobject /* thiz */) {
+    g_abort_generation.store(true);
+    LOGI("nativeAbortGeneration requested");
+}
 
 JNIEXPORT jlong JNICALL
 Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeInitModel(
@@ -144,9 +154,14 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
         nTokens = maxPromptTokens;
     }
 
+    g_abort_generation.store(false);
     const int32_t batchSize = std::max<int32_t>(1, static_cast<int32_t>(llama_n_batch(ctx)));
     LOGI("Evaluating prompt: %d tokens (n_ctx=%d, n_batch=%d)", nTokens, nCtx, batchSize);
     for (int32_t offset = 0; offset < nTokens; offset += batchSize) {
+        if (g_abort_generation.load()) {
+            LOGI("Prompt evaluation aborted by user at offset=%d/%d", offset, nTokens);
+            return;
+        }
         const int32_t chunk = std::min<int32_t>(batchSize, nTokens - offset);
         llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
         if (llama_decode(ctx, batch) != 0) {
@@ -188,6 +203,10 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
     const int limit = std::min<int>(requestedLimit, remainingCtx);
 
     for (int i = 0; i < limit; ++i) {
+        if (g_abort_generation.load()) {
+            LOGI("Token generation aborted by user at token %d", i);
+            break;
+        }
         llama_token newToken = llama_sampler_sample(sampler, ctx, -1);
         if (llama_vocab_is_eog(vocab, newToken)) {
             break;

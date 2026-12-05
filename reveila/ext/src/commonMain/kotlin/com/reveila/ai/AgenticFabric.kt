@@ -39,6 +39,7 @@ open class AgenticFabric : SystemComponent() {
 
     companion object {
         const val COMPONENT_NAME: String = "AgenticFabric"
+        const val GOVERNANCE_CONFIRM_PREFIX: String = "[[AEGIN_GOVERNANCE_CONFIRMED]]"
 
         private const val STATUS = "status"
         private const val REASONING = "reasoning"
@@ -74,6 +75,7 @@ open class AgenticFabric : SystemComponent() {
         } else {
             GovernancePolicy.defaultPolicy()
         }
+        this.intentValidator?.reloadPolicy()
     }
 
     @Throws(Exception::class)
@@ -455,10 +457,20 @@ open class AgenticFabric : SystemComponent() {
         }
         val interpretation = interpretAiResponse(jsonResponse)
         val uiResponse = mutableMapOf<String, Any?>()
-        uiResponse["answer"] = interpretation
+        val govConfirmReq = jsonResponse["governanceConfirmationRequired"] == true
+        uiResponse["answer"] = if (govConfirmReq) {
+            jsonResponse[RESULT]?.toString()?.takeIf { it.isNotBlank() } ?: interpretation
+        } else {
+            interpretation
+        }
         uiResponse["status"] = jsonResponse[STATUS] ?: Constants.AI_STATUS_COMPLETED
         if (jsonResponse["toolAttachment"] != null) {
             uiResponse["toolAttachment"] = jsonResponse["toolAttachment"]
+        }
+        if (govConfirmReq) {
+            uiResponse["governanceConfirmationRequired"] = true
+            uiResponse["governanceReason"] = jsonResponse["governanceReason"]?.toString().orEmpty()
+            uiResponse["matchedKeywords"] = jsonResponse["matchedKeywords"] ?: emptyList<String>()
         }
         uiResponse["waitingForUser"] = (jsonResponse[STATUS]?.toString()?.equals(Constants.AI_STATUS_ESCALATE, ignoreCase = true) == true) ||
             ToolActivityHub.getSnapshot().waitingForUserInput
@@ -491,10 +503,30 @@ open class AgenticFabric : SystemComponent() {
         systemPrompt: String?,
         assistantMode: String?
     ): Map<String, String> {
+        val hasConfirmPrefix = userIntent.startsWith(GOVERNANCE_CONFIRM_PREFIX)
+        val cleanIntent = if (hasConfirmPrefix) {
+            userIntent.removePrefix(GOVERNANCE_CONFIRM_PREFIX).trimStart()
+        } else {
+            userIntent
+        }
+        val isEnterpriseEdition = context?.properties?.getProperty("app.edition")
+            ?.trim()?.equals("enterprise", ignoreCase = true) == true
+        val allowGovernanceConfirm = !isEnterpriseEdition &&
+            context?.properties?.getProperty("ai.governance.action")?.trim().equals("CONFIRM", ignoreCase = true)
+        val promptEval = intentValidator?.evaluatePrompt(cleanIntent) ?: governancePolicy.evaluatePrompt(cleanIntent)
+        val needsGovernanceGate = promptEval.isBlocked || promptEval.requiresHitlApproval || promptEval.requiresDualModelAudit
+        if (needsGovernanceGate && (!hasConfirmPrefix || !allowGovernanceConfirm)) {
+            return mapOf(
+                "routeToAgenticLoop" to "true",
+                "taskCategory" to TaskRoutingCategory.LOCAL_DEVICE_ACTION.name,
+                "sessionId" to (sessionId ?: Uuid.randomUuid())
+            )
+        }
+
         val systemHome = context?.properties?.getProperty("system.home")
         val assessment = TaskCapabilityRouter.assessTask(
             intent = "auto",
-            prompt = userIntent,
+            prompt = cleanIntent,
             executionTarget = "auto",
             systemHome = systemHome,
             localProvider = llmFactory?.getProvider("On-Device Model")
@@ -531,7 +563,7 @@ open class AgenticFabric : SystemComponent() {
             )
         }
         val extraKeywords = metadataRegistry?.getLocalRoutingKeywords().orEmpty()
-        if (toolCoordinator?.shouldRouteToAgenticLoop(userIntent, extraKeywords) == true) {
+        if (toolCoordinator?.shouldRouteToAgenticLoop(cleanIntent, extraKeywords) == true) {
             return mapOf(
                 "routeToAgenticLoop" to "true",
                 "taskCategory" to assessment.taskCategory,
@@ -556,7 +588,7 @@ open class AgenticFabric : SystemComponent() {
             enforceSlidingWindow(session)
         }
 
-        val ragSnippets = searchKnowledgeVault(userIntent)
+        val ragSnippets = searchKnowledgeVault(cleanIntent)
         val activeSpaceName = session?.spaceName?.takeIf { it.isNotBlank() } ?: AgentSession.DEFAULT_SPACE_NAME
         val rawWorker = unwrapProvider(workerSel?.provider ?: llmFactory?.getActiveProvider())
         val activeModel = (rawWorker as? BaseLlmProvider)?.model
@@ -587,7 +619,7 @@ open class AgenticFabric : SystemComponent() {
         if (session != null) {
             messages.addAll(buildSpaceContextMessages(session, maxHistoryMessages = historyWindow))
         }
-        messages.add(ReveilaMessage.user(userIntent, spaceId = session?.spaceId))
+        messages.add(ReveilaMessage.user(cleanIntent, spaceId = session?.spaceId))
 
         val (formattedPrompt, stopToken) = LocalLlamaProvider.formatMessages(messages, activeModel, systemHome)
         return mapOf(
@@ -818,9 +850,22 @@ open class AgenticFabric : SystemComponent() {
     open fun processIntent(
         session: AgentSession,
         subject: Subject,
-        intent: String,
+        rawIntent: String,
         preferredProviderName: String?
     ): Map<String, Any?> {
+        val isEnterpriseEdition = context?.properties?.getProperty("app.edition")
+            ?.trim()?.equals("enterprise", ignoreCase = true) == true
+        val allowGovernanceConfirm = !isEnterpriseEdition &&
+            context?.properties?.getProperty("ai.governance.action")?.trim().equals("CONFIRM", ignoreCase = true)
+        val hasConfirmPrefix = rawIntent.startsWith(GOVERNANCE_CONFIRM_PREFIX)
+        val intent = if (hasConfirmPrefix) {
+            rawIntent.removePrefix(GOVERNANCE_CONFIRM_PREFIX).trimStart()
+        } else {
+            rawIntent
+        }
+        // Only Individual edition with Governance Action set to "CONFIRM" allows user confirmation override;
+        // default ("BLOCK") and Enterprise edition always block flagged prompts.
+        val userConfirmedKeywordOverride = hasConfirmPrefix && allowGovernanceConfirm
         val existingCtx = TraceContextHolder.getContext()
         val traceId = session.parentTraceId?.takeIf { it.isNotBlank() }
             ?: existingCtx?.traceId?.takeIf { it.isNotBlank() }
@@ -893,22 +938,84 @@ open class AgenticFabric : SystemComponent() {
                 "action" to "PROMPT_GUARDRAIL_INSPECTION",
                 "riskScore" to promptEvaluation.riskScore,
                 "isBlocked" to promptEvaluation.isBlocked,
+                "requiresDualModelAudit" to promptEvaluation.requiresDualModelAudit,
+                "matchedKeywords" to promptEvaluation.matchedKeywords,
                 "reasoning" to promptEvaluation.reasoning
             )
         )
 
+        fun buildIndividualGovernanceConfirmResponse(reason: String): Map<String, Any?> {
+            val kwLabel = if (promptEvaluation.matchedKeywords.isNotEmpty()) {
+                " (${promptEvaluation.matchedKeywords.joinToString(", ")})"
+            } else {
+                ""
+            }
+            val friendlyMsg = "Governance Policy Notice$kwLabel: $reason\n\nWould you like to continue anyway?"
+            recordAuditLog("GOVERNANCE_CONFIRMATION_PROMPTED", friendlyMsg)
+            return mutableMapOf(
+                STATUS to Constants.AI_STATUS_ESCALATE,
+                REASONING to reason,
+                RESULT to friendlyMsg,
+                CONFIDENCE_SCORE to promptEvaluation.riskScore,
+                TOOL_CALL to emptyList<Any?>(),
+                "governanceConfirmationRequired" to true,
+                "governanceReason" to reason,
+                "matchedKeywords" to promptEvaluation.matchedKeywords
+            )
+        }
+
+        val hasHardThreat = promptEvaluation.detectedInjections.isNotEmpty() ||
+            promptEvaluation.detectedCommands.isNotEmpty()
+
         if (promptEvaluation.isBlocked) {
-            val breachMsg = "SECURITY_BREACH: Prompt rejected by governance policy - ${promptEvaluation.reasoning}"
-            logger.severe("[Fabric] $breachMsg")
-            recordAuditLog("SECURITY_BREACH_PROMPT_BLOCKED", breachMsg)
-            flightRecorder?.recordStep(dummyPlugin, "prompt_blocked", mapOf("reason" to promptEvaluation.reasoning, "risk" to promptEvaluation.riskScore))
-            return buildErrorResponse(breachMsg)
+            if (hasHardThreat || !allowGovernanceConfirm) {
+                val breachMsg = "SECURITY_BREACH: Prompt rejected by governance policy - ${promptEvaluation.reasoning}"
+                logger.severe("[Fabric] $breachMsg")
+                recordAuditLog("SECURITY_BREACH_PROMPT_BLOCKED", breachMsg)
+                flightRecorder?.recordStep(dummyPlugin, "prompt_blocked", mapOf("reason" to promptEvaluation.reasoning, "risk" to promptEvaluation.riskScore))
+                return buildErrorResponse(breachMsg)
+            }
+            if (!userConfirmedKeywordOverride) {
+                return buildIndividualGovernanceConfirmResponse(promptEvaluation.reasoning)
+            }
+            recordAuditLog("GOVERNANCE_INDIVIDUAL_OVERRIDE", "User explicitly confirmed prompt despite restricted keywords: ${promptEvaluation.matchedKeywords}")
+        }
+
+        // 2a. Secondary Governance LLM Audit (Dual-Model Consensus) when restricted keywords or elevated risk trigger
+        if (promptEvaluation.requiresDualModelAudit && validator != null && !userConfirmedKeywordOverride) {
+            val (approved, govReason) = validator.auditPromptWithGovernanceModel(intent, promptEvaluation)
+            flightRecorder?.recordForensicMetadata(
+                dummyPlugin,
+                mapOf(
+                    "action" to "DUAL_MODEL_PROMPT_AUDIT",
+                    "approved" to approved,
+                    "matchedKeywords" to promptEvaluation.matchedKeywords,
+                    "reasoning" to govReason
+                )
+            )
+            if (!approved) {
+                val cleanReason = govReason
+                    .removePrefix("Intent validation rejected by secondary governance model:")
+                    .trim()
+                    .ifBlank { promptEvaluation.reasoning }
+                if (!allowGovernanceConfirm) {
+                    val breachMsg = "SECURITY_BREACH: Prompt rejected by governance model - $cleanReason"
+                    logger.severe("[Fabric] $breachMsg")
+                    recordAuditLog("SECURITY_BREACH_GOVERNANCE_LLM_BLOCKED", breachMsg)
+                    flightRecorder?.recordStep(dummyPlugin, "governance_llm_blocked", mapOf("reason" to cleanReason, "risk" to promptEvaluation.riskScore))
+                    return buildErrorResponse(breachMsg)
+                }
+                return buildIndividualGovernanceConfirmResponse(cleanReason)
+            }
         }
 
         // If prompt triggers HITL approval threshold immediately
-        if (promptEvaluation.requiresHitlApproval) {
+        if (promptEvaluation.requiresHitlApproval && !userConfirmedKeywordOverride) {
             val hitlMsg = "Human approval required for high-risk intent (risk score: ${promptEvaluation.riskScore}): ${promptEvaluation.reasoning}"
             logger.info("[Fabric] $hitlMsg")
+            if (allowGovernanceConfirm && !hasHardThreat) {
+                return buildIndividualGovernanceConfirmResponse(promptEvaluation.reasoning)
+            }
             recordAuditLog("HITL_TRIGGERED_PROMPT", hitlMsg)
             val escalateResponse = mutableMapOf<String, Any?>()
             escalateResponse[STATUS] = Constants.AI_STATUS_ESCALATE

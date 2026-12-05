@@ -261,6 +261,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
 
     override fun emergencyStopAll() {
         globalEmergencyStopped = true
+        runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
         val gr = resolveGuardedRuntime()
         for (sbx in activeSandboxes.values.toList()) {
             sbx.killExecution()
@@ -433,6 +434,11 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 title = title,
                 status = "WAITING_APPROVAL",
                 summary = reason
+            )
+            notifyPendingTaskDecisionByEmail(
+                taskId = taskId,
+                title = title,
+                reason = reason
             )
             return taskDef
         }
@@ -704,10 +710,16 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             }
 
             val taskSourceUrl = (initialTaskDef["sourceUrl"] as? String)?.trim().orEmpty()
-            val effectivePrompt = if (taskSourceUrl.isNotBlank()) {
+            val baseEffectivePrompt = if (taskSourceUrl.isNotBlank()) {
                 "$prompt\n\n[Configured Task Source URL: $taskSourceUrl — use virtual_browser with this URL or search template.]"
             } else {
                 prompt
+            }
+            val isExplicitlyApproved = (initialTaskDef["approvedBy"] as? String)?.isNotBlank() == true
+            val effectivePrompt = if (isExplicitlyApproved) {
+                "${AgenticFabric.GOVERNANCE_CONFIRM_PREFIX} $baseEffectivePrompt"
+            } else {
+                baseEffectivePrompt
             }
 
             if (fabric != null) {
@@ -755,6 +767,11 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     escalatedReason = rawResult["reasoning"]?.toString()
                         ?: "Governance policy escalated task for user approval."
                     answerText = "Waiting for user approval: $escalatedReason"
+                    notifyPendingTaskDecisionByEmail(
+                        taskId = taskId,
+                        title = title,
+                        reason = escalatedReason
+                    )
                 } else {
                     val interpreted = fabric.interpretAiResponse(rawResult)
                     val baseOutput = if (interpreted.contains("Failed to get response from LLM") ||
@@ -1524,6 +1541,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
 
         val liveSandbox = activeSandboxes.remove(taskId)
         if (liveSandbox != null) {
+            runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
             liveSandbox.killExecution()
             resolveGuardedRuntime()?.killSandbox(liveSandbox.sandboxId)
             resolveOrchestration()?.closeSession(liveSandbox.session.sessionId)
@@ -1556,6 +1574,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
 
         val liveSandbox = activeSandboxes[taskId]
         if (liveSandbox != null && liveSandbox.isActive()) {
+            runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
             liveSandbox.suspendExecution()
             resolveGuardedRuntime()?.suspendSandbox(liveSandbox.sandboxId)
             existing["status"] = "SUSPENDED"
@@ -1620,6 +1639,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val fs = PlatformFileSystem()
         val liveSandbox = activeSandboxes.remove(taskId)
         if (liveSandbox != null) {
+            runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
             liveSandbox.killExecution()
             resolveGuardedRuntime()?.killSandbox(liveSandbox.sandboxId)
             resolveOrchestration()?.closeSession(liveSandbox.session.sessionId)
@@ -2111,9 +2131,17 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         }
     }
 
-    private data class PendingEmailApproval(
+    private enum class RemoteDecisionKind {
+        TOOL_AUTHORIZATION,
+        GOVERNANCE_CONFIRM,
+        TASK_APPROVAL
+    }
+
+    private data class PendingRemoteDecision(
         val code: String,
-        val requestId: String,
+        val kind: RemoteDecisionKind,
+        val targetId: String,
+        val originalPrompt: String = "",
         val senderEmail: String,
         val topic: String,
         val expiresAtMs: Long
@@ -2123,8 +2151,337 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
     private var emailStateLoaded: Boolean = false
     private var lastProcessedImapUid: Long = 0L
     private var lastImapUidValidity: Long = 0L
-    private val pendingEmailApprovals = mutableMapOf<String, PendingEmailApproval>()
+    private var emailPreferredModel: String = "auto"
+    private val pendingRemoteDecisions = mutableMapOf<String, PendingRemoteDecision>()
     private val emailApprovalRegex = Regex("^\\s*(APPROVE|DENY|REJECT)\\s+(\\d{4,6})\\b", RegexOption.IGNORE_CASE)
+    private val emailStopRegex = Regex("^\\s*(STOP|CANCEL)\\s*$", RegexOption.IGNORE_CASE)
+
+    private fun resolveKnowledgeVault(): KnowledgeVault? = runCatching {
+        val p = context?.getProxy("KnowledgeVault")
+        (p?.getInstance() as? KnowledgeVault) ?: p as? KnowledgeVault
+    }.getOrNull()
+
+    private fun handleRemoteSlashCommand(
+        parsedCmd: com.reveila.channels.ParsedSlashCommand,
+        senderEmail: String,
+        topic: String,
+        nowMs: Long,
+        fabricProxy: com.reveila.system.Proxy
+    ): String {
+        return when (parsedCmd.command) {
+            "help" -> com.reveila.channels.TextChannelCommandParser.helpText()
+            "stop" -> {
+                runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+                "Stopped any active on-device inference."
+            }
+            "kill" -> {
+                val target = parsedCmd.args.trim()
+                when {
+                    target.isBlank() -> {
+                        runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+                        "Stopped active inference. (Use /kill <taskId> to terminate a background task, or /kill all for Global Kill Switch.)"
+                    }
+                    target.equals("all", ignoreCase = true) -> {
+                        emergencyStopAll()
+                        "Global Kill Switch engaged: all active background tasks and on-device inference have been halted."
+                    }
+                    else -> {
+                        val res = killTask(target)
+                        if (res.contains("\"error\"")) {
+                            "Could not kill task '$target': $res"
+                        } else {
+                            "Terminated background task '$target'."
+                        }
+                    }
+                }
+            }
+            "status" -> {
+                val vault = resolveKnowledgeVault()
+                val docCount = runCatching { vault?.listDocumentsInScope(emptyList())?.size ?: 0 }.getOrDefault(0)
+                val tasksList = listTasks()
+                val runningCount = tasksList.count { it["status"]?.toString().equals("RUNNING", ignoreCase = true) }
+                val waitingCount = tasksList.count { it["status"]?.toString().equals("WAITING_APPROVAL", ignoreCase = true) }
+                val activeCount = tasksList.count { it["status"]?.toString().equals("ACTIVE", ignoreCase = true) }
+                val pendingCodes = pendingRemoteDecisions.values
+                    .filter { it.senderEmail.equals(senderEmail.trim(), ignoreCase = true) && nowMs <= it.expiresAtMs }
+                buildString {
+                    appendLine("Aegin Status")
+                    appendLine("• Active Email Model: ${if (emailPreferredModel.equals("auto", ignoreCase = true)) "Auto" else emailPreferredModel}")
+                    appendLine("• Background Tasks: $runningCount running, $waitingCount waiting approval, $activeCount active (${tasksList.size} total)")
+                    appendLine("• Knowledge Vault: $docCount indexed document(s)")
+                    if (pendingCodes.isNotEmpty()) {
+                        appendLine("• Pending Approvals: ${pendingCodes.joinToString(", ") { "${it.kind.name} (${it.code})" }}")
+                    }
+                }.trim()
+            }
+            "tasks" -> {
+                val tasksList = listTasks()
+                if (tasksList.isEmpty()) {
+                    "No background tasks are currently configured."
+                } else {
+                    buildString {
+                        appendLine("Background Tasks (${tasksList.size}):")
+                        for (t in tasksList.take(20)) {
+                            val id = t["taskId"]?.toString().orEmpty()
+                            val title = t["title"]?.toString().orEmpty().ifBlank { id }
+                            val st = t["status"]?.toString().orEmpty()
+                            appendLine("• [$st] $title (id: $id)")
+                        }
+                    }.trim()
+                }
+            }
+            "files", "vault" -> {
+                val vault = resolveKnowledgeVault()
+                if (vault == null) {
+                    "Knowledge Vault is not available."
+                } else {
+                    val filter = parsedCmd.args.trim().replace('\\', '/').trimStart('/')
+                    val docs = runCatching { vault.listDocumentsInScope(emptyList()) }.getOrDefault(emptyList())
+                        .filter { filter.isBlank() || it.relativePath.contains(filter, ignoreCase = true) }
+                    if (docs.isEmpty()) {
+                        if (filter.isBlank()) "No documents are currently indexed in your Knowledge Vault."
+                        else "No Vault documents matched '$filter'."
+                    } else {
+                        buildString {
+                            appendLine("Knowledge Vault Files (${docs.size}):")
+                            for (d in docs.take(30)) {
+                                appendLine("• @${d.relativePath}")
+                            }
+                            if (docs.size > 30) appendLine("... and ${docs.size - 30} more")
+                        }.trim()
+                    }
+                }
+            }
+            "model" -> {
+                val factory = resolveLlmFactory()
+                val arg = parsedCmd.args.trim()
+                val configuredNames: List<String> = factory?.getCapabilityToProviderNamesMap()
+                    ?.values?.flatten()?.distinct()
+                    .orEmpty()
+                if (arg.isBlank() || arg.equals("list", ignoreCase = true)) {
+                    buildString {
+                        appendLine("Active Email Model: ${if (emailPreferredModel.equals("auto", ignoreCase = true)) "Auto" else emailPreferredModel}")
+                        append("Configured Models: Auto")
+                        if (configuredNames.isNotEmpty()) {
+                            append(", ").append(configuredNames.joinToString(", "))
+                        }
+                    }
+                } else if (arg.equals("auto", ignoreCase = true)) {
+                    emailPreferredModel = "auto"
+                    "Switched email chat model to Auto."
+                } else {
+                    val matched = configuredNames.firstOrNull { it.equals(arg, ignoreCase = true) }
+                        ?: configuredNames.firstOrNull { it.contains(arg, ignoreCase = true) }
+                    if (matched != null) {
+                        emailPreferredModel = matched
+                        "Switched email chat model to $matched."
+                    } else {
+                        "Model '$arg' is not configured. Available: Auto${if (configuredNames.isNotEmpty()) ", ${configuredNames.joinToString(", ")}" else ""}."
+                    }
+                }
+            }
+            "approve", "deny", "reject" -> {
+                val code = parsedCmd.args.trim().takeWhile { it.isDigit() }
+                if (code.length < 4) {
+                    "Please provide the 4-digit code, e.g. /${parsedCmd.command} 1234"
+                } else {
+                    resolvePendingRemoteDecisionByCode(
+                        verb = if (parsedCmd.command == "approve") "APPROVE" else "DENY",
+                        code = code,
+                        senderEmail = senderEmail,
+                        cleanTopic = topic,
+                        nowMs = nowMs,
+                        fabricProxy = fabricProxy
+                    )
+                }
+            }
+            else -> "Unknown command '/${parsedCmd.command}'. Send /help to see available commands."
+        }
+    }
+
+    private fun resolvePendingRemoteDecisionByCode(
+        verb: String,
+        code: String,
+        senderEmail: String,
+        cleanTopic: String,
+        nowMs: Long,
+        fabricProxy: com.reveila.system.Proxy
+    ): String {
+        val pendingEntry = pendingRemoteDecisions[code]
+        if (pendingEntry == null ||
+            !pendingEntry.senderEmail.equals(senderEmail.trim(), ignoreCase = true) ||
+            nowMs > pendingEntry.expiresAtMs
+        ) {
+            return "Approval code $code is invalid or has expired. Please resend your request if you still want to proceed."
+        }
+        pendingRemoteDecisions.remove(code)
+        return when (pendingEntry.kind) {
+            RemoteDecisionKind.TOOL_AUTHORIZATION -> {
+                val decision = if (verb == "APPROVE") "APPROVE_ONCE" else "DENY"
+                val rawJson = fabricProxy.invoke(
+                    "resolvePendingToolAuthorizationJson",
+                    arrayOf<Any?>(pendingEntry.targetId, decision, "", "", "", "", "")
+                )?.toString().orEmpty()
+                val parsed = runCatching { JsonUtil.parseJsonStringToMap(rawJson) }.getOrDefault(emptyMap())
+                val status = parsed["status"]?.toString().orEmpty()
+                val waiting = parsed["waitingForUser"] == true ||
+                    status.equals("ESCALATE", ignoreCase = true)
+                val resolvedAnswer = parsed["answer"]?.toString()?.trim().orEmpty()
+                if (waiting) {
+                    formatPendingEmailApprovalReply(senderEmail, cleanTopic, nowMs)
+                        ?: resolvedAnswer.ifBlank { "Additional authorization is required in the Aegin app." }
+                } else {
+                    resolvedAnswer.ifBlank {
+                        if (verb == "APPROVE") "Approved and completed your request." else "Cancelled the requested action."
+                    }
+                }
+            }
+            RemoteDecisionKind.GOVERNANCE_CONFIRM -> {
+                if (verb != "APPROVE") {
+                    "Cancelled your request per governance policy notice."
+                } else {
+                    val confirmedPrompt = "${AgenticFabric.GOVERNANCE_CONFIRM_PREFIX} ${pendingEntry.originalPrompt}"
+                    val rawResp = fabricProxy.invoke(
+                        "askAgentInSpace",
+                        arrayOf<Any?>(confirmedPrompt, "email", "Email", "", "", emailPreferredModel)
+                    )
+                    val respMap = rawResp as? Map<*, *>
+                    val status = respMap?.get("status")?.toString().orEmpty()
+                    val waiting = respMap?.get("waitingForUser") == true ||
+                        status.equals("ESCALATE", ignoreCase = true)
+                    val rawAnswer = when (rawResp) {
+                        is Map<*, *> -> rawResp["answer"]?.toString()
+                        else -> rawResp?.toString()
+                    }?.trim().orEmpty().ifBlank { "Confirmed and processed your request." }
+                    if (waiting) {
+                        formatPendingEmailApprovalReply(senderEmail, cleanTopic, nowMs) ?: rawAnswer
+                    } else {
+                        rawAnswer
+                    }
+                }
+            }
+            RemoteDecisionKind.TASK_APPROVAL -> {
+                if (verb == "APPROVE") {
+                    val taskJson = approveTask(pendingEntry.targetId, approverId = senderEmail)
+                    val parsedTask = runCatching { JsonUtil.parseJsonStringToMap(taskJson) }.getOrDefault(emptyMap())
+                    val taskResult = parsedTask["lastResult"]?.toString()?.trim().orEmpty()
+                    taskResult.ifBlank { "Approved and ran background task '${pendingEntry.topic}'." }
+                } else {
+                    rejectTask(pendingEntry.targetId, rejectorId = senderEmail)
+                    "Rejected and paused background task '${pendingEntry.topic}'."
+                }
+            }
+        }
+    }
+
+    private fun allocateRemoteDecisionCode(): String {
+        var code: String
+        do {
+            code = kotlin.random.Random.nextInt(1000, 10000).toString()
+        } while (pendingRemoteDecisions.containsKey(code))
+        return code
+    }
+
+    private fun registerGovernanceConfirmDecision(
+        senderEmail: String,
+        topic: String,
+        originalPrompt: String,
+        reason: String,
+        matchedKeywords: List<String>,
+        nowMs: Long
+    ): String {
+        val code = allocateRemoteDecisionCode()
+        pendingRemoteDecisions[code] = PendingRemoteDecision(
+            code = code,
+            kind = RemoteDecisionKind.GOVERNANCE_CONFIRM,
+            targetId = "email-governance",
+            originalPrompt = originalPrompt,
+            senderEmail = senderEmail.trim().lowercase(),
+            topic = topic,
+            expiresAtMs = nowMs + 15L * 60L * 1000L
+        )
+        val kwLine = if (matchedKeywords.isNotEmpty()) {
+            "Flagged Keyword(s): ${matchedKeywords.joinToString(", ")}"
+        } else ""
+        return buildString {
+            appendLine("Governance Policy Confirmation Required")
+            appendLine()
+            if (kwLine.isNotBlank()) appendLine(kwLine)
+            appendLine("Reason: $reason")
+            appendLine()
+            appendLine("To continue anyway, reply to this email with:")
+            appendLine("APPROVE $code")
+            appendLine()
+            appendLine("To cancel, reply with:")
+            appendLine("DENY $code")
+            appendLine()
+            append("(This one-time code expires in 15 minutes and is valid only from your verified email address.)")
+        }
+    }
+
+    private fun notifyPendingTaskDecisionByEmail(taskId: String, title: String, reason: String) {
+        try {
+            val emailSpec = chatConnectorRegistry.listConnectors()
+                .firstOrNull { it.pluginId.equals(com.reveila.channels.ChatConnectorRegistry.DEFAULT_EMAIL_PLUGIN_ID, ignoreCase = true) }
+                ?: return
+            if (!emailSpec.enabled) return
+            val smtpHost = emailSpec.values["smtpHost"]?.trim().orEmpty()
+            val username = emailSpec.values["username"]?.trim().orEmpty()
+            val password = resolveConnectorSecret(emailSpec.values["password"].orEmpty())
+            val recipients = (emailSpec.values["allowedSender"] ?: "")
+                .split(",", ";")
+                .map { it.trim() }
+                .filter { it.contains("@") }
+                .ifEmpty { listOf(username) }
+            if (smtpHost.isBlank() || username.isBlank() || password.isBlank()) return
+
+            val nowMs = PlatformSystem.currentTimeMillis()
+            pendingRemoteDecisions.entries.removeAll { it.value.expiresAtMs < nowMs }
+            val pendingTool = com.reveila.tools.ToolActivityHub.getSnapshot().pendingAuthorization
+            if (pendingTool != null && pendingTool.requiresCredentials) return
+
+            val code = allocateRemoteDecisionCode()
+            val kind = if (pendingTool != null && pendingTool.spaceId.equals("tasks", ignoreCase = true)) {
+                RemoteDecisionKind.TOOL_AUTHORIZATION
+            } else {
+                RemoteDecisionKind.TASK_APPROVAL
+            }
+            val targetId = if (kind == RemoteDecisionKind.TOOL_AUTHORIZATION) pendingTool!!.requestId else taskId
+            val primaryRecipient = recipients.first()
+            pendingRemoteDecisions[code] = PendingRemoteDecision(
+                code = code,
+                kind = kind,
+                targetId = targetId,
+                senderEmail = primaryRecipient.lowercase(),
+                topic = title,
+                expiresAtMs = nowMs + 15L * 60L * 1000L
+            )
+            val body = buildString {
+                appendLine("Background Task Needs Your Approval")
+                appendLine()
+                appendLine("Task: $title")
+                appendLine("Reason: $reason")
+                appendLine()
+                appendLine("To approve and continue, reply with:")
+                appendLine("APPROVE $code")
+                appendLine()
+                appendLine("To cancel this run, reply with:")
+                appendLine("DENY $code")
+                appendLine()
+                append("(Expires in 15 minutes. You can also approve or deny in the Aegin Tasks tab.)")
+            }
+            com.reveila.channels.PlatformEmailTransport.sendSmtp(
+                smtpHostPort = smtpHost,
+                username = username,
+                password = password,
+                recipients = recipients,
+                subject = "Aegin Response: Task Approval — $title",
+                body = body
+            )
+        } catch (e: Exception) {
+            logger.warning("[AutonomousAgent] Failed to send task approval email for [$taskId]: ${e.message}")
+        }
+    }
 
     private fun formatPendingEmailApprovalReply(
         senderEmail: String,
@@ -2143,14 +2500,12 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 append("For your security, credential or secret entry cannot be approved over plain email. Please open the Aegin app to complete this authorization.")
             }
         }
-        var code: String
-        do {
-            code = kotlin.random.Random.nextInt(1000, 10000).toString()
-        } while (pendingEmailApprovals.containsKey(code))
+        val code = allocateRemoteDecisionCode()
 
-        pendingEmailApprovals[code] = PendingEmailApproval(
+        pendingRemoteDecisions[code] = PendingRemoteDecision(
             code = code,
-            requestId = pending.requestId,
+            kind = RemoteDecisionKind.TOOL_AUTHORIZATION,
+            targetId = pending.requestId,
             senderEmail = senderEmail.trim().lowercase(),
             topic = topic,
             expiresAtMs = nowMs + 15L * 60L * 1000L
@@ -2296,67 +2651,78 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 val cleanTopic = topic.ifBlank { "Email" }
                 val chatText = msg.body.trim().ifBlank { cleanTopic }
                 val nowMs = PlatformSystem.currentTimeMillis()
-                pendingEmailApprovals.entries.removeAll { it.value.expiresAtMs < nowMs }
+                pendingRemoteDecisions.entries.removeAll { it.value.expiresAtMs < nowMs }
 
+                val slashCmd = com.reveila.channels.TextChannelCommandParser.parseSlashCommand(chatText)
                 val approvalMatch = emailApprovalRegex.find(chatText)
-                val answer: String = if (approvalMatch != null) {
+                val answer: String = if (slashCmd != null) {
+                    handleRemoteSlashCommand(slashCmd, msg.fromAddress, cleanTopic, nowMs, fabricProxy)
+                } else if (emailStopRegex.matches(chatText)) {
+                    runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+                    "Stopped any active on-device generation."
+                } else if (approvalMatch != null) {
                     val verb = approvalMatch.groupValues[1].uppercase()
                     val code = approvalMatch.groupValues[2]
-                    val pendingEntry = pendingEmailApprovals[code]
-                    if (pendingEntry == null ||
-                        !pendingEntry.senderEmail.equals(msg.fromAddress.trim(), ignoreCase = true) ||
-                        nowMs > pendingEntry.expiresAtMs
-                    ) {
-                        "Approval code $code is invalid or has expired. Please resend your request if you still want to proceed."
-                    } else {
-                        pendingEmailApprovals.remove(code)
-                        val decision = if (verb == "APPROVE") "APPROVE_ONCE" else "DENY"
-                        val rawJson = fabricProxy.invoke(
-                            "resolvePendingToolAuthorizationJson",
-                            arrayOf<Any?>(pendingEntry.requestId, decision, "", "", "", "", "")
-                        )?.toString().orEmpty()
-                        val parsed = runCatching { JsonUtil.parseJsonStringToMap(rawJson) }.getOrDefault(emptyMap())
-                        val status = parsed["status"]?.toString().orEmpty()
-                        val waiting = parsed["waitingForUser"] == true ||
-                            status.equals("ESCALATE", ignoreCase = true)
-                        val resolvedAnswer = parsed["answer"]?.toString()?.trim().orEmpty()
-                        if (waiting) {
-                            formatPendingEmailApprovalReply(msg.fromAddress, cleanTopic, nowMs)
-                                ?: resolvedAnswer.ifBlank { "Additional authorization is required in the Aegin app." }
-                        } else {
-                            resolvedAnswer.ifBlank {
-                                if (verb == "APPROVE") "Approved and completed your request." else "Cancelled the requested action."
-                            }
+                    resolvePendingRemoteDecisionByCode(verb, code, msg.fromAddress, cleanTopic, nowMs, fabricProxy)
+                } else {
+                    val vault = resolveKnowledgeVault()
+                    val resolvedRefs = com.reveila.channels.TextChannelCommandParser.resolveVaultReferences(chatText, vault)
+                    val prevScope = vault?.getSearchScope().orEmpty()
+                    val rawResp = try {
+                        if (vault != null && resolvedRefs.matchedScopePaths.isNotEmpty()) {
+                            vault.setSearchScope(resolvedRefs.matchedScopePaths.joinToString(","))
+                        }
+                        fabricProxy.invoke(
+                            "askAgentInSpace",
+                            arrayOf<Any?>(resolvedRefs.normalizedPrompt, "email", "Email", "", "", emailPreferredModel)
+                        )
+                    } finally {
+                        if (vault != null && resolvedRefs.matchedScopePaths.isNotEmpty()) {
+                            vault.setSearchScope(prevScope.joinToString(","))
                         }
                     }
-                } else {
-                    val rawResp = fabricProxy.invoke(
-                        "askAgentInSpace",
-                        arrayOf<Any?>(chatText, "email", "Email", "", "", "auto")
-                    )
                     val respMap = rawResp as? Map<*, *>
                     val status = respMap?.get("status")?.toString().orEmpty()
+                    val govConfirmReq = respMap?.get("governanceConfirmationRequired") == true
                     val waiting = respMap?.get("waitingForUser") == true ||
                         status.equals("ESCALATE", ignoreCase = true)
                     val rawAnswer = when (rawResp) {
                         is Map<*, *> -> rawResp["answer"]?.toString()
                         else -> rawResp?.toString()
                     }?.trim().orEmpty().ifBlank { "I received your email and processed your request." }
-                    if (waiting) {
-                        formatPendingEmailApprovalReply(msg.fromAddress, cleanTopic, nowMs) ?: rawAnswer
-                    } else {
-                        rawAnswer
+                    when {
+                        govConfirmReq -> {
+                            val govReason = respMap?.get("governanceReason")?.toString()?.trim().orEmpty()
+                                .ifBlank { "Your prompt matched a restricted keyword in your governance policy." }
+                            val kws = (respMap?.get("matchedKeywords") as? List<*>)
+                                ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                                .orEmpty()
+                            registerGovernanceConfirmDecision(
+                                senderEmail = msg.fromAddress,
+                                topic = cleanTopic,
+                                originalPrompt = resolvedRefs.normalizedPrompt,
+                                reason = govReason,
+                                matchedKeywords = kws,
+                                nowMs = nowMs
+                            )
+                        }
+                        waiting -> formatPendingEmailApprovalReply(msg.fromAddress, cleanTopic, nowMs) ?: rawAnswer
+                        else -> rawAnswer
                     }
                 }
 
                 val replySubject = "Aegin Response: $cleanTopic"
+                val replyBody = com.reveila.channels.TextChannelCommandParser.appendHintFooter(
+                    reply = answer,
+                    isHelpCommand = slashCmd?.command == "help"
+                )
                 val (sentOk, sentMsg) = com.reveila.channels.PlatformEmailTransport.sendSmtp(
                     smtpHostPort = smtpHost,
                     username = username,
                     password = password,
                     recipients = listOf(msg.fromAddress),
                     subject = replySubject,
-                    body = answer
+                    body = replyBody
                 )
                 if (sentOk) {
                     logger.info("[EmailConnector] Replied to ${msg.fromAddress} ($replySubject): $sentMsg")
