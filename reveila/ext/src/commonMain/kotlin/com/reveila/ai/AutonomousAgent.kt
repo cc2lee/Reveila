@@ -2111,10 +2111,70 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         }
     }
 
+    private data class PendingEmailApproval(
+        val code: String,
+        val requestId: String,
+        val senderEmail: String,
+        val topic: String,
+        val expiresAtMs: Long
+    )
+
     private var lastEmailPollMs: Long = 0L
     private var emailStateLoaded: Boolean = false
     private var lastProcessedImapUid: Long = 0L
     private var lastImapUidValidity: Long = 0L
+    private val pendingEmailApprovals = mutableMapOf<String, PendingEmailApproval>()
+    private val emailApprovalRegex = Regex("^\\s*(APPROVE|DENY|REJECT)\\s+(\\d{4,6})\\b", RegexOption.IGNORE_CASE)
+
+    private fun formatPendingEmailApprovalReply(
+        senderEmail: String,
+        topic: String,
+        nowMs: Long
+    ): String? {
+        val pending = com.reveila.tools.ToolActivityHub.getSnapshot().pendingAuthorization ?: return null
+        if (!pending.spaceId.equals("email", ignoreCase = true)) return null
+        if (pending.requiresCredentials) {
+            return buildString {
+                appendLine("Authorization Required (Sensitive Credentials)")
+                appendLine()
+                appendLine("Action: ${pending.title.ifBlank { "${pending.toolName} (${pending.action})" }}")
+                if (pending.reason.isNotBlank()) appendLine("Details: ${pending.reason}")
+                appendLine()
+                append("For your security, credential or secret entry cannot be approved over plain email. Please open the Aegin app to complete this authorization.")
+            }
+        }
+        var code: String
+        do {
+            code = kotlin.random.Random.nextInt(1000, 10000).toString()
+        } while (pendingEmailApprovals.containsKey(code))
+
+        pendingEmailApprovals[code] = PendingEmailApproval(
+            code = code,
+            requestId = pending.requestId,
+            senderEmail = senderEmail.trim().lowercase(),
+            topic = topic,
+            expiresAtMs = nowMs + 15L * 60L * 1000L
+        )
+        val actionLabel = pending.title.ifBlank {
+            listOf(pending.toolName, pending.action).filter { it.isNotBlank() }.joinToString(" — ")
+        }
+        return buildString {
+            appendLine("Authorization Required")
+            appendLine()
+            appendLine("Action: $actionLabel")
+            if (pending.reason.isNotBlank()) appendLine("Details: ${pending.reason}")
+            if (pending.commandPreview.isNotBlank()) appendLine("Preview: ${pending.commandPreview.take(300)}")
+            appendLine("Risk Level: ${pending.riskLevel}")
+            appendLine()
+            appendLine("To approve, reply to this email with:")
+            appendLine("APPROVE $code")
+            appendLine()
+            appendLine("To cancel, reply with:")
+            appendLine("DENY $code")
+            appendLine()
+            append("(This one-time code expires in 15 minutes and is valid only from your verified email address.)")
+        }
+    }
 
     private fun resolveEmailStatePath(): String? {
         val home = context?.properties?.getProperty("system.home")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -2234,16 +2294,60 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     topic = topic.substring(filterSubject.length).trim().trimStart(':').trim()
                 }
                 val cleanTopic = topic.ifBlank { "Email" }
+                val chatText = msg.body.trim().ifBlank { cleanTopic }
+                val nowMs = PlatformSystem.currentTimeMillis()
+                pendingEmailApprovals.entries.removeAll { it.value.expiresAtMs < nowMs }
 
-                val prompt = "Email from ${msg.fromAddress} (Topic: $cleanTopic):\n\n${msg.body}"
-                val rawResp = fabricProxy.invoke(
-                    "askAgentInSpace",
-                    arrayOf<Any?>(prompt, "email", "Email", "", "", "auto")
-                )
-                val answer = when (rawResp) {
-                    is Map<*, *> -> rawResp["answer"]?.toString()
-                    else -> rawResp?.toString()
-                }?.trim().orEmpty().ifBlank { "I received your email and processed your request." }
+                val approvalMatch = emailApprovalRegex.find(chatText)
+                val answer: String = if (approvalMatch != null) {
+                    val verb = approvalMatch.groupValues[1].uppercase()
+                    val code = approvalMatch.groupValues[2]
+                    val pendingEntry = pendingEmailApprovals[code]
+                    if (pendingEntry == null ||
+                        !pendingEntry.senderEmail.equals(msg.fromAddress.trim(), ignoreCase = true) ||
+                        nowMs > pendingEntry.expiresAtMs
+                    ) {
+                        "Approval code $code is invalid or has expired. Please resend your request if you still want to proceed."
+                    } else {
+                        pendingEmailApprovals.remove(code)
+                        val decision = if (verb == "APPROVE") "APPROVE_ONCE" else "DENY"
+                        val rawJson = fabricProxy.invoke(
+                            "resolvePendingToolAuthorizationJson",
+                            arrayOf<Any?>(pendingEntry.requestId, decision, "", "", "", "", "")
+                        )?.toString().orEmpty()
+                        val parsed = runCatching { JsonUtil.parseJsonStringToMap(rawJson) }.getOrDefault(emptyMap())
+                        val status = parsed["status"]?.toString().orEmpty()
+                        val waiting = parsed["waitingForUser"] == true ||
+                            status.equals("ESCALATE", ignoreCase = true)
+                        val resolvedAnswer = parsed["answer"]?.toString()?.trim().orEmpty()
+                        if (waiting) {
+                            formatPendingEmailApprovalReply(msg.fromAddress, cleanTopic, nowMs)
+                                ?: resolvedAnswer.ifBlank { "Additional authorization is required in the Aegin app." }
+                        } else {
+                            resolvedAnswer.ifBlank {
+                                if (verb == "APPROVE") "Approved and completed your request." else "Cancelled the requested action."
+                            }
+                        }
+                    }
+                } else {
+                    val rawResp = fabricProxy.invoke(
+                        "askAgentInSpace",
+                        arrayOf<Any?>(chatText, "email", "Email", "", "", "auto")
+                    )
+                    val respMap = rawResp as? Map<*, *>
+                    val status = respMap?.get("status")?.toString().orEmpty()
+                    val waiting = respMap?.get("waitingForUser") == true ||
+                        status.equals("ESCALATE", ignoreCase = true)
+                    val rawAnswer = when (rawResp) {
+                        is Map<*, *> -> rawResp["answer"]?.toString()
+                        else -> rawResp?.toString()
+                    }?.trim().orEmpty().ifBlank { "I received your email and processed your request." }
+                    if (waiting) {
+                        formatPendingEmailApprovalReply(msg.fromAddress, cleanTopic, nowMs) ?: rawAnswer
+                    } else {
+                        rawAnswer
+                    }
+                }
 
                 val replySubject = "Aegin Response: $cleanTopic"
                 val (sentOk, sentMsg) = com.reveila.channels.PlatformEmailTransport.sendSmtp(

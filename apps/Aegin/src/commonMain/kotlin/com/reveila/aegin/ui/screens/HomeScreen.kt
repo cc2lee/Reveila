@@ -532,9 +532,52 @@ fun HomeScreen(
         }
     }
 
-    suspend fun syncSpaceHistoryFromDb(spaceKey: String, spaceLabel: String) {
+    fun cleanInboundEmailDisplayText(raw: String): String {
+        var text = raw.trim()
+        // Strip legacy "Email from <addr> (Topic: <topic>):\n\n" prefix if present in older history
+        if (text.startsWith("Email from ", ignoreCase = true)) {
+            val sep = text.indexOf("\n\n")
+            if (sep > 0 && text.substring(0, sep).contains("(Topic:", ignoreCase = true)) {
+                text = text.substring(sep + 2).trim()
+            }
+        }
+        // Strip raw MIME boundary/header artifacts from older persisted emails if present
+        if (text.contains("Content-Type:", ignoreCase = true)) {
+            val lines = text.lines()
+            val cleaned = mutableListOf<String>()
+            var skippingHeaders = false
+            for (line in lines) {
+                val t = line.trim()
+                if (t.startsWith("--") && t.length >= 6) {
+                    skippingHeaders = true
+                    continue
+                }
+                if (skippingHeaders) {
+                    if (t.isEmpty()) skippingHeaders = false
+                    continue
+                }
+                if (t.startsWith("Content-Type:", ignoreCase = true) ||
+                    t.startsWith("Content-Transfer-Encoding:", ignoreCase = true) ||
+                    t.startsWith("MIME-Version:", ignoreCase = true)
+                ) {
+                    continue
+                }
+                cleaned.add(line)
+            }
+            val joined = cleaned.joinToString("\n").trim()
+            if (joined.isNotBlank()) text = joined
+        }
+        return text
+    }
+
+    suspend fun syncSpaceHistoryFromDb(
+        spaceKey: String,
+        spaceLabel: String,
+        scrollToBottomOnLoad: Boolean = false
+    ) {
         try {
             val history = AeginBridge.getSpaceHistory(spaceKey, 100)
+            val isEmailSpace = spaceKey.equals("email", ignoreCase = true)
             val hydrated = history.mapIndexedNotNull { idx, entry ->
                 when {
                     AeginBridge.isConversationSummaryEntry(entry) -> ChatMessage(
@@ -549,10 +592,15 @@ fun HomeScreen(
                         ) {
                             null
                         } else {
+                            val displayUserText = if (isEmailSpace) {
+                                cleanInboundEmailDisplayText(entry.content)
+                            } else {
+                                entry.content
+                            }
                             ChatMessage(
                                 id = "db-$spaceKey-$idx-${entry.timestamp}",
                                 sender = "user",
-                                text = entry.content,
+                                text = displayUserText,
                                 modeBadge = spaceLabel
                             )
                         }
@@ -571,8 +619,23 @@ fun HomeScreen(
                 }
             }
             if (hydrated.isNotEmpty() && !isThinking) {
-                threadMessagesMap[spaceKey] = hydrated
-                syncThreadMessages(spaceKey)
+                val prev = threadMessagesMap[spaceKey].orEmpty()
+                val hasChanged = prev.size != hydrated.size ||
+                    prev.lastOrNull()?.id != hydrated.lastOrNull()?.id ||
+                    prev.lastOrNull()?.text != hydrated.lastOrNull()?.text
+                val hasNewMessages = hydrated.size > prev.size ||
+                    (prev.isNotEmpty() && prev.lastOrNull()?.id != hydrated.lastOrNull()?.id)
+                if (hasChanged) {
+                    threadMessagesMap[spaceKey] = hydrated
+                    syncThreadMessages(spaceKey)
+                }
+                if (spaceKey == normalizedSpaceId && messages.isNotEmpty()) {
+                    if (scrollToBottomOnLoad) {
+                        listState.scrollToItem(messages.lastIndex)
+                    } else if (hasNewMessages) {
+                        listState.animateScrollToItem(messages.lastIndex)
+                    }
+                }
             }
         } catch (_: Exception) {
         }
@@ -1013,10 +1076,19 @@ fun HomeScreen(
 
         if (!engineReady) return@LaunchedEffect
         try {
-            syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName)
+            syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName, scrollToBottomOnLoad = true)
         } finally {
             hydratedSpaceId = normalizedSpaceId
             refreshRecentSpaces()
+        }
+
+        // Live-sync active space & space pills so background channels (e.g. Email) appear automatically
+        while (true) {
+            delay(4000L)
+            if (!isThinking) {
+                syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName, scrollToBottomOnLoad = false)
+                refreshRecentSpaces()
+            }
         }
     }
 

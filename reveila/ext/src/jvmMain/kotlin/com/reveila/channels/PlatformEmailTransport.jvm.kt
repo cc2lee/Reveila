@@ -419,22 +419,153 @@ actual object PlatformEmailTransport {
         val contentLines = lines.drop(1).dropLastWhile {
             it.startsWith("$tag ", ignoreCase = true) || it.trim() == ")"
         }
-        val joined = contentLines.joinToString("\n").trim()
-        // Strip basic HTML tags if the email body is HTML-only
-        val stripped = if (joined.contains("<html", ignoreCase = true) || joined.contains("<div", ignoreCase = true)) {
-            joined.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-        } else {
-            // Strip quoted reply history (e.g. "On ... wrote:" and "> ..." lines) so follow-ups stay crisp
-            val freshLines = mutableListOf<String>()
-            for (line in joined.lines()) {
-                val trimmed = line.trim()
-                if (trimmed.startsWith(">")) break
-                if (trimmed.startsWith("On ", ignoreCase = true) && trimmed.endsWith("wrote:", ignoreCase = true)) break
-                if (trimmed == "--" || trimmed.startsWith("-----Original Message-----")) break
-                freshLines.add(line)
+        val rawJoined = contentLines.joinToString("\n").trim()
+        val extracted = extractTextFromMime(rawJoined)
+        val freshText = stripQuotedReplyAndSignatures(extracted)
+        return freshText.take(4000)
+    }
+
+    private fun extractTextFromMime(raw: String): String {
+        val boundaryLine = raw.lines()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("--") && it.length >= 6 && !it.startsWith("---") && !it.endsWith("--") }
+
+        if (boundaryLine != null) {
+            val parts = raw.split(boundaryLine)
+                .drop(1)
+                .map { it.trimStart('\r', '\n') }
+                .filter { it.isNotBlank() && !it.startsWith("--") }
+
+            var plainCandidate: String? = null
+            var htmlCandidate: String? = null
+
+            for (part in parts) {
+                val sepIdx = part.indexOf("\n\n").let { if (it >= 0) it else part.indexOf("\r\n\r\n") }
+                if (sepIdx < 0) continue
+                val headers = part.substring(0, sepIdx)
+                val bodyStart = if (part.startsWith("\r\n\r\n", sepIdx)) sepIdx + 4 else sepIdx + 2
+                val partBodyRaw = part.substring(bodyStart).trim()
+
+                val contentType = headers.lines()
+                    .firstOrNull { it.startsWith("Content-Type:", ignoreCase = true) }
+                    ?.lowercase()
+                    .orEmpty()
+                val transferEncoding = headers.lines()
+                    .firstOrNull { it.startsWith("Content-Transfer-Encoding:", ignoreCase = true) }
+                    ?.substringAfter(":")
+                    ?.trim()
+                    ?.lowercase()
+                    .orEmpty()
+
+                val decoded = decodeMimeBody(partBodyRaw, transferEncoding)
+                when {
+                    contentType.contains("multipart/") -> {
+                        val nested = extractTextFromMime(decoded)
+                        if (nested.isNotBlank() && plainCandidate == null) plainCandidate = nested
+                    }
+                    contentType.contains("text/plain") -> {
+                        if (plainCandidate == null) plainCandidate = decoded
+                    }
+                    contentType.contains("text/html") -> {
+                        if (htmlCandidate == null) htmlCandidate = stripHtmlTags(decoded)
+                    }
+                }
             }
-            freshLines.joinToString("\n").trim().ifBlank { joined }
+
+            if (!plainCandidate.isNullOrBlank()) return plainCandidate.trim()
+            if (!htmlCandidate.isNullOrBlank()) return htmlCandidate.trim()
         }
-        return stripped.take(4000)
+
+        return if (raw.contains("<html", ignoreCase = true) || raw.contains("<div", ignoreCase = true) || raw.contains("<p>", ignoreCase = true)) {
+            stripHtmlTags(raw)
+        } else {
+            decodeQuotedPrintableIfNeeded(raw)
+        }
+    }
+
+    private fun decodeMimeBody(body: String, encoding: String): String {
+        return when {
+            encoding.contains("base64") -> {
+                try {
+                    val cleaned = body.replace(Regex("\\s+"), "")
+                    String(java.util.Base64.getMimeDecoder().decode(cleaned), Charsets.UTF_8)
+                } catch (_: Exception) {
+                    body
+                }
+            }
+            encoding.contains("quoted-printable") -> decodeQuotedPrintable(body)
+            else -> body
+        }
+    }
+
+    private fun decodeQuotedPrintableIfNeeded(text: String): String {
+        return if (text.contains("=\n") || text.contains("=3D") || text.contains("=20")) {
+            decodeQuotedPrintable(text)
+        } else {
+            text
+        }
+    }
+
+    private fun decodeQuotedPrintable(input: String): String {
+        val unwrapped = input.replace("=\r\n", "").replace("=\n", "")
+        val bytes = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < unwrapped.length) {
+            val ch = unwrapped[i]
+            if (ch == '=' && i + 2 < unwrapped.length) {
+                val hex = unwrapped.substring(i + 1, i + 3)
+                val value = hex.toIntOrNull(16)
+                if (value != null) {
+                    bytes.write(value)
+                    i += 3
+                    continue
+                }
+            }
+            val utf8 = ch.toString().toByteArray(Charsets.UTF_8)
+            bytes.write(utf8)
+            i++
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
+    }
+
+    private fun stripHtmlTags(html: String): String {
+        return html
+            .replace(Regex("<(br|p|div|li|tr)[^>]*>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+            .trim()
+    }
+
+    private fun stripQuotedReplyAndSignatures(text: String): String {
+        val allLines = text.lines()
+        val freshLines = mutableListOf<String>()
+        var i = 0
+        while (i < allLines.size) {
+            val trimmed = allLines[i].trim()
+            if (trimmed.startsWith(">")) break
+            if (trimmed == "--" || trimmed.startsWith("-----Original Message-----", ignoreCase = true)) break
+            if (trimmed.startsWith("On ", ignoreCase = true) && trimmed.endsWith("wrote:", ignoreCase = true)) break
+            if (trimmed.startsWith("On ", ignoreCase = true) && i + 1 < allLines.size &&
+                allLines[i + 1].trim().endsWith("wrote:", ignoreCase = true)
+            ) break
+            if (trimmed.startsWith("From:", ignoreCase = true) && i + 1 < allLines.size &&
+                (allLines[i + 1].trim().startsWith("Sent:", ignoreCase = true) ||
+                    allLines[i + 1].trim().startsWith("Date:", ignoreCase = true))
+            ) break
+            freshLines.add(allLines[i])
+            i++
+        }
+        return freshLines.joinToString("\n").trim().ifBlank { text.trim() }
     }
 }
