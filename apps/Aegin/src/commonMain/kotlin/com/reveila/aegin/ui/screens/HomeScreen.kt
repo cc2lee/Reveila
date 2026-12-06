@@ -519,8 +519,11 @@ fun HomeScreen(
         }
         val availableModes = buildList {
             if (isAutoReady) add("Auto")
-            if (isLocalReady) add("On-Device Model")
-            if (isCloudReady && cloudProviderName.isNotBlank()) add(cloudProviderName)
+            configuredModelsList.forEach { cfg ->
+                if (none { it.equals(cfg.name, ignoreCase = true) }) {
+                    add(cfg.name)
+                }
+            }
         }
         if (availableModes.isEmpty()) {
             onNavigateToSettings()
@@ -2281,6 +2284,7 @@ fun HomeScreen(
                 isLocalMode = isLocalMode,
                 isClusterMode = isClusterMode,
                 isCloudMode = isCloudMode,
+                cloudProviderIsSelfHosted = cloudProviderIsSelfHosted,
                 cloudProviderName = cloudProviderName,
                 isThinking = isThinking,
                 onToggleQuickMode = { toggleQuickMode() },
@@ -3519,6 +3523,7 @@ private fun HomeFloatingComposerBar(
     isLocalMode: Boolean,
     isClusterMode: Boolean,
     isCloudMode: Boolean,
+    cloudProviderIsSelfHosted: Boolean = false,
     cloudProviderName: String,
     isThinking: Boolean,
     onToggleQuickMode: () -> Unit,
@@ -3561,6 +3566,7 @@ private fun HomeFloatingComposerBar(
             val modeIcon = when {
                 isAutoMode -> AeginIconType.BOLT
                 isLocalMode -> AeginIconType.DEVICE
+                isCloudMode && cloudProviderIsSelfHosted -> AeginIconType.SELF_HOSTED
                 isCloudMode -> AeginIconType.CLOUD
                 else -> AeginIconType.SETTINGS
             }

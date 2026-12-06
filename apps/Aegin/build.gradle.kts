@@ -148,6 +148,13 @@ kotlin {
             }
         }
 
+        val desktopTest by getting {
+            dependencies {
+                implementation(compose.desktop.uiTestJUnit4)
+                implementation(compose.desktop.currentOs)
+            }
+        }
+
         androidMain {
             dependsOn(jvmSharedMain)
             dependencies {
@@ -160,6 +167,10 @@ kotlin {
             }
         }
     }
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty("skiko.renderApi", "SOFTWARE")
 }
 
 android {
