@@ -150,7 +150,9 @@ object AeginDisplayMapper {
         ModelTierCatalog.MODEL_1_5B.lowercase() to "Qwen 2.5 • Fast (1.5B)",
         ModelTierCatalog.MODEL_GEMMA_2B.lowercase() to "Gemma 2 • Balanced (2B)",
         ModelTierCatalog.MODEL_3B.lowercase() to "Qwen 2.5 • Smart (3B)",
-        ModelTierCatalog.MODEL_7B.lowercase() to "Qwen 2.5 • Pro (7B)"
+        ModelTierCatalog.MODEL_7B.lowercase() to "Qwen 2.5 • Pro (7B)",
+        ModelTierCatalog.MODEL_14B.lowercase() to "Qwen 2.5 • Power (14B)",
+        ModelTierCatalog.MODEL_QWEN4_35B_A3B.lowercase() to "Qwen 4 • Workstation (35B-A3B)"
     )
 
     private val BRACKETED_ID_REGEX = Regex("\\s*\\[(?:task|sbx|session|space)[^\\]]*\\]", RegexOption.IGNORE_CASE)

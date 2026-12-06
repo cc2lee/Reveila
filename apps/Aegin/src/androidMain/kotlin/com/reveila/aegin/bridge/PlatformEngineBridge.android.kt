@@ -703,6 +703,31 @@ actual object PlatformEngineBridge {
         }
 
     actual suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean): Boolean =
+        downloadLocalModelInternal(modelName = modelName, deleteExistingModels = deleteExistingModels)
+
+    actual suspend fun downloadCustomLocalModel(urlOrRepoPath: String, deleteExistingModels: Boolean): Boolean {
+        val spec = AeginBridge.parseCustomGgufUrl(urlOrRepoPath) ?: run {
+            modelDownloadState.value = LocalModelDownloadState(
+                status = "FAILED",
+                modelName = urlOrRepoPath.trim(),
+                message = "Invalid custom GGUF URL. Provide a direct .gguf link or Hugging Face repo path."
+            )
+            return false
+        }
+        return downloadLocalModelInternal(
+            modelName = spec.filename,
+            deleteExistingModels = deleteExistingModels,
+            overrideUrl = spec.downloadUrl,
+            overrideApproxBytes = 0L
+        )
+    }
+
+    private suspend fun downloadLocalModelInternal(
+        modelName: String,
+        deleteExistingModels: Boolean,
+        overrideUrl: String? = null,
+        overrideApproxBytes: Long? = null
+    ): Boolean =
         withContext(Dispatchers.IO) {
             if (!modelDownloadInProgress.compareAndSet(false, true)) {
                 return@withContext false
@@ -710,7 +735,16 @@ actual object PlatformEngineBridge {
             modelDownloadPauseRequested.set(false)
             modelDownloadCancelRequested.set(false)
             try {
-                val check = checkLocalModelAvailability(modelName)
+                val baseCheck = checkLocalModelAvailability(modelName)
+                val check = if (overrideUrl != null) {
+                    baseCheck.copy(
+                        downloadUrl = overrideUrl,
+                        approxSizeBytes = overrideApproxBytes ?: 0L,
+                        sha256 = ""
+                    )
+                } else {
+                    baseCheck
+                }
                 val modelDir = resolveModelsStagingDir()
                 if (check.existsLocally) {
                     val existingFile = File(check.localPath)
@@ -767,14 +801,19 @@ actual object PlatformEngineBridge {
                     return@withContext false
                 }
 
-                val (manifestUrls, expectedSha) = resolveManifestCandidates(check.modelName)
+                val (manifestUrls, manifestSha) = if (overrideUrl != null) {
+                    listOf(overrideUrl) to ""
+                } else {
+                    resolveManifestCandidates(check.modelName)
+                }
+                val expectedSha = if (overrideUrl != null) "" else manifestSha
                 val (baseUrl, _) = readLlmDownloadConfig()
                 val candidateUrls = buildList {
                     addAll(manifestUrls)
-                    if (!baseUrl.isNullOrBlank()) {
+                    if (overrideUrl == null && !baseUrl.isNullOrBlank()) {
                         add("${baseUrl.trim().trimEnd('/')}/llms/${check.modelName}")
                     }
-                    if (manifestUrls.isEmpty() && baseUrl.isNullOrBlank()) {
+                    if (overrideUrl == null && manifestUrls.isEmpty() && baseUrl.isNullOrBlank()) {
                         add("http://127.0.0.1:8000/llms/${check.modelName}")
                         add("http://10.0.2.2:8000/llms/${check.modelName}")
                     }

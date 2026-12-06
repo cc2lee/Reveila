@@ -833,6 +833,43 @@ actual object PlatformEngineBridge {
         return ok
     }
 
+    actual suspend fun downloadCustomLocalModel(urlOrRepoPath: String, deleteExistingModels: Boolean): Boolean {
+        val spec = AeginBridge.parseCustomGgufUrl(urlOrRepoPath) ?: return false
+        val modelsDir = withContext(Dispatchers.IO) {
+            File(activeSystemHome, "models").apply { mkdirs() }
+        }
+        ResumableModelDownloader.cleanupReplacedGgufFiles(
+            directories = listOf(modelsDir),
+            keepFilename = spec.filename,
+            deleteOtherGgufs = false,
+            deleteOtherParts = true
+        )
+        val targetFile = File(modelsDir, spec.filename)
+        val ok = desktopDownloadManager.downloadAndAwait(
+            modelName = spec.filename,
+            candidateUrls = listOf(spec.downloadUrl),
+            targetFile = targetFile,
+            expectedSha256 = "",
+            approxSizeBytes = 0L
+        )
+        if (ok) {
+            withContext(Dispatchers.IO) {
+                if (deleteExistingModels) {
+                    ResumableModelDownloader.cleanupReplacedGgufFiles(
+                        directories = listOf(modelsDir),
+                        keepFilename = spec.filename,
+                        deleteOtherGgufs = true,
+                        deleteOtherParts = true
+                    )
+                }
+                if (desktopLlamaServer.isRuntimeAvailable(activeSystemHome)) {
+                    desktopLlamaServer.startOrReload(activeSystemHome, targetFile, forceReload = true)
+                }
+            }
+        }
+        return ok
+    }
+
     actual suspend fun pauseLocalModelDownload(modelName: String) {
         desktopDownloadManager.pauseActiveDownload(modelName)
     }

@@ -304,4 +304,48 @@ class ModelManifestTest {
         assertEquals(30, reparsed.auditLogRetentionDays)
         assertEquals(listOf("SSN", "TAX_ID"), reparsed.restrictedKeywords)
     }
+
+    @Test
+    fun testCustomGgufUrlParsingAndQwen4WorkstationMetadata() {
+        // Direct HTTPS GGUF URL
+        val direct = AeginBridge.parseCustomGgufUrl("https://models.example.com/llms/MyModel-Q4_K_M.gguf")
+        assertNotNull(direct)
+        assertEquals("MyModel-Q4_K_M.gguf", direct.filename)
+        assertEquals("https://models.example.com/llms/MyModel-Q4_K_M.gguf", direct.downloadUrl)
+
+        // Hugging Face /blob/ URL is normalized to /resolve/ with ?download=true
+        val hfBlob = AeginBridge.parseCustomGgufUrl(
+            "https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/blob/main/Qwen4-35B-A3B-Q4_K_M.gguf"
+        )
+        assertNotNull(hfBlob)
+        assertEquals("Qwen4-35B-A3B-Q4_K_M.gguf", hfBlob.filename)
+        assertEquals(
+            "https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/resolve/main/Qwen4-35B-A3B-Q4_K_M.gguf?download=true",
+            hfBlob.downloadUrl
+        )
+
+        // Hugging Face owner/repo/file.gguf shorthand
+        val shorthand = AeginBridge.parseCustomGgufUrl("bartowski/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M.gguf")
+        assertNotNull(shorthand)
+        assertEquals("Qwen4-35B-A3B-Q4_K_M.gguf", shorthand.filename)
+        assertEquals(
+            "https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/resolve/main/Qwen4-35B-A3B-Q4_K_M.gguf?download=true",
+            shorthand.downloadUrl
+        )
+
+        // Invalid inputs rejected
+        assertEquals(null, AeginBridge.parseCustomGgufUrl(""))
+        assertEquals(null, AeginBridge.parseCustomGgufUrl("https://huggingface.co/Qwen/Qwen4-35B-A3B"))
+        assertEquals(null, AeginBridge.parseCustomGgufUrl("file:///etc/passwd.gguf"))
+        assertEquals(null, AeginBridge.parseCustomGgufUrl("https://example.com/../secret.gguf"))
+        assertEquals(null, AeginBridge.parseCustomGgufUrl("owner/repo/file.gguf extra"))
+
+        // Qwen4-35B-A3B workstation catalog & safety review checks
+        assertTrue(ModelTierCatalog.standardProfiles.contains(ModelTierCatalog.MODEL_QWEN4_35B_A3B))
+        assertTrue(ModelTierCatalog.isSafetyReviewCapableModel(ModelTierCatalog.MODEL_QWEN4_35B_A3B))
+        assertEquals(
+            "Qwen 4 • Workstation (35B-A3B)",
+            AeginDisplayMapper.modelDisplayName(ModelTierCatalog.MODEL_QWEN4_35B_A3B)
+        )
+    }
 }

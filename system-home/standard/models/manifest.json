@@ -109,6 +109,24 @@
       "approxSizeBytes": 8988111584,
       "sha256": "",
       "requiresAuthToken": false
+    },
+    {
+      "modelId": "qwen4-35b-a3b-q4_k_m",
+      "displayName": "Qwen 4 35B-A3B (Desktop Workstation)",
+      "filename": "Qwen4-35B-A3B-Q4_K_M.gguf",
+      "format": "gguf",
+      "role": "local-executor",
+      "targets": ["desktop"],
+      "isDefaultFor": [],
+      "minRamGb": 32,
+      "recommendedRamGb": 48,
+      "capabilityTier": "workstation",
+      "safetyReviewCapable": true,
+      "cautionMessage": "Workstation MoE model (~37.3 GB download). Requires 32 GB+ RAM (24 GB+ VRAM or unified memory recommended) and a recent llama-server build with qwen4_moe + lazy engram offloading.",
+      "repoPath": "bartowski/Qwen4-35B-A3B-GGUF/resolve/main/Qwen4-35B-A3B-Q4_K_M.gguf",
+      "approxSizeBytes": 40061306470,
+      "sha256": "",
+      "requiresAuthToken": false
     }
   ]
 }

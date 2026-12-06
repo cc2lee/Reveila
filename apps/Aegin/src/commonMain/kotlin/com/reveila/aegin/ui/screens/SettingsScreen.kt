@@ -325,6 +325,76 @@ fun SettingsScreen(
         }
     }
 
+    fun startCustomLocalModelDownload(rawUrl: String, deleteExistingModels: Boolean = false) {
+        val spec = AeginBridge.parseCustomGgufUrl(rawUrl)
+        if (spec == null) {
+            showAlert(
+                "Invalid GGUF URL",
+                "Enter a direct .gguf URL (https://.../model.gguf) or Hugging Face path (owner/repo/model.gguf)."
+            )
+            return
+        }
+        scope.launch {
+            val trimmed = spec.filename
+            var modelChanged = false
+            val localIdx = providersList.indexOfFirst { it.name == "On-Device Model" }
+            if (localIdx >= 0) {
+                val cur = providersList[localIdx]
+                val mergedOpts = if (cur.modelOptions.any { it.equals(trimmed, ignoreCase = true) }) {
+                    cur.modelOptions
+                } else {
+                    cur.modelOptions + trimmed
+                }
+                if (!cur.model.equals(trimmed, ignoreCase = true) || mergedOpts.size != cur.modelOptions.size) {
+                    modelChanged = true
+                    providersList[localIdx] = cur.copy(
+                        model = trimmed,
+                        modelOptions = mergedOpts,
+                        tested = false,
+                        testedFingerprint = ""
+                    )
+                }
+            }
+            if (isEditModalVisible && editData.name == "On-Device Model") {
+                val mergedOpts = if (editData.modelOptions.any { it.equals(trimmed, ignoreCase = true) }) {
+                    editData.modelOptions
+                } else {
+                    editData.modelOptions + trimmed
+                }
+                if (!editData.model.equals(trimmed, ignoreCase = true) || mergedOpts.size != editData.modelOptions.size) {
+                    modelChanged = true
+                    editData = editData.copy(
+                        model = trimmed,
+                        modelOptions = mergedOpts,
+                        tested = false,
+                        testedFingerprint = ""
+                    )
+                }
+            }
+            if (modelChanged) {
+                launch { persistSettingsPreservingAssistant() }
+            }
+            val ok = try {
+                AeginBridge.downloadCustomLocalModel(rawUrl, deleteExistingModels)
+            } catch (e: Exception) {
+                showAlert("Custom model download failed", e.message ?: "Unable to download ${spec.filename}.")
+                false
+            }
+            try {
+                localModelCheck = AeginBridge.checkLocalModelAvailability(trimmed)
+                capabilities = AeginBridge.getDeviceCapabilities()
+                refreshConfiguredAndTestedStates()
+            } catch (_: Exception) {
+            }
+            if (!ok) {
+                val dlState = AeginBridge.observeLocalModelDownloadState().value
+                if (dlState.status == "FAILED" && dlState.message.isNotBlank()) {
+                    showAlert("Custom model download failed", dlState.message)
+                }
+            }
+        }
+    }
+
     suspend fun runConnectionTestAndPersist(providerName: String, showFeedbackDialog: Boolean): Boolean {
         val target = providersList.find { it.name.equals(providerName, ignoreCase = true) } ?: return false
         testingModelFromCard = target.name
@@ -2397,6 +2467,9 @@ fun SettingsScreen(
                     }
                 }
             },
+            onDownloadCustomLocalModel = { rawUrl, replaceExisting ->
+                startCustomLocalModelDownload(rawUrl, deleteExistingModels = replaceExisting)
+            },
             onPauseLocalDownload = {
                 scope.launch {
                     val currentModel = AeginBridge.observeLocalModelDownloadState().value.modelName
@@ -3362,7 +3435,8 @@ private fun isPublicCloudEndpoint(endpoint: String): Boolean {
 private fun mergeLocalGgufChoices(
     catalog: List<LocalModelManifestEntry>,
     providerOptions: List<String>,
-    currentModel: String
+    currentModel: String,
+    stagedGgufNames: List<String> = emptyList()
 ): List<LocalModelManifestEntry> {
     val result = mutableListOf<LocalModelManifestEntry>()
     val seen = mutableSetOf<String>()
@@ -3372,15 +3446,20 @@ private fun mergeLocalGgufChoices(
             result.add(entry.copy(filename = fname))
         }
     }
-    // When platform-filtered manifest catalog is available, avoid appending off-target models
-    // (e.g. Android-only 0.5B/1.5B entries) unless the user has explicitly selected one.
-    val extras = if (result.isNotEmpty()) listOf(currentModel) else (providerOptions + listOf(currentModel))
+    // Always surface already-downloaded custom GGUFs and the currently selected model,
+    // while avoiding appending off-target manifest entries when the platform catalog is loaded.
+    val extras = if (result.isNotEmpty()) {
+        stagedGgufNames + listOf(currentModel)
+    } else {
+        stagedGgufNames + providerOptions + listOf(currentModel)
+    }
     for (raw in extras) {
         val fname = raw.trim()
         if (fname.endsWith(".gguf", ignoreCase = true) && seen.add(fname.lowercase())) {
             result.add(
                 LocalModelManifestEntry(
-                    modelId = fname.removeSuffix(".gguf"),
+                    modelId = fname.removeSuffix(".gguf").removeSuffix(".GGUF"),
+                    displayName = "${fname.removeSuffix(".gguf").removeSuffix(".GGUF")} (Custom GGUF)",
                     filename = fname
                 )
             )
@@ -3550,6 +3629,7 @@ private fun EditProviderDialog(
     onEditDataChange: (LlmProviderConfig) -> Unit,
     onTestConnection: () -> Unit,
     onDownloadLocalModel: () -> Unit,
+    onDownloadCustomLocalModel: (String, Boolean) -> Unit = { _, _ -> },
     onPauseLocalDownload: () -> Unit,
     onCancelLocalDownload: () -> Unit,
     onSave: () -> Unit,
@@ -3963,8 +4043,13 @@ private fun EditProviderDialog(
                 )
                 if (isDeviceModel) {
                     var isModelDropdownExpanded by remember { mutableStateOf(false) }
-                    val ggufChoices = remember(localModelCatalog, editData.modelOptions, editData.model) {
-                        mergeLocalGgufChoices(localModelCatalog, editData.modelOptions, editData.model)
+                    var showCustomGgufForm by remember { mutableStateOf(false) }
+                    var customGgufUrl by remember { mutableStateOf("") }
+                    var replaceExistingOnCustom by remember { mutableStateOf(false) }
+                    val customDownloadState by AeginBridge.observeLocalModelDownloadState().collectAsState()
+                    val isCustomDlRunning = customDownloadState.status == "DOWNLOADING" || customDownloadState.status == "VERIFYING"
+                    val ggufChoices = remember(localModelCatalog, editData.modelOptions, editData.model, stagedGgufNames) {
+                        mergeLocalGgufChoices(localModelCatalog, editData.modelOptions, editData.model, stagedGgufNames)
                     }
                     val currentFilename = editData.model.ifBlank { recommendedLocalModel }
                     val currentEntry = ggufChoices.firstOrNull {
@@ -4110,6 +4195,122 @@ private fun EditProviderDialog(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Custom GGUF URL Downloader (Hugging Face / Direct GGUF Link)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, theme.border, RoundedCornerShape(8.dp))
+                            .clickable { showCustomGgufForm = !showCustomGgufForm }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "➕ Download Custom GGUF (Hugging Face / URL)",
+                            color = theme.cyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (showCustomGgufForm) "▴" else "▾",
+                            color = theme.subText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (showCustomGgufForm) {
+                        val parsedSpec = remember(customGgufUrl) { AeginBridge.parseCustomGgufUrl(customGgufUrl) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.bg)
+                                .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Paste a direct .gguf URL or Hugging Face path (e.g. bartowski/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M.gguf).",
+                                color = theme.subText,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp
+                            )
+                            OutlinedTextField(
+                                value = customGgufUrl,
+                                onValueChange = { customGgufUrl = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        "https://huggingface.co/.../model.gguf",
+                                        color = theme.subText,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            )
+                            if (customGgufUrl.isNotBlank()) {
+                                if (parsedSpec != null) {
+                                    Text(
+                                        text = "✓ Will save as: ${parsedSpec.filename}",
+                                        color = theme.success,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Text(
+                                        text = "⚠️ Must end with .gguf (direct https:// URL or Hugging Face owner/repo/file.gguf).",
+                                        color = theme.warning,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { replaceExistingOnCustom = !replaceExistingOnCustom },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (replaceExistingOnCustom) "☑" else "☐",
+                                    color = if (replaceExistingOnCustom) theme.primary else theme.subText,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Delete other downloaded models after download to save space",
+                                    color = theme.subText,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            val canStartCustom = parsedSpec != null && !isCustomDlRunning
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (canStartCustom) theme.cyan else theme.border)
+                                    .clickable(enabled = canStartCustom) {
+                                        onDownloadCustomLocalModel(customGgufUrl.trim(), replaceExistingOnCustom)
+                                        showCustomGgufForm = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isCustomDlRunning) "Download in progress..." else "⬇️ Download Custom GGUF",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

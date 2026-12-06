@@ -50,6 +50,7 @@ object ModelTierCatalog {
     const val MODEL_3B = "qwen2.5-3b-instruct-q4_k_m.gguf"
     const val MODEL_7B = "qwen2.5-7b-instruct-q4_k_m.gguf"
     const val MODEL_14B = "qwen2.5-14b-instruct-q4_k_m.gguf"
+    const val MODEL_QWEN4_35B_A3B = "Qwen4-35B-A3B-Q4_K_M.gguf"
 
     private data class CandidateSpec(
         val model: String,
@@ -65,7 +66,8 @@ object ModelTierCatalog {
         MODEL_GEMMA_2B,
         MODEL_3B,
         MODEL_7B,
-        MODEL_14B
+        MODEL_14B,
+        MODEL_QWEN4_35B_A3B
     )
 
     fun resolveTier(totalRamGb: Double, target: String = "android"): Triple<String, String, Int> {

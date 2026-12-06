@@ -412,6 +412,12 @@ data class LocalModelManifest(
     val models: List<LocalModelManifestEntry> = emptyList()
 )
 
+data class CustomGgufSpec(
+    val filename: String,
+    val downloadUrl: String,
+    val displayName: String
+)
+
 @Serializable
 data class LocalModelCheckResult(
     val modelName: String = "",
@@ -625,6 +631,7 @@ expect object PlatformEngineBridge {
     suspend fun getLocalModelCatalog(): List<LocalModelManifestEntry>
     suspend fun checkLocalModelAvailability(modelName: String): LocalModelCheckResult
     suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean = true): Boolean
+    suspend fun downloadCustomLocalModel(urlOrRepoPath: String, deleteExistingModels: Boolean = false): Boolean
     suspend fun pauseLocalModelDownload(modelName: String = "")
     suspend fun cancelLocalModelDownload(modelName: String = "")
     fun observeLocalModelDownloadState(): StateFlow<LocalModelDownloadState>
@@ -728,6 +735,67 @@ object AeginBridge {
 
     suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean = true): Boolean {
         return PlatformEngineBridge.downloadLocalModel(modelName, deleteExistingModels)
+    }
+
+    suspend fun downloadCustomLocalModel(urlOrRepoPath: String, deleteExistingModels: Boolean = false): Boolean {
+        return PlatformEngineBridge.downloadCustomLocalModel(urlOrRepoPath, deleteExistingModels)
+    }
+
+    /**
+     * Parses and normalizes a user-supplied custom GGUF download URL or Hugging Face shorthand.
+     * Supports:
+     * - Direct HTTPS/HTTP `.gguf` URLs
+     * - Hugging Face `/blob/` or `/resolve/` URLs (normalizing `/blob/` -> `/resolve/` and adding `?download=true`)
+     * - Hugging Face shorthand: `owner/repo/resolve/main/model.gguf` or `owner/repo/model.gguf`
+     */
+    fun parseCustomGgufUrl(rawInput: String): CustomGgufSpec? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+
+        val normalizedUrl = when {
+            trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true) -> {
+                var url = trimmed
+                if (url.contains("huggingface.co/", ignoreCase = true)) {
+                    url = url.replace("/blob/", "/resolve/")
+                    if (!url.contains("download=")) {
+                        url = if (url.contains('?')) "$url&download=true" else "$url?download=true"
+                    }
+                }
+                url
+            }
+            // Reject other schemes like file://, javascript:, ftp://
+            trimmed.contains("://") -> return null
+            else -> {
+                val cleaned = trimmed.trimStart('/')
+                val segments = cleaned.split('/').filter { it.isNotEmpty() }
+                if (segments.size < 3) return null
+                val path = if (segments.size >= 5 && (segments[2].equals("resolve", ignoreCase = true) || segments[2].equals("blob", ignoreCase = true))) {
+                    val rebuilt = segments.toMutableList()
+                    rebuilt[2] = "resolve"
+                    rebuilt.joinToString("/")
+                } else {
+                    "${segments[0]}/${segments[1]}/resolve/main/${segments.drop(2).joinToString("/")}"
+                }
+                val base = "https://huggingface.co/$path"
+                if (base.contains("download=")) base else if (base.contains('?')) "$base&download=true" else "$base?download=true"
+            }
+        }
+
+        val urlWithoutQuery = normalizedUrl.substringBefore('?').substringBefore('#')
+        if (urlWithoutQuery.contains("..")) return null
+        val rawFileSegment = urlWithoutQuery.substringAfterLast('/').trim()
+        if (!rawFileSegment.endsWith(".gguf", ignoreCase = true)) return null
+        if (rawFileSegment.length <= 5) return null
+
+        val safeFilename = rawFileSegment.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (!safeFilename.endsWith(".gguf", ignoreCase = true) || safeFilename.startsWith(".")) return null
+
+        val displayName = safeFilename.removeSuffix(".gguf").removeSuffix(".GGUF")
+        return CustomGgufSpec(
+            filename = safeFilename,
+            downloadUrl = normalizedUrl,
+            displayName = displayName
+        )
     }
 
     suspend fun pauseLocalModelDownload(modelName: String = "") {

@@ -151,7 +151,11 @@ class DesktopLlamaServerManager(
             stopLocked()
 
             val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-            val cmd = listOf(
+            val isLargeModel = modelFile.length() > 15L * 1024L * 1024L * 1024L
+            val effectiveTimeoutMs = if (isLargeModel) maxOf(startupTimeoutMs, 180_000L) else startupTimeoutMs
+            val wantsLazyMode = modelFile.name.contains("qwen4", ignoreCase = true)
+
+            val baseCmd = listOf(
                 exe.absolutePath,
                 "-m", modelFile.absolutePath,
                 "--host", host,
@@ -160,46 +164,57 @@ class DesktopLlamaServerManager(
                 "--parallel", "1",
                 "-t", threads.toString()
             )
-            return try {
-                val proc = ProcessBuilder(cmd)
-                    .directory(exe.parentFile)
-                    .redirectErrorStream(true)
-                    .start()
-                process = proc
-                activeModelPath = modelFile.absolutePath
 
-                logExecutor.execute {
-                    try {
-                        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-                            while (reader.readLine() != null) {
-                                // Drain stdout/stderr so subprocess never blocks on a full pipe
+            fun launchAndAwait(cmd: List<String>, timeoutMs: Long): Boolean {
+                return try {
+                    val proc = ProcessBuilder(cmd)
+                        .directory(exe.parentFile)
+                        .redirectErrorStream(true)
+                        .start()
+                    process = proc
+                    activeModelPath = modelFile.absolutePath
+
+                    logExecutor.execute {
+                        try {
+                            BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                                while (reader.readLine() != null) {
+                                    // Drain stdout/stderr so subprocess never blocks on a full pipe
+                                }
                             }
+                        } catch (_: Exception) {
                         }
-                    } catch (_: Exception) {
                     }
-                }
 
-                val deadline = System.currentTimeMillis() + startupTimeoutMs
-                while (System.currentTimeMillis() < deadline) {
-                    if (!proc.isAlive) {
-                        activeModelPath = null
-                        return false
+                    val deadline = System.currentTimeMillis() + timeoutMs
+                    while (System.currentTimeMillis() < deadline) {
+                        if (!proc.isAlive) {
+                            activeModelPath = null
+                            return false
+                        }
+                        if (isServerHealthy(timeoutMs = 1000)) {
+                            return true
+                        }
+                        try {
+                            Thread.sleep(300)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
                     }
-                    if (isServerHealthy(timeoutMs = 1000)) {
-                        return true
-                    }
-                    try {
-                        Thread.sleep(300)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
-                    }
+                    isServerHealthy()
+                } catch (_: Exception) {
+                    stopLocked()
+                    false
                 }
-                isServerHealthy()
-            } catch (_: Exception) {
-                stopLocked()
-                false
             }
+
+            if (wantsLazyMode) {
+                val startedWithLazy = launchAndAwait(baseCmd + listOf("--lazy-mode", "auto"), effectiveTimeoutMs)
+                if (startedWithLazy) return true
+                // Older llama-server builds may not recognize --lazy-mode; retry with standard flags.
+                stopLocked()
+            }
+            return launchAndAwait(baseCmd, effectiveTimeoutMs)
         }
     }
 
@@ -213,9 +228,12 @@ class DesktopLlamaServerManager(
      * Downloads and extracts the official prebuilt `llama-server` binary (plus companion shared libraries)
      * from `ggml-org/llama.cpp` GitHub Releases into `<systemHome>/bin`.
      */
-    fun installRuntime(systemHome: File): Pair<Boolean, String> {
-        if (findExecutable(systemHome) != null) {
+    fun installRuntime(systemHome: File, forceReinstall: Boolean = false): Pair<Boolean, String> {
+        if (!forceReinstall && findExecutable(systemHome) != null) {
             return true to "Local AI runtime (llama-server) is already installed."
+        }
+        if (forceReinstall) {
+            stop()
         }
         val osName = (System.getProperty("os.name") ?: "").lowercase()
         val arch = (System.getProperty("os.arch") ?: "").lowercase()
