@@ -28,6 +28,6 @@ Rather than proliferating separate URL paths, security tiers are enforced throug
 *   **Guarded Sandbox Callbacks (`DockerGuardedRuntime`):** Ephemeral containers receive `REVEILA_CALLBACK_URL`, `REVEILA_JIT_TOKEN`, and `REVEILA_VERSION` environment variables. Sandbox processes (`PluginRunner` / `ReveilaClient`) invoke `POST /api/components/ManagedInvocation/invoke` (`handleCallback` and `handleCallbackResult`) using `Authorization: Bearer <REVEILA_JIT_TOKEN>`, which is verified against `SecretManager` to grant `RolePrincipal("system")` and `RolePrincipal("plugin")`.
 
 ## Consequences
-*   **Single Surface Area:** Every external client (`reveila-core.js`), cluster peer (`RemoteService`), and sandbox container (`PluginRunner`) uses `ReveilaClient` targeting `POST /api/components/{componentName}/invoke`.
+*   **Single Surface Area:** Every external client (Aegin Web/Desktop/Mobile), cluster peer (`RemoteService`), and sandbox container (`PluginRunner`) uses `ReveilaClient` targeting `POST /api/components/{componentName}/invoke`.
 *   **Deterministic Version Safety:** Rolling upgrades, incompatible client bundles, or stale container images fail fast with `409 Conflict` rather than causing subtle reflection or serialization failures.
 *   **Forensic Integrity:** Overwatch actions and sandbox callbacks are recorded in `FlightRecorder` with full token validation and RBAC isolation.
