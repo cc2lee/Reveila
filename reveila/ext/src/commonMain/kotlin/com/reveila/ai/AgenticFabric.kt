@@ -194,6 +194,15 @@ open class AgenticFabric : SystemComponent() {
                     null
                 }
             },
+            metadataRegistryProvider = { metadataRegistry },
+            dynamicToolProvider = { toolProvider },
+            selfImproveEnabledProvider = {
+                com.reveila.ai.forge.PluginForgePolicy.fromProperties(context?.properties).enabled
+            },
+            discoveryDefaultLimitProvider = {
+                context?.properties?.getProperty(Constants.AI_TOOLS_DISCOVERY_DEFAULT_LIMIT, "5")
+                    ?.toIntOrNull()?.coerceIn(1, 15) ?: 5
+            },
             tenantIdProvider = { resolveTenantId() },
             auditLogger = { action, details -> recordAuditLog(action, details) }
         )
@@ -370,6 +379,42 @@ open class AgenticFabric : SystemComponent() {
             "Self-Improving Plugin Forge is enabled: you can call plugin_forge(action='howto') then plugin_forge(action='forge') to build and hot-load new Reveila plugins when requested by the user or when no existing tool can solve a task."
         } else {
             "Self-Improving Plugin Forge is enabled: when the user asks to create a new plugin or capability, call plugin_forge(action='howto') first to get the coding contract, then plugin_forge(action='forge')."
+        }
+    }
+
+    /**
+     * Two-tier lazy tool filtering: when `ai.tools.lazy.discovery.enabled=true`, sends only the
+     * pinned core tools + `get_tools_for` + tools dynamically hydrated into the current session
+     * (plus `plugin_forge` if self-improvement is enabled).
+     */
+    internal fun applyTwoTierToolFiltering(
+        candidateTools: List<LlmTool>,
+        session: AgentSession?
+    ): List<LlmTool> {
+        val props = context?.properties
+        val lazyEnabled = props?.getProperty(Constants.AI_TOOLS_LAZY_DISCOVERY_ENABLED, "false")
+            .equals("true", ignoreCase = true)
+        if (!lazyEnabled) return candidateTools
+
+        val pinnedRaw = props?.getProperty(Constants.AI_TOOLS_CORE_PINNED, Constants.DEFAULT_CORE_PINNED_TOOLS)
+            ?: Constants.DEFAULT_CORE_PINNED_TOOLS
+        val allowedNames = pinnedRaw.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableSet()
+
+        allowedNames.add(com.reveila.tools.discovery.ToolDiscoveryTool.TOOL_NAME)
+        if (com.reveila.ai.forge.PluginForgePolicy.fromProperties(props).enabled) {
+            allowedNames.add("plugin_forge")
+        }
+        val sessionId = session?.sessionId
+        if (!sessionId.isNullOrBlank()) {
+            allowedNames.addAll(toolCoordinator?.getHydratedToolsForSession(sessionId).orEmpty())
+        }
+
+        return candidateTools.filter { tool ->
+            val name = tool.name ?: return@filter false
+            name in allowedNames
         }
     }
 
@@ -2522,7 +2567,8 @@ open class AgenticFabric : SystemComponent() {
             }
         }
         val rawTools: List<LlmTool> = discoveredTools.values.toList()
-        val tools: List<LlmTool> = toolCoordinator?.filterToolsForIntent(userPrompt, rawTools) ?: rawTools
+        val intentFiltered: List<LlmTool> = toolCoordinator?.filterToolsForIntent(userPrompt, rawTools) ?: rawTools
+        val tools: List<LlmTool> = applyTwoTierToolFiltering(intentFiltered, session)
 
         val promptMode = PromptTemplateRegistry.resolvePromptMode(
             isLocalProvider = isOnDevice,

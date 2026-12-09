@@ -23,6 +23,7 @@ import com.reveila.tools.profile.UserProfileStore
 import com.reveila.tools.profile.UserProfileTool
 import com.reveila.tools.secrets.SecretManagerTool
 import com.reveila.ai.forge.PluginForgeService
+import com.reveila.tools.discovery.ToolDiscoveryTool
 import com.reveila.tools.forge.PluginForgeTool
 import com.reveila.tools.tasks.TaskSchedulerTool
 import com.reveila.tools.terminal.Terminal
@@ -48,6 +49,10 @@ class ReveilaToolCoordinator(
     private val autonomousAgentProvider: () -> AutonomousAgent? = { null },
     private val multimodalOrchestratorProvider: () -> MultimodalOrchestrator? = { null },
     private val pluginForgeProvider: () -> PluginForgeService? = { null },
+    private val metadataRegistryProvider: () -> MetadataRegistry? = { null },
+    private val dynamicToolProvider: () -> DynamicToolProvider? = { null },
+    private val selfImproveEnabledProvider: () -> Boolean = { false },
+    private val discoveryDefaultLimitProvider: () -> Int = { 5 },
     private val tenantIdProvider: () -> String = { AgentInstruction.DEFAULT_TENANT_ID },
     private val auditLogger: (action: String, details: String) -> Unit = { _, _ -> }
 ) {
@@ -87,6 +92,25 @@ class ReveilaToolCoordinator(
     private var pausedBrowserContinuation: PausedBrowserContinuation? = null
     private var activeSessionContext: Pair<String, String> = "main-space" to "default-session"
     private var activeIdentityContext: Pair<String, String> = tenantIdProvider() to "local-user"
+    private val hydratedToolsBySession = mutableMapOf<String, MutableSet<String>>()
+
+    fun hydrateToolsForSession(sessionId: String, toolNames: Collection<String>) {
+        if (sessionId.isBlank() || toolNames.isEmpty()) return
+        lock.withLock {
+            hydratedToolsBySession.getOrPut(sessionId) { linkedSetOf() }.addAll(toolNames)
+        }
+    }
+
+    fun getHydratedToolsForSession(sessionId: String): Set<String> {
+        if (sessionId.isBlank()) return emptySet()
+        return lock.withLock {
+            hydratedToolsBySession[sessionId]?.toSet() ?: emptySet()
+        }
+    }
+
+    fun clearHydratedToolsForSession(sessionId: String) {
+        lock.withLock { hydratedToolsBySession.remove(sessionId) }
+    }
 
     val workflowPlanStore: WorkflowPlanStore = WorkflowPlanStore(systemHome)
     val userProfileStore: UserProfileStore = UserProfileStore(systemHome)
@@ -269,9 +293,18 @@ class ReveilaToolCoordinator(
     val pluginForgeTool = PluginForgeTool(
         forgeServiceProvider = pluginForgeProvider
     )
+    val toolDiscoveryTool = ToolDiscoveryTool(
+        metadataRegistryProvider = metadataRegistryProvider,
+        dynamicToolProvider = dynamicToolProvider,
+        allLocalToolsProvider = { getAllLlmTools() },
+        selfImproveEnabledProvider = selfImproveEnabledProvider,
+        defaultLimitProvider = discoveryDefaultLimitProvider,
+        onToolsHydrated = { names -> hydrateToolsForSession(activeSessionContext.second, names) }
+    )
 
     private val toolsByName: MutableMap<String, ReveilaTool> by lazy {
         linkedMapOf(
+            toolDiscoveryTool.getName() to toolDiscoveryTool,
             virtualBrowserTool.getName() to virtualBrowserTool,
             workflowPlanTool.getName() to workflowPlanTool,
             userProfileTool.getName() to userProfileTool,

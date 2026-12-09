@@ -29,4 +29,9 @@
 - **Decision:** Implemented a 6-gate guarded Plugin Forge (`PluginForgePolicy`, `PluginCodeAuditor`, in-process JDK `PlatformPluginCompiler`, `PluginForgeService`, `PluginForgeTool`, `Reveila.hotLoadLocalPlugin`, `/api/forge/**` REST endpoints, and Aegin `PluginForgeSettingsCard`), disabled by default via `ai.self.improve.enabled=false` and `ai.self.improve.mode=USER_APPROVAL` in `reveila.properties`.
 - **Reference:** `memory-bank/ADR/0030 Self-Improving Plugin Forge.md`
 
+## 2026-12-09 — Two-Tier Lazy Tool Discovery (`get_tools_for` Meta-Tool)
+- **Context:** As Reveila's public plugin/tool pool and AI-forged plugins grow to hundreds or thousands of tools, injecting all tool schemas upfront bloats prompts and degrades tool selection.
+- **Decision:** Keep initial AI context bounded to a configurable core pinned set (`ai.tools.core.pinned`) plus a meta-discovery tool `get_tools_for(task, category, limit)` (`ToolDiscoveryTool`) that performs hybrid semantic (`DynamicToolProvider`) + keyword (`MetadataRegistry`) retrieval, dynamically hydrates matched tools into the active `AgentSession` for subsequent turns, and guides the AI to `plugin_forge(action='howto')` when no tool matches and self-improvement is enabled.
+- **Reference:** `memory-bank/ADR/0017 Tool RAG.md`, `memory-bank/ADR/0030 Self-Improving Plugin Forge.md`
+
 

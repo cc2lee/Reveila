@@ -157,4 +157,11 @@ object Constants {
     const val AI_SELF_IMPROVE_MODE_USER_APPROVAL = "USER_APPROVAL"
     const val AI_SELF_IMPROVE_MODE_AUTONOMOUS = "AUTONOMOUS"
     const val AI_SELF_IMPROVE_MODE_PROMPT_ONLY = "PROMPT_ONLY"
+
+    // Two-Tier Lazy Tool Discovery (get_tools_for meta-tool)
+    const val AI_TOOLS_LAZY_DISCOVERY_ENABLED = "ai.tools.lazy.discovery.enabled"
+    const val AI_TOOLS_CORE_PINNED = "ai.tools.core.pinned"
+    const val AI_TOOLS_DISCOVERY_DEFAULT_LIMIT = "ai.tools.discovery.default.limit"
+    const val DEFAULT_CORE_PINNED_TOOLS =
+        "knowledge_vault,virtual_browser,manage_instructions,task_scheduler,workflow_plan,user_profile"
 }
