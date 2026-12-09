@@ -1,5 +1,9 @@
 # Reveila Plugin Forge — AI Authoring Contract
 
+## 0. When to Use `plugin_forge` (Java) vs. `manage_tasks` (`DECLARATIVE` / `HYBRID`)
+- **Prefer `manage_tasks` (`executionMode="DECLARATIVE"` or `"HYBRID"`, `steps=[...]`)** for scheduled workflows, API fetches, JSON/CSV/regex/math transforms, threshold alerts, or chaining existing tools — it requires zero compilation and runs on Mobile, Desktop, and Server.
+- **Use `plugin_forge(action="forge")` (compiled Java)** only on JVM Desktop/Server when a reusable custom capability (complex algorithms, intricate parsing/formatting, stateful utilities) cannot be expressed cleanly with declarative step ops.
+
 Follow these exact rules when creating a Reveila plugin via `plugin_forge(action="forge")`:
 
 ## 1. Java Source Rules

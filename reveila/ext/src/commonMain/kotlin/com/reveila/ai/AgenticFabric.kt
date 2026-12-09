@@ -382,10 +382,13 @@ open class AgenticFabric : SystemComponent() {
             val leaderUrl = props?.getProperty(Constants.CLUSTER_LEADER_URL)?.trim().orEmpty()
             if (standalone || leaderUrl.isEmpty()) return null
         }
+        val preferenceRule =
+            "Prefer manage_tasks(executionMode='DECLARATIVE' or 'HYBRID', steps=[...]) for scheduled workflows, API/JSON/CSV/regex/math/threshold pipelines, or chaining existing tools. " +
+                "Use plugin_forge (compiled Java) only when a reusable custom capability exceeds declarative step ops."
         return if (policy.autonomousNeedEnabled && policy.mode != com.reveila.ai.forge.PluginForgeMode.PROMPT_ONLY) {
-            "Self-Improving Plugin Forge is enabled: you can call plugin_forge(action='howto') then plugin_forge(action='forge') to build and hot-load new Reveila plugins when requested by the user or when no existing tool can solve a task."
+            "Self-Improving Plugin Forge is enabled: $preferenceRule Call plugin_forge(action='howto') then plugin_forge(action='forge') to build and hot-load new Java plugins when requested by the user or when no existing tool can solve a task."
         } else {
-            "Self-Improving Plugin Forge is enabled: when the user asks to create a new plugin or capability, call plugin_forge(action='howto') first to get the coding contract, then plugin_forge(action='forge')."
+            "Self-Improving Plugin Forge is enabled: $preferenceRule When the user asks to create a new Java plugin/capability, call plugin_forge(action='howto') first to get the coding contract, then plugin_forge(action='forge')."
         }
     }
 
