@@ -1,14 +1,34 @@
 package com.reveila.spring.model.jpa;
 
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.userdetails.UserDetails;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.reveila.spring.security.ReveilaUserPrincipal;
 import jakarta.persistence.*;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.userdetails.UserDetails;
+
 import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.UUID;
 
 @Entity
-@Table(name = "users")
-public class User implements UserDetails {
+@Table(
+    name = "users",
+    uniqueConstraints = {
+        @UniqueConstraint(
+            name = "uk_users_sso_identity",
+            columnNames = {"auth_provider", "issuer", "external_subject"}
+        )
+    }
+)
+public class User implements UserDetails, ReveilaUserPrincipal {
+
+    public static final String PROVIDER_LOCAL = "LOCAL";
+    public static final String PROVIDER_OAUTH2 = "OAUTH2";
+    public static final String PROVIDER_SAML2 = "SAML2";
+    public static final String PROVIDER_LDAP = "LDAP";
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -17,59 +37,84 @@ public class User implements UserDetails {
     @Column(nullable = false, unique = true)
     private String username;
 
-    @Column(nullable = false)
+    /**
+     * BCrypt password hash for LOCAL users. Null for SSO-provisioned shadow users
+     * (OAuth2/OIDC, SAML2, Active Directory / LDAP).
+     */
+    @JsonIgnore
+    @Column(nullable = true)
     private String password;
+
+    @Column(name = "auth_provider", nullable = false, length = 32)
+    private String authProvider = PROVIDER_LOCAL;
+
+    @Column(name = "issuer", length = 512)
+    private String issuer;
+
+    @Column(name = "external_subject", length = 512)
+    private String externalSubject;
+
+    @Column(name = "email", length = 255)
+    private String email;
+
+    @Column(name = "display_name", length = 255)
+    private String displayName;
 
     private boolean enabled = true;
 
     private String s3FolderId;
 
-    // @ManyToOne: Many users belong to one organization.
-
-    // By default, @ManyToOne is optional (optional = true). This means a user can
-    // exist in the database without an organization.
-    // If every user MUST belong to an org: Change it to @ManyToOne(fetch =
-    // FetchType.LAZY, optional = false). This helps the Hibernate query optimizer
-    // and adds a NOT NULL constraint to the database schema.
-
-    // fetch = FetchType.LAZY: Load organization data only when accessed.
-    // @JoinColumn(name = "org_id"): Specify the column to join on (the physical
-    // column in the users table is named org_id).
-
-    // By default, @ManyToOne is Eager in JPA, setting it to LAZY (fetch = FetchType.LAZY) 
-    // can help performance in the User class to prevent unnecessary database hits.
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "org_id")
     private Organization org;
 
-    public Organization getOrg() {
-        return org;
-    }
-
-    public void setOrg(Organization org) {
-        this.org = org;
-    }
-
-    // Transient or Persistent authorities (depending on your Role strategy)
-    @Transient
-    private Collection<? extends GrantedAuthority> authorities;
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "user_roles", joinColumns = @JoinColumn(name = "user_id"))
+    @Column(name = "role", nullable = false, length = 64)
+    private Set<String> roles = new LinkedHashSet<>();
 
     // 1. Mandatory No-Args Constructor for Hibernate
     public User() {
     }
 
-    // 2. Business Constructor
+    // 2. Business Constructor (backward-compatible)
     public User(String username, String password, Collection<? extends GrantedAuthority> authorities) {
         this.username = username;
         this.password = password;
-        this.authorities = authorities;
+        this.authProvider = PROVIDER_LOCAL;
+        if (authorities != null) {
+            for (GrantedAuthority authority : authorities) {
+                if (authority != null && authority.getAuthority() != null && !authority.getAuthority().isBlank()) {
+                    this.roles.add(normalizeRole(authority.getAuthority()));
+                }
+            }
+        }
+    }
+
+    public static String normalizeRole(String rawRole) {
+        String trimmed = rawRole.trim().toUpperCase();
+        return trimmed.startsWith("ROLE_") ? trimmed : "ROLE_" + trimmed;
+    }
+
+    // --- ReveilaUserPrincipal ---
+
+    @Override
+    @JsonIgnore
+    public User getReveilaUser() {
+        return this;
     }
 
     // --- UserDetails Interface Implementation ---
 
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        return authorities;
+        if (roles == null || roles.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return roles.stream()
+                .map(User::normalizeRole)
+                .map(SimpleGrantedAuthority::new)
+                .toList();
     }
 
     @Override
@@ -77,9 +122,17 @@ public class User implements UserDetails {
         return password;
     }
 
+    public void setPassword(String password) {
+        this.password = password;
+    }
+
     @Override
     public String getUsername() {
         return username;
+    }
+
+    public void setUsername(String username) {
+        this.username = username;
     }
 
     @Override
@@ -91,7 +144,6 @@ public class User implements UserDetails {
         this.enabled = enabled;
     }
 
-    // Standard defaults for security (can be backed by DB columns if needed)
     @Override
     public boolean isAccountNonExpired() {
         return true;
@@ -113,7 +165,82 @@ public class User implements UserDetails {
         return id;
     }
 
+    public void setId(UUID id) {
+        this.id = id;
+    }
+
+    public String getAuthProvider() {
+        return authProvider;
+    }
+
+    public void setAuthProvider(String authProvider) {
+        this.authProvider = (authProvider == null || authProvider.isBlank()) ? PROVIDER_LOCAL : authProvider.trim().toUpperCase();
+    }
+
+    public String getIssuer() {
+        return issuer;
+    }
+
+    public void setIssuer(String issuer) {
+        this.issuer = issuer;
+    }
+
+    public String getExternalSubject() {
+        return externalSubject;
+    }
+
+    public void setExternalSubject(String externalSubject) {
+        this.externalSubject = externalSubject;
+    }
+
+    public String getEmail() {
+        return email;
+    }
+
+    public void setEmail(String email) {
+        this.email = email;
+    }
+
+    public String getDisplayName() {
+        return displayName;
+    }
+
+    public void setDisplayName(String displayName) {
+        this.displayName = displayName;
+    }
+
     public String getS3FolderId() {
         return s3FolderId;
+    }
+
+    public void setS3FolderId(String s3FolderId) {
+        this.s3FolderId = s3FolderId;
+    }
+
+    public Organization getOrg() {
+        return org;
+    }
+
+    public void setOrg(Organization org) {
+        this.org = org;
+    }
+
+    public Set<String> getRoles() {
+        return roles;
+    }
+
+    public void setRoles(Collection<String> newRoles) {
+        this.roles.clear();
+        if (newRoles != null) {
+            for (String role : newRoles) {
+                if (role != null && !role.isBlank()) {
+                    this.roles.add(normalizeRole(role));
+                }
+            }
+        }
+    }
+
+    public boolean isLocalAccount() {
+        return PROVIDER_LOCAL.equalsIgnoreCase(this.authProvider);
     }
 }

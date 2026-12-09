@@ -32,6 +32,10 @@ dependencies {
     //implementation(libs.aws.sdk.lambda)
 
     api("org.springframework.boot:spring-boot-starter-security") // 'api' makes it visible to consumers
+    implementation("org.springframework.boot:spring-boot-starter-oauth2-client")
+    implementation("org.springframework.boot:spring-boot-starter-oauth2-resource-server")
+    implementation("org.springframework.security:spring-security-saml2-service-provider")
+    implementation("org.springframework.security:spring-security-ldap")
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-aop")
     implementation("org.springframework.boot:spring-boot-starter-mail")

@@ -29,17 +29,25 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -340,7 +348,9 @@ enum class AeginIconType {
 }
 
 /**
- * Crisp geometric vector icons drawn on Canvas so Aegin never relies on external icon font artifacts.
+ * Crisp geometric vector icons rasterized into a cached offscreen [ImageBitmap] via software
+ * [CanvasDrawScope] so Aegin never relies on external icon fonts and avoids hardware-accelerated
+ * Skia OpenGL/Vulkan stroked-path mask corruption on Android devices and emulators.
  */
 @Composable
 fun AeginVectorIcon(
@@ -349,11 +359,42 @@ fun AeginVectorIcon(
     size: Dp = 18.dp,
     strokeWidth: Dp = 1.8.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = strokeWidth.toPx()
-        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val pxSize = with(density) { ceil(size.toPx()).toInt().coerceAtLeast(1) }
+    val swPx = with(density) { strokeWidth.toPx() }
+
+    val iconBitmap = remember(type, tint, pxSize, swPx, layoutDirection) {
+        val bitmap = ImageBitmap(pxSize, pxSize, ImageBitmapConfig.Argb8888)
+        val canvas = ComposeCanvas(bitmap)
+        CanvasDrawScope().draw(
+            density = density,
+            layoutDirection = layoutDirection,
+            canvas = canvas,
+            size = Size(pxSize.toFloat(), pxSize.toFloat())
+        ) {
+            drawAeginVectorIcon(type = type, tint = tint, sw = swPx)
+        }
+        bitmap
+    }
+
+    Image(
+        bitmap = iconBitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        filterQuality = FilterQuality.High,
+        modifier = Modifier.size(size)
+    )
+}
+
+private fun DrawScope.drawAeginVectorIcon(
+    type: AeginIconType,
+    tint: Color,
+    sw: Float
+) {
+    val w = this.size.width
+    val h = this.size.height
+    val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
         when (type) {
             AeginIconType.CHAT -> {
@@ -733,5 +774,4 @@ fun AeginVectorIcon(
                 drawCircle(tint, radius = leafR, center = right, style = stroke)
             }
         }
-    }
 }

@@ -3,12 +3,11 @@ package com.reveila.spring.repository.jpa;
 import java.util.List;
 
 import org.springframework.boot.CommandLineRunner;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.reveila.spring.config.ReveilaAuthProperties;
 import com.reveila.spring.model.jpa.User;
 
 @Component
@@ -16,25 +15,40 @@ public class DataInitializer implements CommandLineRunner {
 
     private final UserRepository repo;
     private final PasswordEncoder passwordEncoder;
+    private final ReveilaAuthProperties authProperties;
 
-    public DataInitializer(UserRepository repo, PasswordEncoder passwordEncoder) {
+    public DataInitializer(
+            UserRepository repo,
+            PasswordEncoder passwordEncoder,
+            ReveilaAuthProperties authProperties
+    ) {
         this.repo = repo;
         this.passwordEncoder = passwordEncoder;
+        this.authProperties = authProperties;
     }
 
     @Override
     @Transactional
     public void run(String... args) {
+        if (!authProperties.isLocalEnabled()) {
+            return;
+        }
         if (repo.count() == 0) {
-            // 1. Create permissions
-            List<GrantedAuthority> auths = AuthorityUtils.createAuthorityList("ROLE_ADMIN");
+            String username = authProperties.getBootstrapAdminUsername();
+            String password = authProperties.getBootstrapAdminPassword();
+            if (username == null || username.isBlank() || password == null || password.isBlank()) {
+                return;
+            }
 
-            // 2. Instantiate admin user
-            User admin = new User("admin", passwordEncoder.encode("admin123"), auths);
+            User admin = new User();
+            admin.setUsername(username.trim());
+            admin.setPassword(passwordEncoder.encode(password));
+            admin.setAuthProvider(User.PROVIDER_LOCAL);
+            admin.setDisplayName("Administrator");
+            admin.setRoles(List.of("ROLE_ADMIN"));
             admin.setEnabled(true);
 
-            // 3. Persist admin user
-            repo.store(admin);
+            repo.save(admin);
         }
     }
 }
