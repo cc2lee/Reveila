@@ -510,6 +510,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val prompt = (initialTaskDef["prompt"] as? String) ?: ""
 
         try {
+            // Stage 0: Declarative / Hybrid Step Execution (Zero-LLM deterministic path for DECLARATIVE tasks;
+            // works identically on Standalone Mobile, Desktop, and Server)
+            val execMode = DeclarativeTaskInterpreter.ExecutionMode.parse(initialTaskDef["executionMode"] as? String)
+            @Suppress("UNCHECKED_CAST")
+            val declarativeSteps = (initialTaskDef["steps"] as? List<*>)
+                ?.mapNotNull { it as? Map<String, Any?> }
+                .orEmpty()
+            if ((execMode == DeclarativeTaskInterpreter.ExecutionMode.DECLARATIVE ||
+                    execMode == DeclarativeTaskInterpreter.ExecutionMode.HYBRID) &&
+                declarativeSteps.isNotEmpty()
+            ) {
+                executeDeclarativeTaskInsideSandbox(filePath, initialTaskDef, sandbox, execMode, declarativeSteps)
+                return
+            }
+
             // Stage 1: 3-Tier TaskRouter Resolution (1. Explicit executionTarget override -> 2. Static intent registry -> 3. Local SLM GBNF Preprocessor)
             val factory = resolveLlmFactory()
             val localProvider = factory?.getProvider("On-Device Model")
@@ -1474,6 +1489,108 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         existing["sourceUrl"] = cleaned
         fs.writeText(filePath, JsonUtil.toPrettyJsonString(existing), append = false)
         recordAuditLog("TASK_SOURCE_URL_UPDATED", "Updated sourceUrl for task [$taskId] to '${cleaned.ifBlank { "default" }}'")
+        return JsonUtil.toJsonString(existing)
+    }
+
+    private fun executeDeclarativeTaskInsideSandbox(
+        filePath: String,
+        initialTaskDef: MutableMap<String, Any?>,
+        sandbox: TaskExecutionSandbox,
+        mode: DeclarativeTaskInterpreter.ExecutionMode,
+        steps: List<Map<String, Any?>>
+    ) {
+        val fs = PlatformFileSystem()
+        val taskId = sandbox.taskId
+        val title = sandbox.title
+        val fabric = resolveFabric()
+        val coordinator = fabric?.getToolCoordinator()
+
+        val result = DeclarativeTaskInterpreter.execute(
+            steps = steps,
+            mode = mode,
+            initialVars = mapOf(
+                "taskId" to taskId,
+                "title" to title,
+                "prompt" to (initialTaskDef["prompt"]?.toString() ?: "")
+            ),
+            httpGetHandler = { url ->
+                val http = try {
+                    val p = context?.getProxy("HttpClientService")
+                    (p?.getInstance() as? com.reveila.service.HttpClientService)
+                        ?: p as? com.reveila.service.HttpClientService
+                } catch (_: Exception) {
+                    null
+                }
+                http?.invokeRest(url, "GET") ?: throw IllegalStateException("HttpClientService is not available.")
+            },
+            toolInvoker = { toolName, toolArgs ->
+                val tool = coordinator?.getTool(toolName)
+                    ?: throw IllegalArgumentException("Tool '$toolName' is not registered.")
+                tool.execute(toolArgs)
+            },
+            llmInvoker = { stepPrompt ->
+                val resp = fabric?.askAgent(stepPrompt, "task-$taskId", null)
+                resp?.get("answer")?.toString()
+                    ?: resp?.get("response")?.toString()
+                    ?: ""
+            },
+            onStepProgress = { idx, op ->
+                sandbox.currentStep = "Step $idx/$steps.size ($op)"
+            }
+        )
+
+        val latestDef = try {
+            JsonUtil.parseJsonStringToMap(fs.readText(filePath)).toMutableMap<String, Any?>()
+        } catch (_: Exception) {
+            initialTaskDef
+        }
+        latestDef["lastRunAt"] = PlatformSystem.currentTimeMillis()
+        latestDef["sandboxId"] = ""
+        latestDef["executionMode"] = mode.name
+        latestDef["lastStepsExecuted"] = result.stepsExecuted
+        latestDef["lastLlmStepsExecuted"] = result.llmStepsExecuted
+
+        if (result.ok) {
+            sandbox.markCompleted(result.output)
+            latestDef["status"] = "ACTIVE"
+            latestDef["currentStep"] = if (result.shortCircuited) "Short-circuited" else "Completed (${result.stepsExecuted} steps)"
+            latestDef["lastResult"] = result.output
+            fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
+            recordAuditLog(
+                "TASK_DECLARATIVE_COMPLETED",
+                "Task [$taskId] ($title) completed in ${mode.name} mode (steps=${result.stepsExecuted}, llmSteps=${result.llmStepsExecuted})."
+            )
+            if (!result.shortCircuited) {
+                emitTaskNotification(taskId = taskId, title = title, status = "SUCCESS", summary = result.output)
+            }
+        } else {
+            val errMsg = result.error ?: "Declarative execution failed."
+            sandbox.markFailed(errMsg)
+            latestDef["status"] = "ACTIVE"
+            latestDef["currentStep"] = errMsg
+            latestDef["lastResult"] = "⚠️ $errMsg"
+            fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
+            recordAuditLog("TASK_DECLARATIVE_FAILED", "Task [$taskId] ($title): $errMsg")
+            emitTaskNotification(taskId = taskId, title = title, status = "FAILED", summary = errMsg)
+        }
+    }
+
+    /**
+     * Attaches or updates a deterministic `DECLARATIVE` or `HYBRID` step plan on an existing task
+     * (crystallizing natural-language intent into repeatable zero-LLM steps).
+     */
+    open fun attachDeclarativeSteps(
+        taskId: String,
+        executionMode: String,
+        steps: List<Map<String, Any?>>
+    ): String {
+        val (filePath, existing) = findTaskFile(taskId)
+            ?: return """{"error":"Task not found: $taskId"}"""
+        val mode = DeclarativeTaskInterpreter.ExecutionMode.parse(executionMode)
+        existing["executionMode"] = mode.name
+        existing["steps"] = steps
+        PlatformFileSystem().writeText(filePath, JsonUtil.toPrettyJsonString(existing), append = false)
+        recordAuditLog("TASK_CRYSTALLIZED", "Task [$taskId] set to ${mode.name} with ${steps.size} declarative step(s).")
         return JsonUtil.toJsonString(existing)
     }
 

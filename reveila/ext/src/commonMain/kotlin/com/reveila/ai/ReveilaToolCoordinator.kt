@@ -336,6 +336,8 @@ class ReveilaToolCoordinator(
 
     fun getToolNames(): Set<String> = toolsByName.keys
 
+    fun getTool(name: String): ReveilaTool? = toolsByName[name]
+
     fun isRegisteredTool(pluginId: String): Boolean {
         val norm = normalizeToolName(pluginId)
         return toolsByName.containsKey(norm)

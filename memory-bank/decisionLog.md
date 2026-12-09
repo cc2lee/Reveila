@@ -34,4 +34,9 @@
 - **Decision:** Keep initial AI context bounded to a configurable core pinned set (`ai.tools.core.pinned`) plus a meta-discovery tool `get_tools_for(task, category, limit)` (`ToolDiscoveryTool`) that performs hybrid semantic (`DynamicToolProvider`) + keyword (`MetadataRegistry`) retrieval, dynamically hydrates matched tools into the active `AgentSession` for subsequent turns, and guides the AI to `plugin_forge(action='howto')` when no tool matches and self-improvement is enabled.
 - **Reference:** `memory-bank/ADR/0017 Tool RAG.md`, `memory-bank/ADR/0030 Self-Improving Plugin Forge.md`
 
+## 2026-12-09 — Hybrid Declarative / Interpreted Task Execution (`DECLARATIVE` & `HYBRID`)
+- **Context:** Prompt-only recurring tasks incur LLM token cost on every run and can vary across executions, while Mobile Standalone cannot compile Java plugins.
+- **Decision:** Extended `tasks/*.json` with optional `executionMode` (`AI_INTERPRETED` | `DECLARATIVE` | `HYBRID`) and `steps[]` executed by a pure-Kotlin KMP `DeclarativeTaskInterpreter` (`set`, `template`, `regex_extract/replace`, `json_extract`, `csv_parse`, `math`, `condition` short-circuiting, `http_get`, `call_tool`, and `HYBRID`-only `llm_step`), wired into `AutonomousAgent` and `TaskSchedulerTool` (`create_task` + `set_steps`/`crystallize`). Runs 100% offline across Android, iOS, Desktop, and Server with zero LLM cost for deterministic steps.
+- **Reference:** `reveila/ext/src/commonMain/kotlin/com/reveila/ai/DeclarativeTaskInterpreter.kt`
+
 

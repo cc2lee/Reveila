@@ -23,9 +23,9 @@ class TaskSchedulerTool(
     override fun getName(): String = "manage_tasks"
 
     override fun getDescription(): String =
-        "Create, schedule, list, pause, resume, run, or cancel recurring autonomous tasks and exact date/time reminders. " +
-            "Actions: create_reminder, create_task, list, pause, resume, cancel, run_now. " +
-            "For reminders or exact dates, pass scheduledAt (ISO-8601 e.g. '2026-12-03T14:30:00') or delayMinutes."
+        "Create, schedule, crystallize into deterministic steps, list, pause, resume, run, or cancel recurring autonomous tasks and exact date/time reminders. " +
+            "Actions: create_reminder, create_task, set_steps, list, pause, resume, cancel, run_now. " +
+            "Optional executionMode ('AI_INTERPRETED' | 'DECLARATIVE' | 'HYBRID') and steps[] enable deterministic zero-LLM task execution across Mobile, Desktop, and Server."
 
     override fun execute(args: Map<String, Any?>): String {
         val agent = autonomousAgentProvider()
@@ -116,15 +116,40 @@ class TaskSchedulerTool(
                         tenantId = tenantId,
                         userId = userId
                     )
-                    val created = JsonUtil.parseJsonStringToMap(createdJson)
+                    val created = JsonUtil.parseJsonStringToMap(createdJson).toMutableMap()
+                    val taskId = created["taskId"]?.toString().orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    val steps = (args["steps"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> }.orEmpty()
+                    val requestedMode = (args["executionMode"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    if (taskId.isNotEmpty() && steps.isNotEmpty()) {
+                        val mode = requestedMode ?: "DECLARATIVE"
+                        val updatedJson = agent.attachDeclarativeSteps(taskId, mode, steps)
+                        created.putAll(JsonUtil.parseJsonStringToMap(updatedJson))
+                    }
                     JsonUtil.toJsonString(
                         mapOf(
                             "ok" to true,
                             "action" to "task_created",
                             "task" to created,
-                            "message" to "Scheduled task '${created["title"]}' (${created["frequency"]})."
+                            "message" to "Scheduled task '${created["title"]}' (${created["frequency"]}, mode=${created["executionMode"] ?: "AI_INTERPRETED"})."
                         )
                     )
+                }
+
+                "set_steps", "crystallize" -> {
+                    val taskId = (args["taskId"] ?: args["id"])?.toString()?.trim().orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    val steps = (args["steps"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> }.orEmpty()
+                    if (taskId.isEmpty() || steps.isEmpty()) {
+                        return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "Both 'taskId' and non-empty 'steps' array are required."))
+                    }
+                    val mode = (args["executionMode"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "DECLARATIVE"
+                    val updatedJson = agent.attachDeclarativeSteps(taskId, mode, steps)
+                    JsonUtil.toJsonString(mapOf(
+                        "ok" to true,
+                        "action" to "task_crystallized",
+                        "task" to JsonUtil.parseJsonStringToMap(updatedJson)
+                    ))
                 }
 
                 "list", "get", "show", "all" -> {
