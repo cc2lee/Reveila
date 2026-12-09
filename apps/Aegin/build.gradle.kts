@@ -314,7 +314,7 @@ compose.desktop {
             packageVersion = "1.0.0"
             description = "Aegin Sovereign AI Multiplatform Client"
             vendor = "Reveila"
-            modules("java.base", "java.desktop", "java.logging", "java.xml", "jdk.unsupported")
+            modules("java.base", "java.desktop", "java.logging", "java.xml", "jdk.unsupported", "jdk.compiler")
             windows {
                 iconFile.set(project.file("src/desktopMain/resources/aegin_icon.ico"))
             }
