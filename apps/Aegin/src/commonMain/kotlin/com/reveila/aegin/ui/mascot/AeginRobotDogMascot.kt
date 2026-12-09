@@ -482,7 +482,11 @@ private fun downscaleProgressivelyForDisplay(
     source: ImageBitmap,
     targetDisplayPx: Int
 ): ImageBitmap {
-    val desiredPx = (targetDisplayPx * 2).coerceIn(64, maxOf(source.width, source.height))
+    val maxSourceDim = maxOf(source.width, source.height)
+    if (maxSourceDim <= 64) {
+        return source
+    }
+    val desiredPx = (targetDisplayPx * 2).coerceIn(64, maxSourceDim)
     if (source.width <= desiredPx && source.height <= desiredPx) {
         return source
     }

@@ -1243,7 +1243,7 @@ fun HomeScreen(
         }
         engineReady = true
 
-        val setupDone = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val setupDone = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             AeginBridge.getStorageItem("reveila_setup_completed")
         }
         if (setupDone != "true") {

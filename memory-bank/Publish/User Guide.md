@@ -27,7 +27,7 @@ Reveila uses one unified engine across all setups—start small and grow anytime
 * **Default behavior:** `system.standalone=true` (zero LAN broadcasts, zero open ports—safe on public Wi-Fi).
 * **Setup:**
   1. Launch the **Aegin** app (Desktop or Android).
-  2. Open **Settings → Configure AI Providers** to set up an **On-Device Model** (offline GGUF), a **Self-Hosted** model (LAN/VPN/Tailscale server like Ollama or LM Studio), or a **Cloud** provider (**OpenAI**, **Google Gemini**, **DeepSeek**, **Qwen**, or any custom OpenAI-compatible API).
+  2. Open **Settings → Configure AI Providers** to set up an **On-Device Model** (choose from the built-in GGUF catalog or paste any custom Hugging Face / `.gguf` URL), a **Self-Hosted** model (LAN/VPN/Tailscale server like Ollama, LM Studio, or `llama-server`), or a **Cloud** provider (**OpenAI**, **Google Gemini**, **DeepSeek**, **Qwen**, or any custom OpenAI-compatible API).
   3. Start chatting in the **Assistant** tab (default mode is **Auto**).
 
 ### Option B: Multi-Device Cluster (Desktop / Home Lab / Cloud VM Lead + Mobile Edge)
@@ -87,11 +87,89 @@ Reveila uses one unified engine across all setups—start small and grow anytime
    * **Desktop:** Tap **Leave Cluster** to stop the embedded HTTP listener and return to `system.standalone=true`.
 
 ### Option C: 24/7 Headless Server (Home Lab, Cloud VM, or Enterprise Fleet)
-* **Best for:** Always-on availability, public HTTPS webhooks (WhatsApp/Teams/Slack), multi-user/multi-tenant teams, and PostgreSQL storage.
-* Configure `system-home/standard/configs/reveila.properties` and launch via Docker (`system-home/standard/infrastructure/docker-compose.standalone.yml`) or Spring Boot (`:spring:core:bootJar`).
+* **Best for:** Always-on availability, public HTTPS webhooks (WhatsApp/Teams/Slack), multi-user/multi-tenant teams, PostgreSQL storage, and serving the bundled **Aegin Web UI** directly from a browser.
 
-#### Cluster Configuration Reference (`configs/reveila.properties`)
-When Cluster Mode is enabled, Aegin manages these keys automatically:
+#### Prerequisites
+* **Java 21+** (JRE or JDK, e.g., Eclipse Temurin 21)
+* **PostgreSQL 16** (or use the bundled `system-home/standard/bin/reveila-up.sh` / Docker Compose in `system-home/standard/infrastructure/`)
+
+#### Step 1: Build or Copy Deployment Files
+Build the all-inclusive fat JAR (includes Reveila Core/Ext/RT, Spring Boot, and the bundled Aegin WasmJS Web UI):
+```bash
+./gradlew :spring:core:bootJar
+# Optional: skip the Web UI for a faster server-only build
+./gradlew :spring:core:bootJar -PskipWebUi=true
+```
+Create a deployment directory on the target server (e.g., `/opt/reveila`) and copy:
+* `system-home/standard/libs/reveila-suite-fat.jar` → `/opt/reveila/libs/reveila-suite-fat.jar`
+* `system-home/standard/configs/` → `/opt/reveila/configs/`
+* `system-home/standard/models/manifest.json` → `/opt/reveila/models/manifest.json`
+* *(Optional)* `system-home/standard/bin/` and `system-home/standard/infrastructure/` if using the included startup or PostgreSQL Docker Compose scripts.
+
+#### Step 2: Configure `reveila.properties` & Database Credentials
+Edit `/opt/reveila/configs/reveila.properties`:
+```properties
+node.runtime=server
+platform=java
+REVEILA_DB_HOST=localhost
+REVEILA_DB_NAME=reveila_db
+```
+Export your PostgreSQL credentials in your shell or systemd service unit:
+```bash
+export REVEILA_DB_USERNAME=admin
+export REVEILA_DB_PASSWORD=your_secure_password
+```
+
+#### Step 3: Launch the Server
+```bash
+# Linux / macOS
+java -Xms512m -Xmx2g \
+  -Dsystem.home=/opt/reveila \
+  -jar /opt/reveila/libs/reveila-suite-fat.jar
+```
+```powershell
+# Windows
+java -Xms512m -Xmx2g -Dsystem.home=C:\reveila -jar C:\reveila\libs\reveila-suite-fat.jar
+```
+* **Aegin Web UI:** `http://<server-ip>:8080/`
+* **Health Check:** `http://<server-ip>:8080/actuator/health`
+* **Custom Port:** Append `--server.port=9090` to the `java -jar` command.
+* **Docker Alternative:** Launch via `system-home/standard/infrastructure/docker-compose.standalone.yml`.
+
+#### Running Local Models on a Headless Server (e.g., Qwen 4 `Qwen4-35B-A3B`)
+Because the headless server is a pure JVM process (it does not bundle a native `llama-server` binary), run **`llama-server`** alongside it as a local inference sidecar on `127.0.0.1:8888`.
+
+1. **Download the Runtime (`llama-server`) & GGUF Model:**
+   * **Runtime:** Download the latest prebuilt archive for your OS/GPU (CUDA for NVIDIA, Vulkan, Metal for macOS, or CPU) from [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases). Ensure the build supports `qwen4_moe` and `--lazy-mode`.
+   * **Model Weights (GGUF):** Download a quantized GGUF (not raw BF16 Safetensors) and place it in `/opt/reveila/models/`:
+     * **Recommended (`Q4_K_M`, ~37.3 GB):** `https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/resolve/main/Qwen4-35B-A3B-Q4_K_M.gguf?download=true`
+     * **Smaller Alternative (`UD-IQ4_XS`, ~33 GB):** from `unsloth/Qwen4-35B-A3B-GGUF`
+   * **Hardware Target:** 32–48 GB system RAM + 24 GB VRAM (or Apple Silicon 32–48 GB+ unified memory) and fast NVMe SSD for engram offloading.
+2. **Start `llama-server`:**
+   ```bash
+   ./llama-server \
+     -m /opt/reveila/models/Qwen4-35B-A3B-Q4_K_M.gguf \
+     --host 127.0.0.1 \
+     --port 8888 \
+     --lazy-mode auto \
+     -ngl 99 \
+     -c 16384 \
+     --parallel 1
+   ```
+   * `--lazy-mode auto` keeps Qwen 4's ~20B N-gram embedding table (engram) on SSD and loads entries on demand, substantially reducing RAM/VRAM usage.
+   * `-ngl 99` offloads model layers to GPU (omit or lower for CPU-only or partial offload).
+3. **Connect Reveila to `llama-server`:**
+   Configure via the Aegin Web UI (**Settings → AI Models**) or `/opt/reveila/configs/settings/llm.json`:
+   * **Recommended — Self-Hosted OpenAI-Compatible Provider** *(lets `llama-server` apply Qwen 4's native chat template & tool calling)*:
+     * **Type:** `Self-Hosted` | **Provider:** `OpenAI`
+     * **Endpoint:** `http://127.0.0.1:8888/v1/chat/completions`
+     * **Model:** `Qwen4-35B-A3B-Q4_K_M.gguf`
+     * Set `"ai.worker.llm"` to this provider's name (or `"Auto"`).
+   * **Alternative — Built-in `On-Device Model` Entry:**
+     * `configs/settings/llm.json` already points `"On-Device Model"` to `http://127.0.0.1:8888/completion`. Update `"Model"` to `"Qwen4-35B-A3B-Q4_K_M.gguf"` and `"ai.worker.llm"` to `"On-Device Model"`.
+
+### Cluster Configuration Reference (`configs/reveila.properties`)
+When Cluster Mode (Option B or Option C as Lead) is enabled, Aegin manages these keys automatically:
 
 | Property | Desktop / Server Lead | Mobile Citizen (`EDGE_CLIENT`) |
 | :--- | :--- | :--- |
@@ -122,7 +200,7 @@ Tap the **Model Pill** in the top-left corner of the Assistant screen to switch 
 * **Custom Capabilities & Hosting Type (`Settings → Configure AI Providers`):**
   * Toggle any off-device provider between **Cloud** and **Self-Hosted** right at the top of the edit form.
   * Cloud providers come with all **6 built-in capabilities** enabled by default, and you can add **custom capabilities** (e.g., `"Video Generation"`) via **`+ Add Custom Capability`** so specialized models are automatically matched when you ask for those tasks.
-  * When switching **On-Device** GGUF models, choose whether to delete or keep previously downloaded `.gguf` files to manage storage.
+  * When switching **On-Device** GGUF models, choose whether to delete or keep previously downloaded `.gguf` files to manage storage, or expand **➕ Download Custom GGUF (Hugging Face / URL)** to download any new `.gguf` model directly by URL or `owner/repo/file.gguf` path.
 
 ### Organizing with Spaces
 * Create Spaces for different areas of your life or work (e.g., *Work*, *Health*, *Taxes*).
@@ -314,3 +392,4 @@ Point your app's webhook/bot configuration to your Reveila Lead Node's HTTPS URL
 | **Mobile isn't syncing instructions with Desktop** | Confirm both devices use the same `tenantId` & `userId`, `system.standalone=false`, matching `cluster.secret`, and that the Lead Node is reachable on Wi-Fi or Tailscale. |
 | **WhatsApp webhook verification fails (403)** | Ensure the WhatsApp Verify Token configured in **Settings → Channels** (Personal) or `channels.whatsapp.verify.token` in `reveila.properties` (Enterprise) matches the Verify Token in the Meta App Dashboard. |
 | **Outbound Teams/Slack/WhatsApp alert didn't arrive** | **Personal:** Open **Settings → Channels & Notifications**, confirm the channel is toggled **Enabled**, check Minimum Severity, and click **Test Connection**.<br>**Enterprise:** Verify `"Enabled": true` in `channels.json`, check `Min.Severity`, and confirm the referenced `REF:<KEY>` exists in `SecretManager`. |
+| **Headless `llama-server` fails to load Qwen 4 or runs out of RAM** | Update `llama-server` to a recent `ggml-org/llama.cpp` release with `qwen4_moe` support and pass `--lazy-mode auto` so the 20B engram table stays on SSD instead of filling RAM/VRAM. |

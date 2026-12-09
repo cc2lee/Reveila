@@ -1,97 +1,144 @@
 package com.reveila.aegin.bridge
 
+import kotlinx.coroutines.await
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.js.JsString
+import kotlin.js.Promise
 
+private fun jsFetchGet(url: String): Promise<JsString> = js(
+    """
+    fetch(url, { method: 'GET', credentials: 'same-origin' })
+      .then(function(res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.text();
+      })
+    """
+)
+
+private fun jsFetchPostJson(url: String, body: String): Promise<JsString> = js(
+    """
+    fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: body
+    }).then(function(res) {
+      if (!res.ok) {
+        return res.text().then(function(t) { throw new Error('HTTP ' + res.status + ': ' + t); });
+      }
+      return res.text();
+    })
+    """
+)
+
+private fun jsLocalStorageGet(key: String): String? = js(
+    """
+    (function() {
+      try { return window.localStorage.getItem(key); } catch (e) { return null; }
+    })()
+    """
+)
+
+private fun jsLocalStorageSet(key: String, value: String): Unit = js(
+    """
+    (function() {
+      try { window.localStorage.setItem(key, value); } catch (e) {}
+    })()
+    """
+)
+
+private fun jsLocalStorageClear(): Unit = js(
+    """
+    (function() {
+      try { window.localStorage.clear(); } catch (e) {}
+    })()
+    """
+)
+
+private fun jsEncodeUriComponent(value: String): String = js("encodeURIComponent(value)")
+
+/**
+ * WasmJS Web UI bridge connected directly to the hosting Reveila Spring Boot headless server
+ * via same-origin `/api/components/{component}/invoke` and `/api/local-models/` endpoints.
+ */
 actual object PlatformEngineBridge {
+    private const val API_VERSION = "1.0.0"
+
     private val modelDownloadState = MutableStateFlow(LocalModelDownloadState())
     private val memoryStorage = mutableMapOf<String, String>()
-    private var initialized = false
-    private var suspended = false
-    private var docCount = 1
-    private var chunkCount = 3
-    private var llmSettingsJson = """
-        {
-          "ai.worker.llm": "On-Device Model",
-          "ai.governance.llm": "On-Device Model"
-        }
-    """.trimIndent()
+
+    private suspend fun httpGet(path: String): String =
+        jsFetchGet(path).await<JsString>().toString()
+
+    private suspend fun httpPostJson(path: String, jsonBody: String): String =
+        jsFetchPostJson(path, jsonBody).await<JsString>().toString()
 
     actual suspend fun startService(systemHome: String?): Boolean {
-        initialized = true
-        return true
+        return try {
+            val status = getEngineStatus()
+            status.initialized
+        } catch (_: Exception) {
+            true
+        }
     }
 
     actual suspend fun getEngineStatus(): EngineStatus {
-        initialized = true
-        return EngineStatus(
-            initialized = true,
-            status = "ONLINE",
-            platform = "Web (WasmJS)",
-            storageMountPath = "indexeddb://reveila-aegin/vault"
-        )
+        return try {
+            val raw = httpGet("/api/local-models/status")
+            AeginBridge.json.decodeFromString(EngineStatus.serializer(), raw)
+        } catch (_: Exception) {
+            EngineStatus(
+                initialized = true,
+                status = "ONLINE",
+                platform = "Headless Server (Web)",
+                storageMountPath = ""
+            )
+        }
     }
 
     actual suspend fun getDeviceCapabilities(): DeviceCapabilityReport {
-        return DeviceCapabilityReport(
-            totalRamGb = 4.0,
-            availableRamGb = 2.0,
-            isLowMemory = false,
-            freeDiskGb = 4.0,
-            hasEnoughStorage = true,
-            cpuAbi = "wasm32",
-            supportsSimdDotProd = true,
-            supportsFp16 = false,
-            supportsVulkanCompute = false,
-            hardwareTier = "ENTRY TIER (WebGPU / Wasm)",
-            recommendedModel = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-            recommendedModelSizeMb = 491,
-            canRunLocalGguf = true,
-            modelsStagingPath = "indexeddb://reveila-aegin/models",
-            stagedModels = emptyList(),
-            statusSummary = "Browser sandbox detected. Cloud or lightweight 0.5B/1.5B WebGPU model recommended."
-        )
+        return try {
+            val raw = httpGet("/api/local-models/capabilities")
+            AeginBridge.json.decodeFromString(DeviceCapabilityReport.serializer(), raw)
+        } catch (e: Exception) {
+            DeviceCapabilityReport(
+                hardwareTier = "HEADLESS SERVER",
+                recommendedModel = ModelTierCatalog.MODEL_7B,
+                canRunLocalGguf = false,
+                statusSummary = "Unable to query server capabilities (${e.message ?: "offline"})."
+            )
+        }
     }
 
     actual suspend fun invoke(component: String, method: String, params: List<String>): String {
-        return when (component) {
-            "OrchestrationService" -> when (method) {
-                "isRunning" -> initialized.toString()
-                "isSuspended" -> suspended.toString()
-                "toggleSuspend" -> {
-                    suspended = params.firstOrNull()?.toBoolean() ?: false
-                    suspended.toString()
-                }
-                "triggerVaultScan" -> "true"
-                "resetApplication" -> {
-                    clearStorage()
-                    "true"
-                }
-                else -> "true"
-            }
-            "LlmProviderFactory" -> when (method) {
-                "getSettings" -> llmSettingsJson
-                "setSettings", "saveSettings" -> {
-                    if (params.size > 1) llmSettingsJson = params[1]
-                    "true"
-                }
-                "testProviderConfigJson" -> """{"ok":true,"message":"Verified (simulated Web bridge).","fingerprint":"web-verified"}"""
-                else -> "{}"
-            }
-            "AgenticFabric" -> {
-                val prompt = params.firstOrNull() ?: ""
-                val sessionId = params.getOrNull(1)?.ifBlank { null } ?: "web-session-1"
-                """{"answer":"Sovereign Web Agent Response: Processed \"$prompt\" against local Reference Documents ($chunkCount vector chunks).","sessionId":"$sessionId"}"""
-            }
-            else -> "{}"
+        val payload = buildJsonObject {
+            put("version", API_VERSION)
+            put("methodName", method)
+            put("args", JsonArray(params.map { JsonPrimitive(it) }))
+        }.toString()
+        return try {
+            httpPostJson("/api/components/${jsEncodeUriComponent(component)}/invoke", payload)
+        } catch (e: Exception) {
+            ""
         }
     }
 
     actual suspend fun getBiometricSupportStatus(): BiometricSupportStatus =
-        BiometricSupportStatus(isSupported = false, reason = "Not supported in browser mode.")
+        BiometricSupportStatus(isSupported = false, reason = "Biometric unlock is not available in browser mode.")
 
     actual suspend fun authenticateBiometric(): Boolean = false
 
@@ -100,8 +147,12 @@ actual object PlatformEngineBridge {
     }
 
     actual suspend fun triggerEmergencyStop(): Boolean {
-        initialized = false
-        return true
+        return try {
+            invoke("OrchestrationService", "toggleSuspend", listOf("true"))
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     actual suspend fun setVaultFolder(folderPath: String, focusKeywords: String): VaultScanResult {
@@ -117,13 +168,10 @@ actual object PlatformEngineBridge {
         )
     }
 
-    actual suspend fun ensureVaultDirectory(folderPath: String): String {
-        return folderPath.ifBlank { "Documents/Reveila" }
-    }
+    actual suspend fun ensureVaultDirectory(folderPath: String): String =
+        folderPath.ifBlank { "Documents/Reveila" }
 
-    actual suspend fun listVaultDirectories(parentPath: String): List<String> {
-        return listOf("Reveila", "Notes", "Research")
-    }
+    actual suspend fun listVaultDirectories(parentPath: String): List<String> = emptyList()
 
     actual suspend fun createVaultDirectory(parentPath: String, newFolderName: String): String {
         val cleanName = newFolderName.trim().ifBlank { "Reveila" }
@@ -134,41 +182,54 @@ actual object PlatformEngineBridge {
     actual suspend fun pickSystemFolder(): String? = null
 
     actual suspend fun importFilesToVault(): VaultImportResult =
-        VaultImportResult(importedCount = 0, message = "File import is not supported in browser mode.")
+        VaultImportResult(importedCount = 0, message = "Place files in the server's ReveilaVault folder to index them.")
 
     actual suspend fun scanVault(): VaultScanResult {
-        docCount = 1
-        chunkCount = 3
-        return VaultScanResult(
-            folder = getVaultFolder().folder,
-            filesScanned = docCount,
-            entitiesFound = 4,
-            chunkCount = chunkCount,
-            status = "SUCCESS"
-        )
+        return try {
+            invoke("OrchestrationService", "triggerVaultScan", emptyList())
+            val stats = getVaultStats()
+            VaultScanResult(
+                folder = stats.folder,
+                filesScanned = stats.documentCount,
+                entitiesFound = 0,
+                chunkCount = stats.chunkCount,
+                status = "SUCCESS"
+            )
+        } catch (_: Exception) {
+            VaultScanResult(folder = getVaultFolder().folder, filesScanned = 0, entitiesFound = 0, status = "ERROR")
+        }
     }
 
     actual suspend fun getVaultStats(): VaultStats {
-        return VaultStats(
-            documentCount = docCount,
-            chunkCount = chunkCount,
-            folder = getVaultFolder().folder
-        )
+        return try {
+            val raw = invoke("KnowledgeVault", "getStats", emptyList())
+            val obj = AeginBridge.json.parseToJsonElement(raw).jsonObject
+            VaultStats(
+                documentCount = obj["documentCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+                chunkCount = obj["chunkCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+                folder = getVaultFolder().folder
+            )
+        } catch (_: Exception) {
+            VaultStats(folder = getVaultFolder().folder)
+        }
     }
 
-    actual fun getStorageItem(key: String): String? = memoryStorage[key]
+    actual fun getStorageItem(key: String): String? =
+        jsLocalStorageGet(key) ?: memoryStorage[key]
 
     actual fun setStorageItem(key: String, value: String) {
         memoryStorage[key] = value
+        jsLocalStorageSet(key, value)
     }
 
     actual fun clearStorage() {
         memoryStorage.clear()
+        jsLocalStorageClear()
     }
 
     actual suspend fun factoryResetEnvironment(): Pair<Boolean, String> {
         clearStorage()
-        return true to "Browser session and storage cleared."
+        return true to "Browser session preferences cleared."
     }
 
     actual suspend fun verifyModelPreflight(modelSizeBytes: Long): PreflightCheckResult {
@@ -181,25 +242,110 @@ actual object PlatformEngineBridge {
         )
     }
 
-    actual suspend fun getLocalModelCatalog(): List<LocalModelManifestEntry> = emptyList()
-
-    actual suspend fun checkLocalModelAvailability(modelName: String): LocalModelCheckResult {
-        val target = modelName.ifBlank { ModelTierCatalog.MODEL_0_5B }
-        return LocalModelCheckResult(
-            modelName = target,
-            existsLocally = false,
-            downloadUrl = ""
-        )
+    actual suspend fun getLocalModelCatalog(): List<LocalModelManifestEntry> {
+        return try {
+            val raw = httpGet("/api/local-models/catalog")
+            AeginBridge.json.decodeFromString(ListSerializer(LocalModelManifestEntry.serializer()), raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
-    actual suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean): Boolean = false
+    actual suspend fun checkLocalModelAvailability(modelName: String): LocalModelCheckResult {
+        return try {
+            val q = if (modelName.isNotBlank()) "?model=${jsEncodeUriComponent(modelName)}" else ""
+            val raw = httpGet("/api/local-models/check$q")
+            AeginBridge.json.decodeFromString(LocalModelCheckResult.serializer(), raw)
+        } catch (_: Exception) {
+            LocalModelCheckResult(modelName = modelName.ifBlank { ModelTierCatalog.MODEL_7B })
+        }
+    }
 
-    actual suspend fun downloadCustomLocalModel(urlOrRepoPath: String, deleteExistingModels: Boolean): Boolean = false
+    actual suspend fun downloadLocalModel(modelName: String, deleteExistingModels: Boolean): Boolean {
+        return try {
+            val body = buildJsonObject {
+                put("modelName", modelName)
+                put("deleteExistingModels", deleteExistingModels)
+            }.toString()
+            val startRaw = httpPostJson("/api/local-models/download", body)
+            val started = AeginBridge.json.parseToJsonElement(startRaw).jsonObject["started"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (!started) {
+                refreshDownloadStateOnce()
+                return false
+            }
+            pollDownloadUntilTerminal()
+        } catch (e: Exception) {
+            modelDownloadState.value = LocalModelDownloadState(
+                status = "FAILED",
+                modelName = modelName,
+                message = e.message ?: "Failed to start server model download."
+            )
+            false
+        }
+    }
+
+    actual suspend fun downloadCustomLocalModel(urlOrRepoPath: String, deleteExistingModels: Boolean): Boolean {
+        val spec = AeginBridge.parseCustomGgufUrl(urlOrRepoPath) ?: return false
+        return try {
+            val body = buildJsonObject {
+                put("url", spec.downloadUrl)
+                put("filename", spec.filename)
+                put("deleteExistingModels", deleteExistingModels)
+            }.toString()
+            val startRaw = httpPostJson("/api/local-models/download-custom", body)
+            val started = AeginBridge.json.parseToJsonElement(startRaw).jsonObject["started"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (!started) {
+                refreshDownloadStateOnce()
+                return false
+            }
+            pollDownloadUntilTerminal()
+        } catch (e: Exception) {
+            modelDownloadState.value = LocalModelDownloadState(
+                status = "FAILED",
+                modelName = spec.filename,
+                message = e.message ?: "Failed to start custom GGUF download."
+            )
+            false
+        }
+    }
+
+    private suspend fun refreshDownloadStateOnce(): LocalModelDownloadState {
+        return try {
+            val raw = httpGet("/api/local-models/download-state")
+            val state = AeginBridge.json.decodeFromString(LocalModelDownloadState.serializer(), raw)
+            modelDownloadState.value = state
+            state
+        } catch (_: Exception) {
+            modelDownloadState.value
+        }
+    }
+
+    private suspend fun pollDownloadUntilTerminal(): Boolean {
+        while (true) {
+            val state = refreshDownloadStateOnce()
+            when (state.status) {
+                "COMPLETED" -> return true
+                "FAILED", "CANCELLED", "PAUSED" -> return false
+                else -> delay(600)
+            }
+        }
+    }
 
     actual suspend fun pauseLocalModelDownload(modelName: String) {
+        try {
+            httpPostJson("/api/local-models/pause", "{}")
+            refreshDownloadStateOnce()
+        } catch (_: Exception) {
+        }
     }
 
     actual suspend fun cancelLocalModelDownload(modelName: String) {
+        try {
+            val body = buildJsonObject { put("modelName", modelName) }.toString()
+            httpPostJson("/api/local-models/cancel", body)
+            refreshDownloadStateOnce()
+        } catch (_: Exception) {
+        }
     }
 
     actual fun observeLocalModelDownloadState(): StateFlow<LocalModelDownloadState> =
@@ -213,11 +359,27 @@ actual object PlatformEngineBridge {
         spaceId: String?,
         spaceName: String?
     ): Flow<String> = flow {
-        if (!spaceId.isNullOrBlank()) {
-            emit(invoke("AgenticFabric", "askAgentInSpace", listOf(prompt, spaceId, spaceName ?: "", sessionId ?: "", prevSummary ?: "", assistantMode ?: "")))
-        } else {
-            emit(invoke("AgenticFabric", "askAgent", listOf(prompt, sessionId ?: "", prevSummary ?: "")))
+        val wantsLocal = assistantMode.equals("local", ignoreCase = true) ||
+            assistantMode.equals("On-Device Model", ignoreCase = true) ||
+            (assistantMode.isNullOrBlank() && getStorageItem("selected_llm_mode").equals("local", ignoreCase = true))
+        if (wantsLocal) {
+            try {
+                httpPostJson("/api/local-models/ensure-ready", "{}")
+            } catch (_: Exception) {
+            }
         }
+        val raw = if (!spaceId.isNullOrBlank()) {
+            invoke(
+                "AgenticFabric",
+                "askAgentInSpace",
+                listOf(prompt, spaceId, spaceName ?: "", sessionId ?: "", prevSummary ?: "", assistantMode ?: "")
+            )
+        } else if (!assistantMode.isNullOrBlank()) {
+            invoke("AgenticFabric", "askAgentWithMode", listOf(prompt, sessionId ?: "", prevSummary ?: "", assistantMode))
+        } else {
+            invoke("AgenticFabric", "askAgent", listOf(prompt, sessionId ?: "", prevSummary ?: ""))
+        }
+        emit(raw)
     }
 
     actual suspend fun releaseLocalModel() {
@@ -228,7 +390,27 @@ actual object PlatformEngineBridge {
     actual suspend fun pairWithDesktop(pairingPayloadOrUrl: String, clusterSecret: String): PairedClusterStatus = PairedClusterStatus()
     actual suspend fun disablePairedClusterMode(): PairedClusterStatus = PairedClusterStatus()
     actual suspend fun discoverLanDesktopLeads(): List<String> = emptyList()
-    actual suspend fun installLocalRuntime(): Pair<Boolean, String> = false to "Local runtime is not supported in Web."
-    actual suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp> = emptyList()
+
+    actual suspend fun installLocalRuntime(): Pair<Boolean, String> {
+        return try {
+            val raw = httpPostJson("/api/local-models/install-runtime", "{}")
+            val obj = AeginBridge.json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: ""
+            ok to msg
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to install llama-server on host.")
+        }
+    }
+
+    actual suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp> {
+        return try {
+            val raw = httpGet("/api/local-models/detected-apps")
+            AeginBridge.json.decodeFromString(ListSerializer(DetectedLocalLlmApp.serializer()), raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     actual fun cancelActiveInference() {}
 }
