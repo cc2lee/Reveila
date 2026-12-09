@@ -138,4 +138,26 @@ class PluginForgeServiceTest {
         assertFalse(denied.ok)
         assertTrue(denied.message.contains("Autonomous", ignoreCase = true))
     }
+
+    @Test
+    fun pluginForgeTool_returnsHowToAndAttachesHowToOnFailure() = withTempDir { tempDir ->
+        val (svc, _) = createService(tempDir, mapOf(
+            Constants.AI_SELF_IMPROVE_ENABLED to "true",
+            Constants.AI_SELF_IMPROVE_MODE to Constants.AI_SELF_IMPROVE_MODE_USER_APPROVAL
+        ))
+        val tool = com.reveila.tools.forge.PluginForgeTool { svc }
+
+        val howtoJson = tool.execute(mapOf("action" to "howto"))
+        assertTrue(howtoJson.contains("\"ok\":true") || howtoJson.contains("\"ok\": true"))
+        assertTrue(howtoJson.contains("com.reveila.forged"))
+
+        // Bad source (missing package) should fail audit and auto-attach howto for self-healing
+        val failJson = tool.execute(mapOf(
+            "action" to "forge",
+            "pluginId" to "BrokenPlugin",
+            "sourceCode" to "public class BrokenPlugin {}"
+        ))
+        assertTrue(failJson.contains("\"ok\":false") || failJson.contains("\"ok\": false"))
+        assertTrue(failJson.contains("\"howto\""))
+    }
 }

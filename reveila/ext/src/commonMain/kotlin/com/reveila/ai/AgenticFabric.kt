@@ -353,12 +353,24 @@ open class AgenticFabric : SystemComponent() {
             isOnDevice = isOnDevice,
             isSmallLocal = isSmallLocal
         )
+        val forgeHint = resolvePluginForgeHint()
         val parts = listOfNotNull(
             baseConstraint?.trim()?.takeIf { it.isNotEmpty() },
             platformStyle,
+            forgeHint,
             standing?.trim()?.takeIf { it.isNotEmpty() }
         )
         return if (parts.isEmpty()) null else parts.joinToString("\n\n")
+    }
+
+    private fun resolvePluginForgeHint(): String? {
+        val policy = com.reveila.ai.forge.PluginForgePolicy.fromProperties(context?.properties)
+        if (!policy.enabled) return null
+        return if (policy.autonomousNeedEnabled && policy.mode != com.reveila.ai.forge.PluginForgeMode.PROMPT_ONLY) {
+            "Self-Improving Plugin Forge is enabled: you can call plugin_forge(action='howto') then plugin_forge(action='forge') to build and hot-load new Reveila plugins when requested by the user or when no existing tool can solve a task."
+        } else {
+            "Self-Improving Plugin Forge is enabled: when the user asks to create a new plugin or capability, call plugin_forge(action='howto') first to get the coding contract, then plugin_forge(action='forge')."
+        }
     }
 
     @kotlin.jvm.JvmOverloads

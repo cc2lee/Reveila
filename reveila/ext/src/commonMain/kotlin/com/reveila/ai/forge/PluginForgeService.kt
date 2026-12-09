@@ -36,6 +36,31 @@ open class PluginForgeService : SystemComponent() {
         return PluginForgePolicy.fromProperties(context?.properties)
     }
 
+    open fun getAuthoringHowTo(): String {
+        val sysHome = context?.properties?.getProperty(Constants.SYSTEM_HOME)
+        if (!sysHome.isNullOrBlank()) {
+            val path = "$sysHome/${Constants.CONFIGS_DIR_NAME}/templates/prompts/plugin-forge-howto.md"
+            if (fs.exists(path)) {
+                return try {
+                    fs.readText(path)
+                } catch (_: Exception) {
+                    DEFAULT_HOWTO
+                }
+            }
+        }
+        return DEFAULT_HOWTO
+    }
+
+    companion object {
+        private val DEFAULT_HOWTO = """
+            Reveila Plugin Forge Contract:
+            - Package MUST be 'package com.reveila.forged;' (or subpackage).
+            - Public class matching pluginId with a public no-arg constructor and public methods using simple JDK 21 types only (no third-party Maven imports).
+            - Prohibited APIs: Runtime.getRuntime(), ProcessBuilder, System.exit(), Unsafe, setAccessible(true), MethodHandles.privateLookupIn, System.load/loadLibrary, URLClassLoader, defineClass, ScriptEngineManager, Files.delete.
+            - Provide: pluginId, displayName, description, className, sourceCode, methods[], smokeTestMethod, smokeTestArgs[].
+        """.trimIndent()
+    }
+
     open fun getStatus(): Map<String, Any?> {
         val policy = currentPolicy()
         val pending = recordsById.values.count { it.status == ForgeSubmissionStatus.PENDING_APPROVAL }

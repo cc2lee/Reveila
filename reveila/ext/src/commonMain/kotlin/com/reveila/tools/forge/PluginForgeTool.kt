@@ -17,7 +17,8 @@ class PluginForgeTool(
 
     override fun getDescription(): String =
         "Self-improving plugin forge: create, security-audit, compile, smoke-test, and hot-load new Java " +
-            "Reveila plugins at runtime (package com.reveila.forged). Actions: status, forge, list, pending, uninstall. " +
+            "Reveila plugins at runtime (package com.reveila.forged). Actions: howto, status, forge, list, pending, uninstall. " +
+            "Always call action='howto' first to retrieve the Java coding contract before calling action='forge'. " +
             "Requires ai.self.improve.enabled=true in reveila.properties."
 
     @Suppress("UNCHECKED_CAST")
@@ -33,6 +34,11 @@ class PluginForgeTool(
 
         return try {
             when (action) {
+                "howto", "guide", "template" -> JsonUtil.toJsonString(mapOf(
+                    "ok" to true,
+                    "howto" to svc.getAuthoringHowTo(),
+                    "policy" to svc.currentPolicy().toMap()
+                ))
                 "status" -> JsonUtil.toJsonString(mapOf("ok" to true) + svc.getStatus())
                 "list" -> JsonUtil.toJsonString(mapOf("ok" to true, "plugins" to svc.listForgedPlugins()))
                 "pending" -> JsonUtil.toJsonString(mapOf("ok" to true, "pending" to svc.listPendingApprovals()))
@@ -77,11 +83,17 @@ class PluginForgeTool(
                         smokeTestMethod = smokeMethod,
                         smokeTestArgs = smokeArgs
                     )
-                    JsonUtil.toJsonString(res)
+                    // On audit/compile failure, attach the authoring contract so the LLM self-heals on retry #1
+                    val enriched = if (res["ok"] == false) {
+                        LinkedHashMap(res).apply { put("howto", svc.getAuthoringHowTo()) }
+                    } else {
+                        res
+                    }
+                    JsonUtil.toJsonString(enriched)
                 }
                 else -> JsonUtil.toJsonString(mapOf(
                     "ok" to false,
-                    "error" to "Unsupported plugin_forge action '$action'. Use: status, forge, list, pending, uninstall."
+                    "error" to "Unsupported plugin_forge action '$action'. Use: howto, status, forge, list, pending, uninstall."
                 ))
             }
         } catch (e: Exception) {
