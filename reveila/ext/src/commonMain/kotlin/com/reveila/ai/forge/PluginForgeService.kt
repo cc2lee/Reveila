@@ -61,18 +61,34 @@ open class PluginForgeService : SystemComponent() {
         """.trimIndent()
     }
 
+    open fun isStandaloneMobileBlocked(): Boolean {
+        if (PlatformPluginCompiler.isCompilationSupported()) return false
+        val props = context?.properties
+        val standalone = props?.getProperty(Constants.STANDALONE_MODE, "true")
+            ?.equals("true", ignoreCase = true) ?: true
+        val leaderUrl = props?.getProperty(Constants.CLUSTER_LEADER_URL)?.trim().orEmpty()
+        return standalone || leaderUrl.isEmpty()
+    }
+
     open fun getStatus(): Map<String, Any?> {
         val policy = currentPolicy()
+        val standaloneMobileBlocked = isStandaloneMobileBlocked()
         val pending = recordsById.values.count { it.status == ForgeSubmissionStatus.PENDING_APPROVAL }
         val active = recordsById.values.count { it.status == ForgeSubmissionStatus.ACTIVE }
         return linkedMapOf(
-            "enabled" to policy.enabled,
+            "enabled" to (policy.enabled && !standaloneMobileBlocked),
             "mode" to policy.mode.name,
             "autonomousNeedEnabled" to policy.autonomousNeedEnabled,
             "maxCompileRetries" to policy.maxCompileRetries,
             "maxPlugins" to policy.maxPlugins,
             "clusterPublish" to policy.clusterPublish,
             "compilerSupported" to PlatformPluginCompiler.isCompilationSupported(),
+            "standaloneMobileBlocked" to standaloneMobileBlocked,
+            "blockedReason" to if (standaloneMobileBlocked) {
+                "Unavailable in Mobile Standalone mode (no local JDK compiler). Pair with a Reveila Desktop or Server Lead Node to enable AI Plugin Forging."
+            } else {
+                ""
+            },
             "pendingCount" to pending,
             "activeCount" to active
         )
@@ -149,6 +165,16 @@ open class PluginForgeService : SystemComponent() {
         smokeTestArgs: List<Any?> = emptyList()
     ): PluginForgeResult {
         val policy = currentPolicy()
+
+        // Gate 0: Block on Mobile Standalone (no local JDK compiler and no paired Desktop/Server Lead Node)
+        if (isStandaloneMobileBlocked()) {
+            return PluginForgeResult(
+                ok = false,
+                status = ForgeSubmissionStatus.FAILED,
+                pluginId = pluginId,
+                message = "Self-Improving Plugin Forge is blocked in Mobile Standalone mode. Pair with a Reveila Desktop or Server Lead Node in Settings -> Cluster & Node Connection."
+            )
+        }
 
         // Gate 1: Toggle & policy enforcement
         val (allowed, denyReason) = policy.canForge(isAutonomousTrigger)

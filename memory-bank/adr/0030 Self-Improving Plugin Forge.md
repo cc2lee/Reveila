@@ -44,7 +44,18 @@ ai.self.improve.cluster.publish=false
 
 ---
 
-## 3. AI Context & Prompting Guidance ("How-To" Template Strategy)
+## 3. Platform Support Matrix (Server, Desktop, Mobile)
+
+| Edition / Target | Standalone Forging & Hot-Load | Runtime Behavior |
+| :--- | :--- | :--- |
+| **Server Edition** (`:server:ktor` / `:spring:core`, JVM JDK 21) | **Supported (100% Native)** | Compiles in-process via `ToolProvider.getSystemJavaCompiler()`, packages `.jar`, runs isolated smoke tests, hot-loads via `Reveila.hotLoadLocalPlugin(...)`, and optionally broadcasts to Cluster Workers (`ai.self.improve.cluster.publish=true`). |
+| **Desktop Edition** (`Aegin Desktop`, JVM) | **Supported (100% Native\*)** | Runs the identical JVM `PlatformPluginCompiler` and `PluginForgeService` locally without requiring a server. *\*Packaged desktop distributions must include the `jdk.compiler` module (`javac`) in the bundled runtime image.* |
+| **Mobile Paired** (`Aegin Android` / `iOS` paired to a Cluster Lead) | **Delegated to Lead Node** | Mobile does not compile Java locally; forging and execution are delegated over Cluster RPC to the paired Desktop or Server Lead Node. |
+| **Mobile Standalone** (`Aegin Android` / `iOS` with `system.standalone=true` or no Lead URL) | **Explicitly Blocked** | Neither Android ART nor iOS ships `javac` (and iOS App Store policy prohibits dynamic executable bytecode loading). Blocked at **Gate 0** in `PluginForgeService.isStandaloneMobileBlocked()`, omitted from `AgenticFabric` prompts, and disabled in Aegin Settings (`PluginForgeSettingsCard`) with instructions to pair with a Desktop or Server Lead Node. |
+
+---
+
+## 4. AI Context & Prompting Guidance ("How-To" Template Strategy)
 
 To ensure LLMs reliably produce clean, compliant Java plugins **without wasting context tokens on every normal chat turn**:
 - **Conditional, Just-in-Time Injection (Zero Token Waste When Disabled or Idle):**

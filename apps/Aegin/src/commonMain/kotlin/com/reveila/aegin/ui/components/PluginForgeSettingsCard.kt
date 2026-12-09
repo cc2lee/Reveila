@@ -79,7 +79,8 @@ fun PluginForgeSettingsCard(
                     )
                 }
                 Switch(
-                    checked = status.enabled,
+                    checked = status.enabled && !status.standaloneMobileBlocked,
+                    enabled = !status.standaloneMobileBlocked,
                     onCheckedChange = { checked ->
                         scope.launch {
                             status = AeginBridge.updatePluginForgeSettings(
@@ -92,7 +93,17 @@ fun PluginForgeSettingsCard(
                 )
             }
 
-            if (status.enabled) {
+            if (status.standaloneMobileBlocked) {
+                Text(
+                    text = status.blockedReason.ifBlank {
+                        "Unavailable in Mobile Standalone mode. Pair with a Reveila Desktop or Server Lead Node in Settings -> Cluster & Node Connection to enable AI Plugin Forging."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            if (status.enabled && !status.standaloneMobileBlocked) {
                 Text(
                     text = "Approval Mode",
                     style = MaterialTheme.typography.labelMedium,

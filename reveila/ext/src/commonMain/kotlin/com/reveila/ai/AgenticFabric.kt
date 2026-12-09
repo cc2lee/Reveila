@@ -373,8 +373,15 @@ open class AgenticFabric : SystemComponent() {
     }
 
     private fun resolvePluginForgeHint(): String? {
-        val policy = com.reveila.ai.forge.PluginForgePolicy.fromProperties(context?.properties)
+        val props = context?.properties
+        val policy = com.reveila.ai.forge.PluginForgePolicy.fromProperties(props)
         if (!policy.enabled) return null
+        if (!com.reveila.ai.forge.PlatformPluginCompiler.isCompilationSupported()) {
+            val standalone = props?.getProperty(Constants.STANDALONE_MODE, "true")
+                ?.equals("true", ignoreCase = true) ?: true
+            val leaderUrl = props?.getProperty(Constants.CLUSTER_LEADER_URL)?.trim().orEmpty()
+            if (standalone || leaderUrl.isEmpty()) return null
+        }
         return if (policy.autonomousNeedEnabled && policy.mode != com.reveila.ai.forge.PluginForgeMode.PROMPT_ONLY) {
             "Self-Improving Plugin Forge is enabled: you can call plugin_forge(action='howto') then plugin_forge(action='forge') to build and hot-load new Reveila plugins when requested by the user or when no existing tool can solve a task."
         } else {

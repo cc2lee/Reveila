@@ -2524,6 +2524,8 @@ object AeginBridge {
         val mode: String = "USER_APPROVAL",
         val autonomousNeedEnabled: Boolean = false,
         val compilerSupported: Boolean = false,
+        val standaloneMobileBlocked: Boolean = false,
+        val blockedReason: String = "",
         val pendingCount: Int = 0,
         val activeCount: Int = 0
     )
@@ -2546,6 +2548,8 @@ object AeginBridge {
                 mode = obj["mode"]?.jsonPrimitive?.contentOrNull ?: "USER_APPROVAL",
                 autonomousNeedEnabled = obj["autonomousNeedEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
                 compilerSupported = obj["compilerSupported"]?.jsonPrimitive?.booleanOrNull ?: false,
+                standaloneMobileBlocked = obj["standaloneMobileBlocked"]?.jsonPrimitive?.booleanOrNull ?: false,
+                blockedReason = obj["blockedReason"]?.jsonPrimitive?.contentOrNull ?: "",
                 pendingCount = obj["pendingCount"]?.jsonPrimitive?.intOrNull ?: 0,
                 activeCount = obj["activeCount"]?.jsonPrimitive?.intOrNull ?: 0
             )
