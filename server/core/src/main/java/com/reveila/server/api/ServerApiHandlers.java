@@ -791,6 +791,63 @@ public class ServerApiHandlers {
     }
 
     // =========================================================================
+    // 10. Self-Improving Plugin Forge (/api/forge/**)
+    // =========================================================================
+
+    public ApiResult getForgeStatus() {
+        return invokeForgeMethod("getStatus");
+    }
+
+    public ApiResult updateForgeSettings(Map<String, Object> body) {
+        boolean enabled = body != null && Boolean.TRUE.equals(body.get("enabled"));
+        String mode = body != null && body.get("mode") != null ? String.valueOf(body.get("mode")) : "USER_APPROVAL";
+        boolean autoNeed = body != null && Boolean.TRUE.equals(body.get("autonomousNeedEnabled"));
+        return invokeForgeMethod("updateSettings", enabled, mode, autoNeed);
+    }
+
+    public ApiResult listPendingForgedPlugins() {
+        return invokeForgeMethod("listPendingApprovals");
+    }
+
+    public ApiResult listForgedPlugins() {
+        return invokeForgeMethod("listForgedPlugins");
+    }
+
+    public ApiResult getForgedPluginDetail(String pluginId) {
+        return invokeForgeMethod("getForgedPluginDetail", pluginId);
+    }
+
+    public ApiResult approveForgedPlugin(String pluginId) {
+        return invokeForgeMethod("approvePlugin", pluginId);
+    }
+
+    public ApiResult rejectForgedPlugin(String pluginId, String reason) {
+        return invokeForgeMethod("rejectPlugin", pluginId, reason != null ? reason : "Rejected by user");
+    }
+
+    public ApiResult uninstallForgedPlugin(String pluginId) {
+        return invokeForgeMethod("uninstallForgedPlugin", pluginId);
+    }
+
+    private ApiResult invokeForgeMethod(String methodName, Object... args) {
+        try {
+            Subject subject = new Subject();
+            subject.getPrincipals().add(new RolePrincipal("admin"));
+            subject.getPrincipals().add(new RolePrincipal("user"));
+            Object res = reveila.invoke("PluginForgeService", methodName, args, "127.0.0.1", subject);
+            if (res == null) {
+                return ApiResult.notFound("Not found");
+            }
+            return ApiResult.ok(res);
+        } catch (Exception e) {
+            return ApiResult.status(503, Map.of(
+                    "ok", false,
+                    "error", e.getMessage() != null ? e.getMessage() : "PluginForgeService unavailable"
+            ));
+        }
+    }
+
+    // =========================================================================
     // Helpers
     // =========================================================================
 

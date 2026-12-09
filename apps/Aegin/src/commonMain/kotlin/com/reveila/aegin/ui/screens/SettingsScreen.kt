@@ -1849,6 +1849,11 @@ fun SettingsScreen(
                         }
                     }
                 )
+
+                // 4. SELF-IMPROVING PLUGIN FORGE (AI self-programming toggle & approval queue)
+                com.reveila.aegin.ui.components.PluginForgeSettingsCard(
+                    onNotify = { title, msg -> showAlert(title, msg) }
+                )
             }
 
             if (currentTab == "Advanced") {

@@ -2194,30 +2194,6 @@ object AeginBridge {
 
     fun defaultAlertChannels(): List<AlertChannelConfig> = listOf(
         AlertChannelConfig(
-            id = "slack-ops",
-            type = "SLACK",
-            enabled = false,
-            endpoint = "",
-            channel = "#alerts",
-            minSeverity = "SUCCESS"
-        ),
-        AlertChannelConfig(
-            id = "teams-ops",
-            type = "MICROSOFT_TEAMS",
-            enabled = false,
-            endpoint = "",
-            minSeverity = "ACTION_REQUIRED"
-        ),
-        AlertChannelConfig(
-            id = "whatsapp",
-            type = "WHATSAPP",
-            enabled = false,
-            endpoint = "https://graph.facebook.com/v20.0/<PHONE_NUMBER_ID>/messages",
-            apiKey = "",
-            channel = "",
-            minSeverity = "INFO"
-        ),
-        AlertChannelConfig(
             id = "email-digest",
             type = "EMAIL",
             enabled = false,
@@ -2263,12 +2239,7 @@ object AeginBridge {
                     minSeverity = minSev
                 )
             }
-            val result = if (parsed.isEmpty()) defaultAlertChannels() else parsed
-            if (result.none { it.type.equals("WHATSAPP", ignoreCase = true) }) {
-                result + defaultAlertChannels().first { it.type.equals("WHATSAPP", ignoreCase = true) }
-            } else {
-                result
-            }
+            if (parsed.isEmpty()) defaultAlertChannels() else parsed
         } catch (_: Exception) {
             defaultAlertChannels()
         }
@@ -2541,6 +2512,140 @@ object AeginBridge {
             ok to if (ok) "Governance policy reset to safe defaults." else res
         } catch (e: Exception) {
             false to (e.message ?: "Failed to reset governance policy.")
+        }
+    }
+
+    // =========================================================================
+    // Self-Improving Plugin Forge (AI Self-Programming)
+    // =========================================================================
+
+    data class PluginForgeStatus(
+        val enabled: Boolean = false,
+        val mode: String = "USER_APPROVAL",
+        val autonomousNeedEnabled: Boolean = false,
+        val compilerSupported: Boolean = false,
+        val pendingCount: Int = 0,
+        val activeCount: Int = 0
+    )
+
+    data class ForgedPluginItem(
+        val pluginId: String,
+        val displayName: String,
+        val description: String,
+        val status: String,
+        val sha256: String = "",
+        val smokeTestOutput: String = "",
+        val sourceCode: String = ""
+    )
+
+    fun parsePluginForgeStatusJson(raw: String): PluginForgeStatus {
+        return try {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            PluginForgeStatus(
+                enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                mode = obj["mode"]?.jsonPrimitive?.contentOrNull ?: "USER_APPROVAL",
+                autonomousNeedEnabled = obj["autonomousNeedEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                compilerSupported = obj["compilerSupported"]?.jsonPrimitive?.booleanOrNull ?: false,
+                pendingCount = obj["pendingCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                activeCount = obj["activeCount"]?.jsonPrimitive?.intOrNull ?: 0
+            )
+        } catch (_: Exception) {
+            PluginForgeStatus()
+        }
+    }
+
+    fun parseForgedPluginsJson(raw: String): List<ForgedPluginItem> {
+        return try {
+            val arr = json.parseToJsonElement(raw).jsonArray
+            arr.mapNotNull { elem ->
+                val obj = elem as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                val id = obj["pluginId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                ForgedPluginItem(
+                    pluginId = id,
+                    displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: id,
+                    description = obj["description"]?.jsonPrimitive?.contentOrNull ?: "",
+                    status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "UNKNOWN",
+                    sha256 = obj["sha256"]?.jsonPrimitive?.contentOrNull ?: "",
+                    smokeTestOutput = obj["smokeTestOutput"]?.jsonPrimitive?.contentOrNull ?: "",
+                    sourceCode = obj["sourceCode"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun getPluginForgeStatus(): PluginForgeStatus {
+        return try {
+            val raw = invoke("PluginForgeService", "getStatus", emptyList())
+            parsePluginForgeStatusJson(raw)
+        } catch (_: Exception) {
+            PluginForgeStatus()
+        }
+    }
+
+    suspend fun updatePluginForgeSettings(
+        enabled: Boolean,
+        mode: String,
+        autonomousNeedEnabled: Boolean
+    ): PluginForgeStatus {
+        return try {
+            val raw = invoke("PluginForgeService", "updateSettings", listOf(enabled.toString(), mode, autonomousNeedEnabled.toString()))
+            parsePluginForgeStatusJson(raw)
+        } catch (_: Exception) {
+            PluginForgeStatus(enabled = enabled, mode = mode, autonomousNeedEnabled = autonomousNeedEnabled)
+        }
+    }
+
+    suspend fun listPendingForgedPlugins(): List<ForgedPluginItem> {
+        return try {
+            val raw = invoke("PluginForgeService", "listPendingApprovals", emptyList())
+            parseForgedPluginsJson(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun listForgedPlugins(): List<ForgedPluginItem> {
+        return try {
+            val raw = invoke("PluginForgeService", "listForgedPlugins", emptyList())
+            parseForgedPluginsJson(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun approveForgedPlugin(pluginId: String): Pair<Boolean, String> {
+        return try {
+            val raw = invoke("PluginForgeService", "approvePlugin", listOf(pluginId))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: raw
+            ok to msg
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to approve forged plugin.")
+        }
+    }
+
+    suspend fun rejectForgedPlugin(pluginId: String, reason: String = "Rejected by user"): Pair<Boolean, String> {
+        return try {
+            val raw = invoke("PluginForgeService", "rejectPlugin", listOf(pluginId, reason))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            ok to if (ok) "Rejected plugin '$pluginId'." else raw
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to reject forged plugin.")
+        }
+    }
+
+    suspend fun uninstallForgedPlugin(pluginId: String): Pair<Boolean, String> {
+        return try {
+            val raw = invoke("PluginForgeService", "uninstallForgedPlugin", listOf(pluginId))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            ok to if (ok) "Uninstalled forged plugin '$pluginId'." else raw
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to uninstall forged plugin.")
         }
     }
 }

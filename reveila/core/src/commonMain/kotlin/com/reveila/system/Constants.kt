@@ -146,4 +146,15 @@ object Constants {
         val key = category.trim().uppercase()
         return TASK_INTENT_LABELS[key] ?: category
     }
+
+    // Self-Improving Plugin Forge (AI Self-Programming)
+    const val AI_SELF_IMPROVE_ENABLED = "ai.self.improve.enabled"
+    const val AI_SELF_IMPROVE_MODE = "ai.self.improve.mode"
+    const val AI_SELF_IMPROVE_AUTONOMOUS_NEED_ENABLED = "ai.self.improve.autonomous.need.enabled"
+    const val AI_SELF_IMPROVE_MAX_COMPILE_RETRIES = "ai.self.improve.max.compile.retries"
+    const val AI_SELF_IMPROVE_MAX_PLUGINS = "ai.self.improve.max.plugins"
+    const val AI_SELF_IMPROVE_CLUSTER_PUBLISH = "ai.self.improve.cluster.publish"
+    const val AI_SELF_IMPROVE_MODE_USER_APPROVAL = "USER_APPROVAL"
+    const val AI_SELF_IMPROVE_MODE_AUTONOMOUS = "AUTONOMOUS"
+    const val AI_SELF_IMPROVE_MODE_PROMPT_ONLY = "PROMPT_ONLY"
 }

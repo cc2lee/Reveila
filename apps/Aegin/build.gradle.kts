@@ -42,6 +42,7 @@ reveilaApp {
             "HttpClientService",
             "LlmProviderFactory",
             "ClusterService",
+            "PluginForgeService",
             "remote.reveila"
         )
     )

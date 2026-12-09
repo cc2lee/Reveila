@@ -470,6 +470,49 @@ fun Application.configureReveilaKtor(
             }
         }
 
+        // Self-Improving Plugin Forge (/api/forge/**)
+        route("/api/forge") {
+            get("/status") {
+                call.requireAuth() ?: return@get
+                call.respondApiResult(handlers.getForgeStatus())
+            }
+            post("/settings") {
+                call.requireAuth(requireAdmin = true) ?: return@post
+                val body = call.receive<Map<String, Any?>>()
+                call.respondApiResult(handlers.updateForgeSettings(body))
+            }
+            get("/pending") {
+                call.requireAuth() ?: return@get
+                call.respondApiResult(handlers.listPendingForgedPlugins())
+            }
+            get("/plugins") {
+                call.requireAuth() ?: return@get
+                call.respondApiResult(handlers.listForgedPlugins())
+            }
+            get("/plugins/{pluginId}") {
+                call.requireAuth() ?: return@get
+                call.respondApiResult(handlers.getForgedPluginDetail(call.parameters["pluginId"] ?: ""))
+            }
+            post("/approve/{pluginId}") {
+                call.requireAuth() ?: return@post
+                call.respondApiResult(handlers.approveForgedPlugin(call.parameters["pluginId"] ?: ""))
+            }
+            post("/reject/{pluginId}") {
+                call.requireAuth() ?: return@post
+                val body = runCatching { call.receive<Map<String, Any?>>() }.getOrDefault(emptyMap())
+                call.respondApiResult(
+                    handlers.rejectForgedPlugin(
+                        call.parameters["pluginId"] ?: "",
+                        body["reason"]?.toString()
+                    )
+                )
+            }
+            delete("/plugins/{pluginId}") {
+                call.requireAuth() ?: return@delete
+                call.respondApiResult(handlers.uninstallForgedPlugin(call.parameters["pluginId"] ?: ""))
+            }
+        }
+
         // Static Aegin WasmJS UI (external web/ override first, then bundled classpath:/static/)
         val webDir = File(handlers.resolveSystemHomeFile(), "web")
         if (webDir.exists() && webDir.isDirectory) {

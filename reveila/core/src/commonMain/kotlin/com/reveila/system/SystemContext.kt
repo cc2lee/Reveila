@@ -22,6 +22,8 @@ class SystemContext(
 
     override val properties: Properties = Properties(properties)
     private val proxiesByName: MutableMap<String, Proxy> = mutableMapOf()
+    var localPluginHotLoader: ((pluginId: String, jarPath: String, manifestPath: String) -> Boolean)? = null
+    var localPluginUninstaller: ((pluginId: String) -> Boolean)? = null
     val subject: Subject = Subject().apply {
         principals.add(RolePrincipal(Constants.SYSTEM))
     }

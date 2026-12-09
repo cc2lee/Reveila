@@ -185,6 +185,15 @@ open class AgenticFabric : SystemComponent() {
                 }
             },
             multimodalOrchestratorProvider = { getMultimodalOrchestrator() },
+            pluginForgeProvider = {
+                try {
+                    val p = context?.getProxy("PluginForgeService")
+                    (p?.getInstance() as? com.reveila.ai.forge.PluginForgeService)
+                        ?: p as? com.reveila.ai.forge.PluginForgeService
+                } catch (_: Exception) {
+                    null
+                }
+            },
             tenantIdProvider = { resolveTenantId() },
             auditLogger = { action, details -> recordAuditLog(action, details) }
         )

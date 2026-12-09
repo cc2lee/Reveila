@@ -266,5 +266,13 @@
                 "remote.reveila"
             ]
         }
+    },
+    {
+        "component": {
+            "name": "PluginForgeService",
+            "class": "com.reveila.ai.forge.PluginForgeService",
+            "description": "Self-improving plugin forge that audits, compiles, smoke-tests, and hot-loads AI-authored Reveila plugins under reveila.properties governance.",
+            "thread-safe": true
+        }
     }
 ]

@@ -24,4 +24,9 @@
 - **Decision:** Extract all shared server logic (`ServerApiHandlers`, `ServerLocalModelManager`, `PgVectorStore`, HikariCP `JdbcDataStore`, `ClusterBridgeService`, `ReveilaServerRuntime`) into a 100% Spring-free `:server:core` module; introduce `:server:ktor` (`reveila-server-ktor.jar`) as the default lightweight server host; remove `:spring:admin` and AOP stubs; slim `:spring:core` (`reveila-server-spring.jar`) into an optional Enterprise Security shell selectable via `server.host=ktor|spring` in `reveila.properties` (or `REVEILA_HOST`).
 - **Reference:** `memory-bank/ADR/0029 Decoupled Ktor Default Server and Optional Spring Boot Enterprise Shell.md`
 
+## 2026-12-09 — Self-Improving Plugin Forge (AI Self-Programming & Hot-Loading)
+- **Context:** Reveila's hot-loadable plugin architecture and Aegin's natural-language interface can be combined so ordinary users (or AI detecting a capability gap) can extend Reveila infinitely without external build tools.
+- **Decision:** Implemented a 6-gate guarded Plugin Forge (`PluginForgePolicy`, `PluginCodeAuditor`, in-process JDK `PlatformPluginCompiler`, `PluginForgeService`, `PluginForgeTool`, `Reveila.hotLoadLocalPlugin`, `/api/forge/**` REST endpoints, and Aegin `PluginForgeSettingsCard`), disabled by default via `ai.self.improve.enabled=false` and `ai.self.improve.mode=USER_APPROVAL` in `reveila.properties`.
+- **Reference:** `memory-bank/ADR/0030 Self-Improving Plugin Forge.md`
+
 

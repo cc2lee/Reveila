@@ -477,7 +477,14 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
             }
         }
 
-        this.systemContext = SystemContext(props, eventManager, log, encrypter, adapter)
+        this.systemContext = SystemContext(props, eventManager, log, encrypter, adapter).apply {
+            localPluginHotLoader = { pluginId, jarPath, manifestPath ->
+                hotLoadLocalPlugin(pluginId, File(jarPath), File(manifestPath))
+            }
+            localPluginUninstaller = { pluginId ->
+                uninstallAndStopPlugin(pluginId)
+            }
+        }
     }
 
     @Throws(Exception::class)
@@ -745,6 +752,74 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
                 logger?.warning("Failed to reconcile Lead-assigned plugin [$pluginId]: ${e.message}")
             }
         }
+    }
+
+    /**
+     * Hot-loads or hot-upgrades a locally forged plugin JAR + manifest directly into the running
+     * Reveila engine without requiring a remote Plugin Pool download or JVM restart.
+     * Enforces local {@code global-perimeter.json} via {@link PerimeterEnforcementMerger}, swaps
+     * any existing {@link SystemProxy}, refreshes {@code MetadataRegistry}, and updates {@code ClusterService}.
+     */
+    @Synchronized
+    open fun hotLoadLocalPlugin(
+        pluginId: String,
+        jarFile: File,
+        manifestFile: File
+    ): Boolean {
+        if (!jarFile.exists() || !manifestFile.exists()) {
+            logger?.warning("Cannot hot-load forged plugin [$pluginId]: missing JAR or manifest.")
+            return false
+        }
+        val sysHome = File(this.properties.getProperty(Constants.SYSTEM_HOME) ?: ".")
+        val pluginsDir = PluginProvisioner.resolvePluginsDir(this.properties)
+        val targetPluginDir = File(pluginsDir, pluginId).apply { mkdirs() }
+        val targetJar = File(targetPluginDir, "$pluginId.jar")
+        if (jarFile.canonicalPath != targetJar.canonicalPath) {
+            jarFile.copyTo(targetJar, overwrite = true)
+        }
+
+        val configsPluginsDir = File(sysHome, "${Constants.CONFIGS_DIR_NAME}/${Constants.PLUGIN_DIR_NAME}").apply { mkdirs() }
+        val targetManifest = File(configsPluginsDir, "$pluginId.json")
+        if (manifestFile.canonicalPath != targetManifest.canonicalPath) {
+            manifestFile.copyTo(targetManifest, overwrite = true)
+        }
+        val globalPerimeterFile = File(sysHome, "${Constants.CONFIGS_DIR_NAME}/global-perimeter.json")
+        if (globalPerimeterFile.exists()) {
+            try {
+                PerimeterEnforcementMerger().mergePerimeterSettings(
+                    globalPerimeterFile.absolutePath,
+                    configsPluginsDir.absolutePath
+                )
+            } catch (e: Exception) {
+                logger?.warning("Perimeter merge warning for forged plugin [$pluginId]: ${e.message}")
+            }
+        }
+
+        val config = Configuration(targetManifest.readText(Charsets.UTF_8))
+        val metaObjects = config.getMetaObjects().onEach { it.isPlugin = true }
+        val ctx = systemContext ?: return false
+
+        for (mObj in metaObjects) {
+            val name = mObj.getName() ?: continue
+            val oldProxy = ctx.getProxy(name)
+            if (oldProxy is SystemProxy) {
+                try {
+                    oldProxy.stop()
+                } catch (e: Exception) {
+                    logger?.warning("Failed to stop previous version of forged plugin [$name]: ${e.message}")
+                }
+                ctx.remove(oldProxy)
+                startedProxies?.remove(oldProxy)
+                platformAdapter?.unregisterAutoCall(name)
+            }
+        }
+
+        val timeoutSeconds = this.properties.getProperty(Constants.COMPONENT_START_TIMEOUT, "60")
+            ?.toLongOrNull() ?: 60L
+        startComponents(Constants.PLUGIN, metaObjects, timeoutSeconds, createLibraryProvisioner(), createPluginProvisioner())
+        getClusterService()?.refreshLocalServices()
+
+        return true
     }
 
     /**
