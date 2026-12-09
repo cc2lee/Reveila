@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.reveila.spring.service.ServerLocalModelManager;
+import com.reveila.server.model.ServerLocalModelManager;
 
 /**
  * REST endpoints exposing server-side hardware capabilities, GGUF model catalog,

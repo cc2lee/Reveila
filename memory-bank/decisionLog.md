@@ -19,4 +19,9 @@
   4. Turn `DesktopClusterHttpServer` into a signed LAN Patch Server (`Ed25519` manifest + `SHA-256` streaming artifacts).
 - **Reference:** `memory-bank/ADR/0027 Adaptive Multi-Platform UI, Live Browser & Cluster Patch Server.md`
 
+## 2026-12-09 — Decoupled Ktor Default Server & Optional Spring Boot Enterprise Security Shell
+- **Context:** Running Reveila inside Spring Boot introduced dual IoC containers, fat-JAR bloat, and redundant layers (JPA for 6 tables, unused `:spring:admin`, AOP stubs), with only Spring Security (multi-tenant SAML 2.0 / OIDC / AD-LDAP) carrying irreplaceable enterprise weight.
+- **Decision:** Extract all shared server logic (`ServerApiHandlers`, `ServerLocalModelManager`, `PgVectorStore`, HikariCP `JdbcDataStore`, `ClusterBridgeService`, `ReveilaServerRuntime`) into a 100% Spring-free `:server:core` module; introduce `:server:ktor` (`reveila-server-ktor.jar`) as the default lightweight server host; remove `:spring:admin` and AOP stubs; slim `:spring:core` (`reveila-server-spring.jar`) into an optional Enterprise Security shell selectable via `server.host=ktor|spring` in `reveila.properties` (or `REVEILA_HOST`).
+- **Reference:** `memory-bank/ADR/0029 Decoupled Ktor Default Server and Optional Spring Boot Enterprise Shell.md`
+
 

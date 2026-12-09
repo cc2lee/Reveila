@@ -17,12 +17,20 @@ import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 
 import com.reveila.ai.AgentSessionManager;
+import com.reveila.server.api.ServerApiHandlers;
+import com.reveila.server.cluster.ClusterBridgeService;
+import com.reveila.server.db.JdbcDataStore;
+import com.reveila.server.model.ServerLocalModelManager;
+import com.reveila.server.runtime.OversightTokenAuthority;
+import com.reveila.server.vector.PgVectorStore;
 import com.reveila.spring.model.jpa.AuditLog;
 import com.reveila.spring.model.jpa.OrganizationEntityMapper;
 import com.reveila.spring.repository.jpa.JdbcAuditLogRepository;
 import com.reveila.system.Constants;
 import com.reveila.system.Reveila;
 import com.reveila.system.RuntimeUtil;
+import org.springframework.beans.factory.ObjectProvider;
+import javax.sql.DataSource;
 
 @Configuration
 public class ReveilaConfiguration {
@@ -41,6 +49,44 @@ public class ReveilaConfiguration {
         return new AgentSessionManager();
     }
 
+    @Bean(destroyMethod = "close")
+    public ServerLocalModelManager serverLocalModelManager(Reveila reveila) {
+        return new ServerLocalModelManager(reveila);
+    }
+
+    @Bean
+    public PgVectorStore pgVectorStore(ObjectProvider<DataSource> dataSourceProvider) {
+        return new PgVectorStore(dataSourceProvider.getIfAvailable());
+    }
+
+    @Bean
+    public JdbcDataStore jdbcDataStore(ObjectProvider<DataSource> dataSourceProvider) {
+        return new JdbcDataStore(dataSourceProvider.getIfAvailable());
+    }
+
+    @Bean
+    public OversightTokenAuthority oversightTokenAuthority() {
+        return new OversightTokenAuthority();
+    }
+
+    @Bean
+    public ServerApiHandlers serverApiHandlers(
+            Reveila reveila,
+            JdbcDataStore jdbcDataStore,
+            ServerLocalModelManager localModelManager,
+            OversightTokenAuthority oversightTokenAuthority
+    ) {
+        return new ServerApiHandlers(reveila, jdbcDataStore, localModelManager, oversightTokenAuthority);
+    }
+
+    @Bean(destroyMethod = "close")
+    public ClusterBridgeService clusterBridgeService(
+            ObjectProvider<DataSource> dataSourceProvider,
+            Reveila reveila
+    ) {
+        return new ClusterBridgeService(dataSourceProvider.getIfAvailable(), reveila);
+    }
+
     /**
      * Starts the Reveila engine and seeds demo data if necessary.
      */
@@ -51,11 +97,13 @@ public class ReveilaConfiguration {
             JdbcAuditLogRepository auditRepository,
             AgentSessionManager sessionManager,
             OrganizationEntityMapper organizationEntityMapper,
+            ClusterBridgeService clusterBridgeService,
             Environment springEnv) {
         return args -> {
             try {
                 Properties props = RuntimeUtil.getArgsAsProperties(args.getSourceArgs());
                 reveila.start(new SpringPlatformAdapter(context, props));
+                clusterBridgeService.start();
 
                 // DIRECT SEEDING LOGIC
                 String mode = props.getProperty(Constants.SYSTEM_MODE);

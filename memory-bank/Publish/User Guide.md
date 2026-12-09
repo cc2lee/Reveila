@@ -94,14 +94,17 @@ Reveila uses one unified engine across all setups—start small and grow anytime
 * **PostgreSQL 16** (or use the bundled `system-home/standard/bin/reveila-up.sh` / Docker Compose in `system-home/standard/infrastructure/`)
 
 #### Step 1: Build or Copy Deployment Files
-Build the all-inclusive fat JAR (includes Reveila Core/Ext/RT, Spring Boot, and the bundled Aegin WasmJS Web UI):
+Build the default lightweight **Ktor** server JAR (zero Spring Boot, includes Reveila Core/Ext/RT and the bundled Aegin WasmJS Web UI), or build the optional **Spring Boot** Enterprise Security shell if you require built-in SAML 2.0 / AD / LDAP:
 ```bash
+# Default lightweight Ktor server (zero Spring Boot)
+./gradlew :server:ktor:shadowJar
+# Optional Enterprise Spring Security shell (SAML 2.0 / Multi-Tenant OIDC / AD-LDAP)
 ./gradlew :spring:core:bootJar
 # Optional: skip the Web UI for a faster server-only build
-./gradlew :spring:core:bootJar -PskipWebUi=true
+./gradlew :server:ktor:shadowJar -PskipWebUi=true
 ```
 Create a deployment directory on the target server (e.g., `/opt/reveila`) and copy:
-* `system-home/standard/libs/reveila-suite-fat.jar` → `/opt/reveila/libs/reveila-suite-fat.jar`
+* `system-home/standard/libs/reveila-server-ktor.jar` (and optionally `reveila-server-spring.jar` for Enterprise SSO) → `/opt/reveila/libs/`
 * `system-home/standard/configs/` → `/opt/reveila/configs/`
 * `system-home/standard/models/manifest.json` → `/opt/reveila/models/manifest.json`
 * *(Optional)* `system-home/standard/bin/` and `system-home/standard/infrastructure/` if using the included startup or PostgreSQL Docker Compose scripts.
@@ -110,6 +113,7 @@ Create a deployment directory on the target server (e.g., `/opt/reveila`) and co
 Edit `/opt/reveila/configs/reveila.properties`:
 ```properties
 node.runtime=server
+server.host=ktor      # Default (set to `spring` to opt into Enterprise SAML 2.0 / AD-LDAP shell)
 platform=java
 REVEILA_DB_HOST=localhost
 REVEILA_DB_NAME=reveila_db
@@ -121,19 +125,20 @@ export REVEILA_DB_PASSWORD=your_secure_password
 ```
 
 #### Step 3: Launch the Server
+Use the provided launcher (`system-home/standard/bin/startup.sh` or `startup.bat`), which automatically selects `reveila-server-ktor.jar` or `reveila-server-spring.jar` based on `server.host` (or `REVEILA_HOST` env var), or run directly:
 ```bash
-# Linux / macOS
+# Linux / macOS (default Ktor host)
 java -Xms512m -Xmx2g \
   -Dsystem.home=/opt/reveila \
-  -jar /opt/reveila/libs/reveila-suite-fat.jar
+  -jar /opt/reveila/libs/reveila-server-ktor.jar
 ```
 ```powershell
-# Windows
-java -Xms512m -Xmx2g -Dsystem.home=C:\reveila -jar C:\reveila\libs\reveila-suite-fat.jar
+# Windows (default Ktor host)
+java -Xms512m -Xmx2g -Dsystem.home=C:\reveila -jar C:\reveila\libs\reveila-server-ktor.jar
 ```
 * **Aegin Web UI:** `http://<server-ip>:8080/`
-* **Health Check:** `http://<server-ip>:8080/actuator/health`
-* **Custom Port:** Append `--server.port=9090` to the `java -jar` command.
+* **Health Check:** `http://<server-ip>:8080/health` (or `/actuator/health` when `server.host=spring`)
+* **Custom Port:** Pass `-Dserver.port=9090` (or `SERVER_PORT=9090`).
 * **Docker Alternative:** Launch via `system-home/standard/infrastructure/docker-compose.standalone.yml`.
 
 #### Running Local Models on a Headless Server (e.g., Qwen 4 `Qwen4-35B-A3B`)
