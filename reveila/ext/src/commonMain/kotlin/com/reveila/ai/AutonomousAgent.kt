@@ -232,14 +232,14 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     "executionTarget" to "auto",
                     "requiresApproval" to false,
                     "approvalReason" to "",
-                    "enabled" to true,
-                    "status" to "ACTIVE",
+                    "enabled" to false,
+                    "status" to "PAUSED",
                     "routeTarget" to "CLOUD",
                     "taskCategory" to "CLOUD_LIVE_RETRIEVAL",
                     "routingReason" to "Static intent 'news.search' mapped to CLOUD_LIVE_RETRIEVAL in O(1) time.",
                     "createdAt" to PlatformSystem.currentTimeMillis(),
                     "lastRunAt" to 0L,
-                    "lastResult" to "Scheduled (daily at 08:00)."
+                    "lastResult" to "Sample task — configure an AI model and enable in Tasks to run daily at 08:00."
                 )
                 val path = fs.resolve(tasksDir, "daily-news.json")
                 fs.writeText(path, JsonUtil.toPrettyJsonString(defaultTask), append = false)
