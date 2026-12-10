@@ -480,9 +480,9 @@ open class LocalLlamaProvider : BaseLlmProvider() {
         // If no relevant documents matched and no local LLM engine is loaded/running
         if (excerpts.isEmpty()) {
             return if (isSummaryOrListIntent) {
-                "No reference documents are currently indexed for \"$userPrompt\". Place your .md, .txt, .docx, or .json files in Documents/Reveila (or switch to a Cloud LLM in Settings) and ask again."
+                "No matching documents were found in your Knowledge Vault (and no on-device GGUF model is currently running). Add your .md, .txt, .docx, or .json files to your Vault folder and tap Scan Vault, or select an On-Device / Cloud LLM in Settings."
             } else {
-                "No local GGUF model is loaded and no local llama-server is reachable to answer general questions like \"$userPrompt\". Download/load an on-device model or select a Cloud LLM in Settings (or place relevant documents in Documents/Reveila)."
+                "No on-device GGUF model is loaded and no local llama-server is running to answer this question. Download/load an on-device model or select a Cloud LLM in Settings (or add relevant files to your Knowledge Vault)."
             }
         }
 
