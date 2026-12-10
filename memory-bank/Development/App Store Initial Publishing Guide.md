@@ -48,12 +48,13 @@ Go to **Grow → Store presence → Main store listing**:
 - **Full description:** Copy/trim from `memory-bank/GTM/Marketing.md` (Section 1 & 2).
 - **App Icon (512×512 PNG):** Upload Aegin icon.
 - **Feature Graphic (1024×500 PNG):** Upload `distribution/store-assets/google-play/feature_graphic_1024x500.png`.
-- **Phone Screenshots (1080×1920 PNG):** Upload all 5 in order from `distribution/store-assets/google-play/`:
+- **Phone Screenshots (1080×1920 PNG):** Upload all 6 in order from `distribution/store-assets/google-play/`:
   1. `01_hero_offline.png`
   2. `02_knowledge_vault.png`
   3. `03_declarative_tasks.png`
   4. `04_governance.png`
   5. `05_cluster.png`
+  6. `06_self_healing.png`
 
 ### Step 5: Upload First Release to Internal Testing Track
 1. Go to **Testing → Internal testing → Create new release**.
@@ -101,11 +102,12 @@ Microsoft Store accepts two Windows packaging options:
 ### Step 4: Upload Store Listing & GTM Artworks in Partner Center
 1. Start your initial submission → **Store listings → English (United States)**:
    - **Description:** Copy from `memory-bank/GTM/Marketing.md`.
-   - **Desktop Screenshots (`1920×1080` PNG):** Upload all 4 in order from `distribution/store-assets/microsoft-store/`:
+   - **Desktop Screenshots (`1920×1080` PNG):** Upload all 5 in order from `distribution/store-assets/microsoft-store/`:
      1. `01_desktop_hub.png`
      2. `02_plugin_forge.png`
      3. `03_governance_tasks.png`
      4. `04_cluster_fleet.png`
+     5. `05_self_healing.png`
    - **Privacy Policy URL** & **Age Rating** questionnaire.
 2. Upload your `.msix` package (or Win32 installer URL) under **Packages**.
 3. Click **Submit to the Store**.
