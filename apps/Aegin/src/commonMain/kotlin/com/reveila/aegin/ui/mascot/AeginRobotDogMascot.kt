@@ -132,9 +132,28 @@ fun AeginRobotDogMascot(
     var verticalBob = 0f
     var coordinationSwing = 0f
     var gearAngle = 0f
+    var typingPhase = 0f
+
+    val sideTurnProgress by animateFloatAsState(
+        targetValue = if (state.isBusy && useVectorCompanion) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "SideTurnProgress"
+    )
 
     if (isAnimatingActive || (showTelemetryEffects && showRingSpinner)) {
         val infiniteTransition = rememberInfiniteTransition(label = "MascotLiveLoops")
+
+        if (state.isBusy && useVectorCompanion) {
+            typingPhase = infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 340, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "TypingCadence"
+            ).value
+        }
 
         if (isAnimatingActive) {
             val bounceDuration = when (phase) {
@@ -270,12 +289,13 @@ fun AeginRobotDogMascot(
             )
 
             if (showTelemetryEffects) {
-                // Magenta paw-pad ground glow (robot_dog high-DPI only)
+                // Ground aura beneath companion (state-colored teal/emerald for vector companions; magenta only for Classic 3D Dog)
                 if (!disableBitmapMotion) {
+                    val groundAuraColor = if (useVectorCompanion) earGlowColor else Color(0xFFEC4899)
                     drawOval(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color(0xFFEC4899).copy(alpha = pawGlowAlpha * (0.7f + 0.3f * verticalBob)),
+                                groundAuraColor.copy(alpha = (if (useVectorCompanion) 0.24f else pawGlowAlpha) * (0.7f + 0.3f * verticalBob)),
                                 Color.Transparent
                             ),
                             center = Offset(w * 0.48f, h * 0.89f),
@@ -341,6 +361,8 @@ fun AeginRobotDogMascot(
                     blinkProgress = blinkProgress,
                     spinDegrees = if (state.isBusy) gearAngle else 0f,
                     pulseProgress = verticalBob,
+                    sideTurnProgress = sideTurnProgress,
+                    typingPhase = typingPhase,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
