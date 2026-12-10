@@ -981,39 +981,13 @@ fun HomeScreen(
         val currentHistory = messages.toList()
 
         activePromptJob = scope.launch {
-            delay(50)
-            if (messages.isNotEmpty()) {
-                listState.animateScrollToItem(messages.lastIndex)
-            }
-
-            val historyBuilder = StringBuilder()
-            val recentMessages = currentHistory.takeLast(9)
-            for (msg in recentMessages) {
-                if (msg.id.startsWith("init-")) continue
-                val roleLabel = if (msg.sender == "user") "User" else "Assistant"
-                historyBuilder.append("$roleLabel: ${msg.text}\n")
-            }
-            historyBuilder.append("Assistant:")
-
-            val contextualPrompt = if (historyBuilder.length > trimmed.length + 25) {
-                historyBuilder.toString()
-            } else {
-                trimmed
-            }
-
+            var hadDispatchError = false
             val agentMsgId = (Clock.System.now().toEpochMilliseconds() + 1).toString()
-            activeAgentMsgId = agentMsgId
-            messages.add(
-                ChatMessage(
-                    id = agentMsgId,
-                    sender = "agent",
-                    text = "Synthesizing response...",
-                    modeBadge = currentBadge
-                )
-            )
-            persistCurrentThreadMessages()
-
-            val browserBeforeMs = toolSnapshot.browser.updatedAtMs
+            val currentAssistantMode = when {
+                liveAutoMode -> "Auto"
+                liveLocalMode -> "On-Device Model"
+                else -> liveCloudProviderName
+            }
             val updateBubble: (String, ChatToolAttachment?) -> Unit = { newText, attachment ->
                 val idx = messages.indexOfFirst { it.id == agentMsgId }
                 if (idx >= 0) {
@@ -1028,15 +1002,35 @@ fun HomeScreen(
                     persistCurrentThreadMessages()
                 }
             }
-
-            val currentAssistantMode = when {
-                liveAutoMode -> "Auto"
-                liveLocalMode -> "On-Device Model"
-                else -> liveCloudProviderName
-            }
-
-            var hadDispatchError = false
             try {
+                val historyBuilder = StringBuilder()
+                val recentMessages = currentHistory.takeLast(9)
+                for (msg in recentMessages) {
+                    if (msg.id.startsWith("init-")) continue
+                    val roleLabel = if (msg.sender == "user") "User" else "Assistant"
+                    historyBuilder.append("$roleLabel: ${msg.text}\n")
+                }
+                historyBuilder.append("Assistant:")
+
+                val contextualPrompt = if (historyBuilder.length > trimmed.length + 25) {
+                    historyBuilder.toString()
+                } else {
+                    trimmed
+                }
+
+                activeAgentMsgId = agentMsgId
+                messages.add(
+                    ChatMessage(
+                        id = agentMsgId,
+                        sender = "agent",
+                        text = "Synthesizing response...",
+                        modeBadge = currentBadge
+                    )
+                )
+                persistCurrentThreadMessages()
+
+                val browserBeforeMs = toolSnapshot.browser.updatedAtMs
+
                 val atRefPaths = resolveAtReferencesToVaultPaths(trimmed)
                 val baseScope = if (vaultScopePaths.isNotEmpty()) vaultScopePaths else pinnedVaultScopePaths
                 val effectiveVaultScope = (baseScope + atRefPaths).distinct()
@@ -1172,10 +1166,6 @@ fun HomeScreen(
                 }
                 syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName)
                 refreshRecentSpaces()
-                delay(50)
-                if (messages.isNotEmpty()) {
-                    listState.animateScrollToItem(messages.lastIndex)
-                }
             }
         }
     }
