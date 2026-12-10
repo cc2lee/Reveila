@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="aeginGrad" x1="22%" y1="78%" x2="64%" y2="22%">
+      <stop offset="0%" stop-color="#1C8AE6" />
+      <stop offset="48%" stop-color="#24C5DE" />
+      <stop offset="100%" stop-color="#64F6D2" />
+    </linearGradient>
+    <filter id="tealGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <g fill="none" stroke="url(#aeginGrad)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round" filter="url(#tealGlow)">
+    <!-- Continuous outer A ribbon + sovereign key base -->
+    <polyline points="416,608 354,770 282,770 216,668 468,238 556,238 808,668 736,770 540,770" />
+    <!-- Inner nested A prism -->
+    <polyline points="396,608 512,404 628,608" />
+    <!-- Horizontal crossbar -->
+    <line x1="266" y1="608" x2="684" y2="608" />
+  </g>
+</svg>

@@ -1,21 +1,47 @@
 package com.reveila.aegin.ui.mascot
 
+enum class AeginCompanionSpecies(
+    val id: String,
+    val displayName: String,
+    val tagline: String
+) {
+    CYBER_PUP("cyber_pup", "Aegi Pup", "Loyal privacy guardian"),
+    CYBER_FOX("cyber_fox", "Lumi Fox", "Clever plugin forger"),
+    NIGHT_OWL("night_owl", "Nyx Owl", "24/7 watchful sentinel"),
+    SOVEREIGN_KEY("sovereign_key", "A + Key", "Minimalist sovereign emblem"),
+    CLASSIC_DOG("classic_dog", "Classic Dog", "Original 3D robot dog");
+
+    companion object {
+        fun fromId(id: String?): AeginCompanionSpecies {
+            if (id.isNullOrBlank()) return CYBER_PUP
+            return entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: CYBER_PUP
+        }
+    }
+}
+
 enum class AeginMascotPhase {
-    IDLE,               // Calm breathing, slow tail sway, periodic blink
+    IDLE,               // Calm breathing, periodic blink
     LISTENING_USER,     // Attentive head tilt toward user input
     ROUTING_LOCAL,      // On-device llama.cpp SLM classification active
     COORDINATING_CLOUD, // Busy coordinating between user & cloud LLM
     SPEAKING_RESPONSE,  // Streaming response back to user
+    FORGING_PLUGIN,     // Self-Improving Plugin Forge compiling/auditing
+    SELF_HEALING,       // Self-Healing Runtime guarding/patching
+    HAPPY_SUCCESS,      // Brief celebratory ^ ^ sparkle after completion
+    OFFLINE_LOCAL,      // Cozy 100% local & private resting state
     ERROR_ALERT         // Warning pulse on fault/timeout
 }
 
 data class AeginMascotState(
     val phase: AeginMascotPhase = AeginMascotPhase.IDLE,
     val tokensPerSecond: Float = 0f,
-    val statusLabel: String = "Ready"
+    val statusLabel: String = "Ready",
+    val species: AeginCompanionSpecies = AeginCompanionSpecies.CYBER_PUP
 ) {
     val isBusy: Boolean
         get() = phase == AeginMascotPhase.ROUTING_LOCAL ||
             phase == AeginMascotPhase.COORDINATING_CLOUD ||
-            phase == AeginMascotPhase.SPEAKING_RESPONSE
+            phase == AeginMascotPhase.SPEAKING_RESPONSE ||
+            phase == AeginMascotPhase.FORGING_PLUGIN ||
+            phase == AeginMascotPhase.SELF_HEALING
 }

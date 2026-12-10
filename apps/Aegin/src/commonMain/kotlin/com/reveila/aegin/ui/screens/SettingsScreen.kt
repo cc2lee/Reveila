@@ -1681,6 +1681,16 @@ fun SettingsScreen(
                     )
                 }
 
+                // 0b. COMPANION PERSONALITY SELECTOR (Aegi Pup, Lumi Fox, Nyx Owl, A + Key, Classic Dog)
+                val companionController = com.reveila.aegin.ui.mascot.LocalAeginMascotController.current
+                val companionState by companionController.state.collectAsState()
+                com.reveila.aegin.ui.components.CompanionSelectorCard(
+                    selectedSpecies = companionState.species,
+                    onSelectSpecies = { species ->
+                        companionController.setSpecies(species)
+                    }
+                )
+
             }
 
 

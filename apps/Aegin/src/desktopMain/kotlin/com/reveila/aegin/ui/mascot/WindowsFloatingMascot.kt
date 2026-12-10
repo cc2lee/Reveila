@@ -104,6 +104,10 @@ object WindowsMascotTrayRenderer {
                 AeginMascotPhase.ROUTING_LOCAL -> AwtColor(0x10, 0xB9, 0x81, 240)
                 AeginMascotPhase.COORDINATING_CLOUD -> AwtColor(0x00, 0xE5, 0xFF, 245)
                 AeginMascotPhase.SPEAKING_RESPONSE -> AwtColor(0x60, 0xA5, 0xFA, 230)
+                AeginMascotPhase.FORGING_PLUGIN -> AwtColor(0xF5, 0x9E, 0x0B, 240)
+                AeginMascotPhase.SELF_HEALING -> AwtColor(0x10, 0xB9, 0x81, 245)
+                AeginMascotPhase.HAPPY_SUCCESS -> AwtColor(0x34, 0xD3, 0x99, 235)
+                AeginMascotPhase.OFFLINE_LOCAL -> AwtColor(0x10, 0xB9, 0x81, 190)
                 AeginMascotPhase.ERROR_ALERT -> AwtColor(0xF4, 0x3F, 0x5E, 245)
             }
 

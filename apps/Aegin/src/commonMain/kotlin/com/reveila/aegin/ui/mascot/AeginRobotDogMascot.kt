@@ -86,6 +86,10 @@ fun AeginRobotDogMascot(
             AeginMascotPhase.ROUTING_LOCAL -> Color(0xFF10B981)      // Emerald (on-device)
             AeginMascotPhase.COORDINATING_CLOUD -> Color(0xFF00E5FF) // High-energy cyan-blue
             AeginMascotPhase.SPEAKING_RESPONSE -> Color(0xFF60A5FA)  // Warm sky cyan
+            AeginMascotPhase.FORGING_PLUGIN -> Color(0xFFF59E0B)     // Warm amber-gold forge
+            AeginMascotPhase.SELF_HEALING -> Color(0xFF10B981)       // Guardian emerald shield
+            AeginMascotPhase.HAPPY_SUCCESS -> Color(0xFF34D399)      // Celebratory mint-emerald
+            AeginMascotPhase.OFFLINE_LOCAL -> Color(0xFF10B981)      // Cozy local emerald
             AeginMascotPhase.ERROR_ALERT -> Color(0xFFF43F5E)        // Amber-red alert
         }
     }
@@ -104,16 +108,25 @@ fun AeginRobotDogMascot(
 
     val theme = com.reveila.aegin.ui.theme.LocalAeginColors.current
     val isCorporateLogo = com.reveila.aegin.ui.theme.LocalAeginTheme.current.isCorporateLogoMascot
+    val useVectorCompanion = !isCorporateLogo && state.species != AeginCompanionSpecies.CLASSIC_DOG
     val isLowDpiDisplay = LocalDensity.current.density < 2.0f
-    // Avoid sub-pixel bitmap shimmer on low-DPI desktop displays and keep corporate logos steady.
-    val disableBitmapMotion = isCorporateLogo || isLowDpiDisplay
-    val innerIconPadding = (size.value * 0.11f).dp.coerceAtLeast(3.dp)
+    // Vector companions never suffer from bitmap shimmer, so they stay fluid even on 1x desktop displays.
+    val disableBitmapMotion = isCorporateLogo || (!useVectorCompanion && isLowDpiDisplay)
+    val innerIconPadding = if (useVectorCompanion) {
+        (size.value * 0.06f).dp.coerceAtLeast(2.dp)
+    } else {
+        (size.value * 0.11f).dp.coerceAtLeast(3.dp)
+    }
 
-    // 2. Continuous activity loops — ONLY run while actively working (non-IDLE).
+    // 2. Continuous activity loops — ONLY run while actively working (non-IDLE / non-OFFLINE).
     // Running 60fps InfiniteTransition while IDLE pegs CPU/RenderThread and causes ANRs on mobile.
-    val isAnimatingActive = phase != AeginMascotPhase.IDLE && !disableBitmapMotion
+    val isAnimatingActive = phase != AeginMascotPhase.IDLE &&
+        phase != AeginMascotPhase.OFFLINE_LOCAL &&
+        !disableBitmapMotion
     val showRingSpinner = phase == AeginMascotPhase.COORDINATING_CLOUD ||
         phase == AeginMascotPhase.ROUTING_LOCAL ||
+        phase == AeginMascotPhase.FORGING_PLUGIN ||
+        phase == AeginMascotPhase.SELF_HEALING ||
         phase == AeginMascotPhase.ERROR_ALERT
 
     var verticalBob = 0f
@@ -274,10 +287,7 @@ fun AeginRobotDogMascot(
                 }
 
                 // Clean centered vector coordination ring when brokering user <-> AI
-                if (phase == AeginMascotPhase.COORDINATING_CLOUD ||
-                    phase == AeginMascotPhase.ROUTING_LOCAL ||
-                    phase == AeginMascotPhase.ERROR_ALERT
-                ) {
+                if (showRingSpinner) {
                     val pivot = Offset(w * 0.5f, h * 0.5f)
                     val inset = w * 0.06f
                     val ringSize = w - (inset * 2f)
@@ -323,76 +333,88 @@ fun AeginRobotDogMascot(
                     scaleY = scalePulse
                 }
         ) {
-            val rawDogBitmap = imageResource(Res.drawable.app_icon)
-            val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
-            val prefilteredDogBitmap = remember(rawDogBitmap, targetPx, disableBitmapMotion) {
-                if (disableBitmapMotion) {
-                    downscaleProgressivelyForDisplay(rawDogBitmap, targetPx)
-                } else {
-                    rawDogBitmap
-                }
-            }
-            Image(
-                bitmap = prefilteredDogBitmap,
-                contentDescription = if (isCorporateLogo) "Brand Assistant (${state.statusLabel})" else "Aegin Robot Dog (${state.statusLabel})",
-                contentScale = ContentScale.Fit,
-                filterQuality = FilterQuality.High,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Precision overlays aligned to robot dog ears/eyes (skipped for corporate logos and low-DPI desktop displays)
-            if (showTelemetryEffects && !disableBitmapMotion) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = this.size.width
-                    val h = this.size.height
-
-                    // 1. Left & Right Inner-Ear Cyan Glow + Rotating Brass Clockwork Gears
-                    val leftEarCenter = Offset(w * 0.34f, h * 0.19f)
-                    val rightEarCenter = Offset(w * 0.71f, h * 0.145f)
-                    val pulseAlpha = when (phase) {
-                        AeginMascotPhase.LISTENING_USER -> 0.42f + (0.20f * verticalBob)
-                        AeginMascotPhase.ERROR_ALERT -> 0.45f + (0.40f * verticalBob)
-                        else -> if (state.isBusy) 0.35f + (0.35f * verticalBob) else 0.18f
+            if (useVectorCompanion) {
+                AeginCompanionCanvas(
+                    species = state.species,
+                    phase = phase,
+                    accentColor = earGlowColor,
+                    blinkProgress = blinkProgress,
+                    spinDegrees = if (state.isBusy) gearAngle else 0f,
+                    pulseProgress = verticalBob,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                val rawDogBitmap = imageResource(Res.drawable.app_icon)
+                val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
+                val prefilteredDogBitmap = remember(rawDogBitmap, targetPx, disableBitmapMotion) {
+                    if (disableBitmapMotion) {
+                        downscaleProgressivelyForDisplay(rawDogBitmap, targetPx)
+                    } else {
+                        rawDogBitmap
                     }
+                }
+                Image(
+                    bitmap = prefilteredDogBitmap,
+                    contentDescription = if (isCorporateLogo) "Brand Assistant (${state.statusLabel})" else "Aegin Robot Dog (${state.statusLabel})",
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.High,
+                    modifier = Modifier.fillMaxSize()
+                )
 
-                    drawEarTelemetry(
-                        center = leftEarCenter,
-                        radius = w * 0.068f,
-                        glowColor = earGlowColor,
-                        glowAlpha = pulseAlpha,
-                        rotationDeg = gearAngle
-                    )
-                    drawEarTelemetry(
-                        center = rightEarCenter,
-                        radius = w * 0.056f,
-                        glowColor = earGlowColor,
-                        glowAlpha = pulseAlpha,
-                        rotationDeg = -gearAngle * 1.25f
-                    )
+                // Precision overlays aligned to robot dog ears/eyes (skipped for corporate logos and low-DPI desktop displays)
+                if (showTelemetryEffects && !disableBitmapMotion) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = this.size.width
+                        val h = this.size.height
 
-                    // 2. Side Ear-Hub Cyan/Alert Ring Pulse
-                    val earHubCenter = Offset(w * 0.355f, h * 0.395f)
-                    drawCircle(
-                        color = earGlowColor.copy(alpha = 0.4f + 0.45f * verticalBob),
-                        radius = w * 0.044f,
-                        center = earHubCenter,
-                        style = Stroke(width = (w * 0.016f).coerceAtLeast(1.2f))
-                    )
+                        // 1. Left & Right Inner-Ear Cyan Glow + Rotating Brass Clockwork Gears
+                        val leftEarCenter = Offset(w * 0.34f, h * 0.19f)
+                        val rightEarCenter = Offset(w * 0.71f, h * 0.145f)
+                        val pulseAlpha = when (phase) {
+                            AeginMascotPhase.LISTENING_USER -> 0.42f + (0.20f * verticalBob)
+                            AeginMascotPhase.ERROR_ALERT -> 0.45f + (0.40f * verticalBob)
+                            else -> if (state.isBusy) 0.35f + (0.35f * verticalBob) else 0.18f
+                        }
 
-                    // 3. Metallic Eyelid Blink Overlay over glossy eyes
-                    if (blinkProgress > 0.02f) {
-                        drawEyelidBlink(
-                            eyeCenter = Offset(w * 0.465f, h * 0.37f),
-                            eyeRadiusX = w * 0.068f,
-                            eyeRadiusY = h * 0.068f,
-                            progress = blinkProgress
+                        drawEarTelemetry(
+                            center = leftEarCenter,
+                            radius = w * 0.068f,
+                            glowColor = earGlowColor,
+                            glowAlpha = pulseAlpha,
+                            rotationDeg = gearAngle
                         )
-                        drawEyelidBlink(
-                            eyeCenter = Offset(w * 0.705f, h * 0.335f),
-                            eyeRadiusX = w * 0.052f,
-                            eyeRadiusY = h * 0.062f,
-                            progress = blinkProgress
+                        drawEarTelemetry(
+                            center = rightEarCenter,
+                            radius = w * 0.056f,
+                            glowColor = earGlowColor,
+                            glowAlpha = pulseAlpha,
+                            rotationDeg = -gearAngle * 1.25f
                         )
+
+                        // 2. Side Ear-Hub Cyan/Alert Ring Pulse
+                        val earHubCenter = Offset(w * 0.355f, h * 0.395f)
+                        drawCircle(
+                            color = earGlowColor.copy(alpha = 0.4f + 0.45f * verticalBob),
+                            radius = w * 0.044f,
+                            center = earHubCenter,
+                            style = Stroke(width = (w * 0.016f).coerceAtLeast(1.2f))
+                        )
+
+                        // 3. Metallic Eyelid Blink Overlay over glossy eyes
+                        if (blinkProgress > 0.02f) {
+                            drawEyelidBlink(
+                                eyeCenter = Offset(w * 0.465f, h * 0.37f),
+                                eyeRadiusX = w * 0.068f,
+                                eyeRadiusY = h * 0.068f,
+                                progress = blinkProgress
+                            )
+                            drawEyelidBlink(
+                                eyeCenter = Offset(w * 0.705f, h * 0.335f),
+                                eyeRadiusX = w * 0.052f,
+                                eyeRadiusY = h * 0.062f,
+                                progress = blinkProgress
+                            )
+                        }
                     }
                 }
             }

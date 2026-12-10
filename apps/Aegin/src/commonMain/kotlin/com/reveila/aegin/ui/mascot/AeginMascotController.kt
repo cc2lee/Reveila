@@ -12,9 +12,17 @@ class AeginMascotController {
     private val _state = MutableStateFlow(AeginMascotState())
     val state: StateFlow<AeginMascotState> = _state.asStateFlow()
 
+    fun setSpecies(species: AeginCompanionSpecies) {
+        _state.update { it.copy(species = species) }
+    }
+
+    fun setSpeciesById(id: String?) {
+        setSpecies(AeginCompanionSpecies.fromId(id))
+    }
+
     fun onIdle() {
         _state.update {
-            AeginMascotState(
+            it.copy(
                 phase = AeginMascotPhase.IDLE,
                 tokensPerSecond = 0f,
                 statusLabel = "Ready"
@@ -65,13 +73,83 @@ class AeginMascotController {
         }
     }
 
+    fun onForgingPlugin(label: String = "Forging plugin...") {
+        _state.update {
+            it.copy(
+                phase = AeginMascotPhase.FORGING_PLUGIN,
+                tokensPerSecond = 0f,
+                statusLabel = label
+            )
+        }
+    }
+
+    fun onSelfHealing(label: String = "Guarding & healing...") {
+        _state.update {
+            it.copy(
+                phase = AeginMascotPhase.SELF_HEALING,
+                tokensPerSecond = 0f,
+                statusLabel = label
+            )
+        }
+    }
+
+    fun onHappySuccess(label: String = "All set!") {
+        _state.update {
+            it.copy(
+                phase = AeginMascotPhase.HAPPY_SUCCESS,
+                tokensPerSecond = 0f,
+                statusLabel = label
+            )
+        }
+    }
+
+    fun onOfflineLocal(label: String = "100% Local & Private") {
+        _state.update {
+            it.copy(
+                phase = AeginMascotPhase.OFFLINE_LOCAL,
+                tokensPerSecond = 0f,
+                statusLabel = label
+            )
+        }
+    }
+
     fun onError(message: String = "Attention needed") {
         _state.update {
-            AeginMascotState(
+            it.copy(
                 phase = AeginMascotPhase.ERROR_ALERT,
                 tokensPerSecond = 0f,
                 statusLabel = message
             )
+        }
+    }
+
+    companion object {
+        fun buildWarmGreeting(
+            species: AeginCompanionSpecies,
+            isLocalMode: Boolean,
+            spaceLabel: String,
+            isMainSpace: Boolean
+        ): String {
+            val privacyNote = if (isLocalMode) {
+                "Everything is running locally and privately on your device."
+            } else {
+                "Your sovereign workspace is ready."
+            }
+            if (!isMainSpace) {
+                return "Space: $spaceLabel — $privacyNote What shall we work on?"
+            }
+            return when (species) {
+                AeginCompanionSpecies.CYBER_PUP ->
+                    "Hi! I'm Aegi, your local companion. $privacyNote What shall we build or automate today?"
+                AeginCompanionSpecies.CYBER_FOX ->
+                    "Hey there! Lumi here — ready to forge plugins or automate tasks. $privacyNote"
+                AeginCompanionSpecies.NIGHT_OWL ->
+                    "Nyx on watch. $privacyNote Ask me anything or schedule a 24/7 task."
+                AeginCompanionSpecies.SOVEREIGN_KEY ->
+                    "Aegin ready. $privacyNote How can I help you today?"
+                AeginCompanionSpecies.CLASSIC_DOG ->
+                    "Hi! $privacyNote How can I help you today?"
+            }
         }
     }
 }

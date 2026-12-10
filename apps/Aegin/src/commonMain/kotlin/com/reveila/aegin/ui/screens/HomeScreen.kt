@@ -240,11 +240,12 @@ fun HomeScreen(
                 "LOCAL" -> "On-Device"
                 else -> cloudProviderName
             }
-            val intro = if (normalizedSpaceId == "main-space") {
-                "How can I help you?"
-            } else {
-                "Space: $spaceLabel — How can I help you?"
-            }
+            val intro = com.reveila.aegin.ui.mascot.AeginMascotController.buildWarmGreeting(
+                species = mascotState.species,
+                isLocalMode = isLocalMode,
+                spaceLabel = spaceLabel,
+                isMainSpace = normalizedSpaceId == "main-space"
+            )
             ChatMessage(
                 id = "init-$normalizedSpaceId",
                 sender = "agent",
@@ -1145,7 +1146,13 @@ fun HomeScreen(
                 isThinking = false
                 activeInferenceStepLabel = ""
                 if (!hadDispatchError) {
-                    mascotController.onIdle()
+                    mascotController.onHappySuccess()
+                    scope.launch {
+                        delay(1800L)
+                        if (!isThinking && mascotController.state.value.phase == com.reveila.aegin.ui.mascot.AeginMascotPhase.HAPPY_SUCCESS) {
+                            mascotController.onIdle()
+                        }
+                    }
                 }
                 try {
                     toolSnapshot = AeginBridge.getToolActivitySnapshot()
@@ -1623,6 +1630,22 @@ fun HomeScreen(
         val runningTaskStep = inFlightTasks
             .firstOrNull { it.status == "RUNNING" && it.currentStep.isNotBlank() }
             ?.let { AeginDisplayMapper.taskStep(it.currentStep, isSuspended = false) }
+        // Sync companion greeting when user changes companion species in Settings
+        LaunchedEffect(mascotState.species) {
+            refreshMainGreetingCard()
+        }
+
+        // Sync expressive Forging / Self-Healing states from live inference step label
+        LaunchedEffect(backendInferenceStep) {
+            val step = backendInferenceStep?.lowercase().orEmpty()
+            when {
+                step.contains("forge") || step.contains("compil") ->
+                    mascotController.onForgingPlugin(backendInferenceStep ?: "Forging plugin...")
+                step.contains("heal") || step.contains("patch") || step.contains("diagnos") ->
+                    mascotController.onSelfHealing(backendInferenceStep ?: "Guarding & healing...")
+            }
+        }
+
         val isPillActive = isThinking || backendInferenceStep != null || runningTaskStep != null
         val overlayPillText = when {
             backendInferenceStep != null -> backendInferenceStep
