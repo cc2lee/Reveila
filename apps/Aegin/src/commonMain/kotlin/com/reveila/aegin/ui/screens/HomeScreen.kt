@@ -955,6 +955,11 @@ fun HomeScreen(
         }
         prompt = ""
         isThinking = true
+        if (isLocalMode || isAutoMode) {
+            mascotController.onLocalSlmRouting()
+        } else {
+            mascotController.onCoordinatingWithModel(cloudProviderName.ifBlank { "Cloud AI" })
+        }
         activeInferenceStepLabel = when {
             isAutoMode -> "Routing request..."
             isLocalMode -> "Preparing local context..."
@@ -1555,11 +1560,23 @@ fun HomeScreen(
             }
 
         // Center Top: App Icon / Mascot (non-clickable brand centerpiece)
+            val isMascotBusyNow = isThinking ||
+                (toolSnapshot.inference.active && toolSnapshot.inference.label.isNotBlank()) ||
+                inFlightTasks.any { it.status == "RUNNING" }
+            val effectiveMascotState = if (isMascotBusyNow && !mascotState.isBusy) {
+                mascotState.copy(
+                    phase = if (isLocalMode) com.reveila.aegin.ui.mascot.AeginMascotPhase.ROUTING_LOCAL
+                    else com.reveila.aegin.ui.mascot.AeginMascotPhase.COORDINATING_CLOUD,
+                    statusLabel = activeInferenceStepLabel.ifBlank { "Working..." }
+                )
+            } else {
+                mascotState
+            }
             Box(
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 AeginRobotDogMascot(
-                    state = mascotState,
+                    state = effectiveMascotState,
                     mode = if (isWideDesktop) AeginMascotMode.COMPANION else AeginMascotMode.SMALL_BADGE,
                     size = headerMascotSize,
                     showTelemetryEffects = true

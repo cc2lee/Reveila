@@ -19,7 +19,11 @@ import javax.tools.ToolProvider
 
 actual object PlatformPluginCompiler {
 
-    actual fun isCompilationSupported(): Boolean = ToolProvider.getSystemJavaCompiler() != null
+    actual fun isCompilationSupported(): Boolean = try {
+        ToolProvider.getSystemJavaCompiler() != null
+    } catch (_: Throwable) {
+        false
+    }
 
     actual fun compilePackageAndSmokeTest(
         pluginId: String,
@@ -30,7 +34,11 @@ actual object PlatformPluginCompiler {
         smokeTestArgs: List<Any?>,
         timeoutSeconds: Long
     ): PluginCompileResult {
-        val compiler = ToolProvider.getSystemJavaCompiler()
+        val compiler = try {
+            ToolProvider.getSystemJavaCompiler()
+        } catch (_: Throwable) {
+            null
+        }
             ?: return PluginCompileResult(
                 success = false,
                 diagnostics = listOf("JDK JavaCompiler is unavailable (running on a JRE without javac). Run Reveila on JDK 21+ to enable in-process plugin forging.")

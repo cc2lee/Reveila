@@ -341,11 +341,12 @@ fun AeginRobotDogMascot(
                 .fillMaxSize()
                 .padding(innerIconPadding)
                 .graphicsLayer {
-                    translationX = if (disableBitmapMotion) 0f else translationXPx
-                    translationY = if (disableBitmapMotion) 0f else translationYPx
-                    rotationZ = if (disableBitmapMotion) 0f else tiltDegrees
+                    val suppressContainerSwing = disableBitmapMotion || (useVectorCompanion && state.isBusy)
+                    translationX = if (suppressContainerSwing) 0f else translationXPx
+                    translationY = if (suppressContainerSwing) 0f else translationYPx
+                    rotationZ = if (suppressContainerSwing) 0f else tiltDegrees
                     val scalePulse = when {
-                        disableBitmapMotion -> 1f
+                        suppressContainerSwing -> 1f
                         state.isBusy -> 1f + (verticalBob * 0.035f)
                         else -> 1f + (verticalBob * 0.015f)
                     }
