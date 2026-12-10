@@ -8,9 +8,9 @@ import kotlin.test.assertTrue
 class AeginCompanionPersonalityTest {
 
     @Test
-    fun speciesLookupFallsBackToCyberPup() {
-        assertEquals(AeginCompanionSpecies.CYBER_PUP, AeginCompanionSpecies.fromId(null))
-        assertEquals(AeginCompanionSpecies.CYBER_PUP, AeginCompanionSpecies.fromId("unknown"))
+    fun speciesLookupFallsBackToClassicDog() {
+        assertEquals(AeginCompanionSpecies.CLASSIC_DOG, AeginCompanionSpecies.fromId(null))
+        assertEquals(AeginCompanionSpecies.CLASSIC_DOG, AeginCompanionSpecies.fromId("unknown"))
         assertEquals(AeginCompanionSpecies.CYBER_FOX, AeginCompanionSpecies.fromId("cyber_fox"))
         assertEquals(AeginCompanionSpecies.NIGHT_OWL, AeginCompanionSpecies.fromId("NIGHT_OWL"))
         assertEquals(AeginCompanionSpecies.SOVEREIGN_KEY, AeginCompanionSpecies.fromId("sovereign_key"))

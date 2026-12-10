@@ -110,12 +110,12 @@ fun AeginRobotDogMascot(
     val isCorporateLogo = com.reveila.aegin.ui.theme.LocalAeginTheme.current.isCorporateLogoMascot
     val useVectorCompanion = !isCorporateLogo && state.species != AeginCompanionSpecies.CLASSIC_DOG
     val isLowDpiDisplay = LocalDensity.current.density < 2.0f
-    // Vector companions never suffer from bitmap shimmer, so they stay fluid even on 1x desktop displays.
-    val disableBitmapMotion = isCorporateLogo || (!useVectorCompanion && isLowDpiDisplay)
+    // Keep corporate logos steady; progressive downscaling keeps the 3D robot dog sharp even while animating on 1x displays.
+    val disableBitmapMotion = isCorporateLogo
     val innerIconPadding = if (useVectorCompanion) {
         (size.value * 0.06f).dp.coerceAtLeast(2.dp)
     } else {
-        (size.value * 0.11f).dp.coerceAtLeast(3.dp)
+        (size.value * 0.04f).dp.coerceAtLeast(1.5.dp)
     }
 
     // 2. Continuous activity loops — ONLY run while actively working (non-IDLE / non-OFFLINE).
@@ -135,7 +135,7 @@ fun AeginRobotDogMascot(
     var typingPhase = 0f
 
     val sideTurnProgress by animateFloatAsState(
-        targetValue = if (state.isBusy && useVectorCompanion) 1f else 0f,
+        targetValue = if (state.isBusy && !isCorporateLogo) 1f else 0f,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "SideTurnProgress"
     )
@@ -143,7 +143,7 @@ fun AeginRobotDogMascot(
     if (isAnimatingActive || (showTelemetryEffects && showRingSpinner)) {
         val infiniteTransition = rememberInfiniteTransition(label = "MascotLiveLoops")
 
-        if (state.isBusy && useVectorCompanion) {
+        if (state.isBusy && !isCorporateLogo) {
             typingPhase = infiniteTransition.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
@@ -274,35 +274,51 @@ fun AeginRobotDogMascot(
             val w = this.size.width
             val h = this.size.height
 
-            // Soft radial drop shadow beneath the PNG so the icon floats above the circular badge
+            // Rich 3D pop-out backlight halo + deep ground contact drop shadow
+            if (!isCorporateLogo) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            earGlowColor.copy(alpha = if (state.isBusy) 0.34f else 0.22f),
+                            earGlowColor.copy(alpha = 0.07f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.50f, h * 0.44f),
+                        radius = w * 0.48f
+                    ),
+                    radius = w * 0.48f,
+                    center = Offset(w * 0.50f, h * 0.44f)
+                )
+            }
+            // Layered deep contact drop shadow beneath the paws so the figure pops out in 3D
             drawOval(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.Black.copy(alpha = if (theme.isDark) 0.45f else 0.24f),
+                        Color.Black.copy(alpha = if (theme.isDark) 0.72f else 0.40f),
+                        Color.Black.copy(alpha = if (theme.isDark) 0.32f else 0.16f),
                         Color.Transparent
                     ),
-                    center = Offset(w * 0.50f, h * 0.80f),
-                    radius = w * 0.36f
+                    center = Offset(w * 0.50f, h * 0.84f),
+                    radius = w * 0.40f
                 ),
-                topLeft = Offset(w * 0.14f, h * 0.64f),
-                size = Size(w * 0.72f, h * 0.28f)
+                topLeft = Offset(w * 0.10f, h * 0.69f),
+                size = Size(w * 0.80f, h * 0.26f)
             )
 
             if (showTelemetryEffects) {
-                // Ground aura beneath companion (state-colored teal/emerald for vector companions; magenta only for Classic 3D Dog)
+                // Ground aura beneath companion (state-colored teal/emerald/cyan)
                 if (!disableBitmapMotion) {
-                    val groundAuraColor = if (useVectorCompanion) earGlowColor else Color(0xFFEC4899)
                     drawOval(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                groundAuraColor.copy(alpha = (if (useVectorCompanion) 0.24f else pawGlowAlpha) * (0.7f + 0.3f * verticalBob)),
+                                earGlowColor.copy(alpha = 0.28f * (0.7f + 0.3f * verticalBob)),
                                 Color.Transparent
                             ),
-                            center = Offset(w * 0.48f, h * 0.89f),
-                            radius = w * 0.34f
+                            center = Offset(w * 0.50f, h * 0.88f),
+                            radius = w * 0.36f
                         ),
-                        topLeft = Offset(w * 0.16f, h * 0.78f),
-                        size = Size(w * 0.64f, h * 0.20f)
+                        topLeft = Offset(w * 0.14f, h * 0.78f),
+                        size = Size(w * 0.72f, h * 0.20f)
                     )
                 }
 
@@ -369,13 +385,31 @@ fun AeginRobotDogMascot(
             } else {
                 val rawDogBitmap = imageResource(Res.drawable.app_icon)
                 val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
-                val prefilteredDogBitmap = remember(rawDogBitmap, targetPx, disableBitmapMotion) {
-                    if (disableBitmapMotion) {
+                val prefilteredDogBitmap = remember(rawDogBitmap, targetPx, isLowDpiDisplay) {
+                    if (isLowDpiDisplay) {
                         downscaleProgressivelyForDisplay(rawDogBitmap, targetPx)
                     } else {
                         rawDogBitmap
                     }
                 }
+                // Soft offset drop-shadow pass behind the realistic robot dog so it visibly pops out!
+                Image(
+                    bitmap = prefilteredDogBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.Medium,
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
+                        Color.Black.copy(alpha = if (theme.isDark) 0.52f else 0.28f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = 2.5f
+                            translationY = 4.5f
+                            scaleX = 1.03f
+                            scaleY = 1.03f
+                        }
+                )
                 Image(
                     bitmap = prefilteredDogBitmap,
                     contentDescription = if (isCorporateLogo) "Brand Assistant (${state.statusLabel})" else "Aegin Robot Dog (${state.statusLabel})",
@@ -436,6 +470,51 @@ fun AeginRobotDogMascot(
                                 eyeRadiusX = w * 0.052f,
                                 eyeRadiusY = h * 0.062f,
                                 progress = blinkProgress
+                            )
+                        }
+
+                        // 4. Holographic Mini-Keyboard & Keystroke Ripples in front of front paws when busy!
+                        if (sideTurnProgress > 0.05f) {
+                            val alpha = sideTurnProgress.coerceIn(0f, 1f)
+                            val angle = typingPhase * 2f * PI.toFloat()
+                            val leftTap = sin(angle) > 0f
+                            val rightTap = !leftTap
+
+                            val kbPath = Path().apply {
+                                moveTo(w * 0.42f, h * 0.79f)
+                                lineTo(w * 0.94f, h * 0.75f)
+                                lineTo(w * 0.90f, h * 0.90f)
+                                lineTo(w * 0.38f, h * 0.93f)
+                                close()
+                            }
+                            drawPath(kbPath, Color(0xFF071320).copy(alpha = 0.88f * alpha))
+                            drawPath(
+                                kbPath,
+                                earGlowColor.copy(alpha = 0.92f * alpha),
+                                style = Stroke(width = (w * 0.022f).coerceAtLeast(1.2f))
+                            )
+                            val keyXs = listOf(0.47f, 0.58f, 0.69f, 0.79f)
+                            keyXs.forEachIndexed { idx, kx ->
+                                val lit = if (idx % 2 == 0) leftTap else rightTap
+                                drawRoundRect(
+                                    color = (if (lit) Color(0xFF64F6D2) else earGlowColor.copy(alpha = 0.40f)).copy(alpha = alpha),
+                                    topLeft = Offset(w * kx, h * (0.83f - idx * 0.01f)),
+                                    size = Size(w * 0.075f, h * 0.042f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                                )
+                            }
+                            // Rising holographic keystroke sparks right above the paws
+                            val s1 = typingPhase % 1f
+                            val s2 = (typingPhase + 0.5f) % 1f
+                            drawCircle(
+                                color = Color(0xFF64F6D2).copy(alpha = (1f - s1) * alpha),
+                                radius = (w * 0.024f).coerceAtLeast(1.2f),
+                                center = Offset(w * 0.58f, h * (0.76f - s1 * 0.16f))
+                            )
+                            drawCircle(
+                                color = earGlowColor.copy(alpha = (1f - s2) * alpha),
+                                radius = (w * 0.020f).coerceAtLeast(1.1f),
+                                center = Offset(w * 0.76f, h * (0.74f - s2 * 0.16f))
                             )
                         }
                     }

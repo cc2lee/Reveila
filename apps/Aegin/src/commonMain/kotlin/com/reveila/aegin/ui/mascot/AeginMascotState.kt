@@ -13,8 +13,8 @@ enum class AeginCompanionSpecies(
 
     companion object {
         fun fromId(id: String?): AeginCompanionSpecies {
-            if (id.isNullOrBlank()) return CYBER_PUP
-            return entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: CYBER_PUP
+            if (id.isNullOrBlank()) return CLASSIC_DOG
+            return entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: CLASSIC_DOG
         }
     }
 }
@@ -36,7 +36,7 @@ data class AeginMascotState(
     val phase: AeginMascotPhase = AeginMascotPhase.IDLE,
     val tokensPerSecond: Float = 0f,
     val statusLabel: String = "Ready",
-    val species: AeginCompanionSpecies = AeginCompanionSpecies.CYBER_PUP
+    val species: AeginCompanionSpecies = AeginCompanionSpecies.CLASSIC_DOG
 ) {
     val isBusy: Boolean
         get() = phase == AeginMascotPhase.ROUTING_LOCAL ||
