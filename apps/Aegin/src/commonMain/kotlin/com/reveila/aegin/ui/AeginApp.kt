@@ -386,15 +386,21 @@ private fun AeginAdaptiveNavSidebar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
-                        .background(theme.primaryGradient),
+                        .background(Color(0xFF070B12))
+                        .border(1.dp, theme.cyan.copy(alpha = 0.45f), CircleShape)
+                        .padding(3.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    AeginVectorIcon(
-                        type = AeginIconType.SPARKLES,
-                        tint = Color.White,
-                        size = 15.dp
+                    com.reveila.aegin.ui.mascot.AeginCompanionCanvas(
+                        species = com.reveila.aegin.ui.mascot.AeginCompanionSpecies.SOVEREIGN_KEY,
+                        phase = com.reveila.aegin.ui.mascot.AeginMascotPhase.IDLE,
+                        accentColor = theme.cyan,
+                        blinkProgress = 0f,
+                        spinDegrees = 0f,
+                        pulseProgress = 0.25f,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
                 Column {
@@ -420,13 +426,19 @@ private fun AeginAdaptiveNavSidebar(
                     .align(Alignment.CenterHorizontally)
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(theme.primaryGradient),
+                    .background(Color(0xFF070B12))
+                    .border(1.dp, theme.cyan.copy(alpha = 0.45f), CircleShape)
+                    .padding(3.dp),
                 contentAlignment = Alignment.Center
             ) {
-                AeginVectorIcon(
-                    type = AeginIconType.SPARKLES,
-                    tint = Color.White,
-                    size = 16.dp
+                com.reveila.aegin.ui.mascot.AeginCompanionCanvas(
+                    species = com.reveila.aegin.ui.mascot.AeginCompanionSpecies.SOVEREIGN_KEY,
+                    phase = com.reveila.aegin.ui.mascot.AeginMascotPhase.IDLE,
+                    accentColor = theme.cyan,
+                    blinkProgress = 0f,
+                    spinDegrees = 0f,
+                    pulseProgress = 0.25f,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }

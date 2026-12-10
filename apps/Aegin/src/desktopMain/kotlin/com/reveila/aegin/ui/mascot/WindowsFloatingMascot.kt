@@ -71,8 +71,8 @@ object WindowsMascotTrayRenderer {
     private val baseDogImage: BufferedImage? by lazy {
         val loader = Thread.currentThread().contextClassLoader
         val candidates = listOf(
-            "composeResources/reveila_suite.apps.aegin.generated.resources/drawable/app_icon.png",
-            "aegin_icon.png"
+            "aegin_icon.png",
+            "composeResources/reveila_suite.apps.aegin.generated.resources/drawable/app_icon.png"
         )
         candidates.firstNotNullOfOrNull { path ->
             try {
