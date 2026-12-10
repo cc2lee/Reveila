@@ -217,18 +217,23 @@ fun AeginRobotDogMascot(
         ).value
     }
 
-    // 3. Natural periodic eye blink (~4s when robot-dog overlays are active)
+    // 3. Natural periodic eye blink (~4.5s) — always reset isBlinking on phase change/cancellation
+    // so eyelids never get stuck closed when transitioning from busy/happy back to idle.
     var isBlinking by remember { mutableStateOf(false) }
     LaunchedEffect(phase, disableBitmapMotion, showTelemetryEffects) {
-        if (disableBitmapMotion || !showTelemetryEffects) {
-            isBlinking = false
+        isBlinking = false
+        if (disableBitmapMotion || !showTelemetryEffects || phase == AeginMascotPhase.HAPPY_SUCCESS || phase == AeginMascotPhase.OFFLINE_LOCAL) {
             return@LaunchedEffect
         }
-        while (true) {
-            val waitMs = if (state.isBusy) 4200L else 4500L
-            delay(waitMs)
-            isBlinking = true
-            delay(130L)
+        try {
+            while (true) {
+                val waitMs = if (state.isBusy) 4200L else 4500L
+                delay(waitMs)
+                isBlinking = true
+                delay(130L)
+                isBlinking = false
+            }
+        } finally {
             isBlinking = false
         }
     }
