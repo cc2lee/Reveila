@@ -1201,19 +1201,57 @@ object AeginBridge {
     fun parseAgentReplyText(raw: String): Pair<String, String?> = parseAgentResponse(raw, null)
 
     fun parseAgentReplyWithAttachment(raw: String, fallbackSessionId: String? = null): ParsedAgentReply {
+        val candidate = stripJsonCodeFence(raw)
         return try {
-            val element = json.parseToJsonElement(raw)
+            val element = json.parseToJsonElement(candidate)
             val obj = parsePossiblyNestedObject(element)
-            val answer = obj["answer"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+            val rawAnswer = obj["answer"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
                 ?: obj["result"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
                 ?: obj["reasoning"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
                 ?: raw
+            val answer = unwrapNestedProtocolEnvelope(rawAnswer)
             val newSessionId = obj["sessionId"]?.jsonPrimitive?.contentOrNull ?: fallbackSessionId
             val attachment = parseToolAttachment(obj["toolAttachment"])
             ParsedAgentReply(text = answer, sessionId = newSessionId, attachment = attachment)
         } catch (_: Exception) {
-            ParsedAgentReply(text = raw, sessionId = fallbackSessionId, attachment = null)
+            ParsedAgentReply(text = unwrapNestedProtocolEnvelope(raw), sessionId = fallbackSessionId, attachment = null)
         }
+    }
+
+    private fun stripJsonCodeFence(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        val firstNewline = trimmed.indexOf('\n')
+        if (firstNewline < 0) return trimmed
+        val body = trimmed.substring(firstNewline + 1)
+        val closing = body.lastIndexOf("```")
+        return (if (closing >= 0) body.substring(0, closing) else body).trim()
+    }
+
+    private fun unwrapNestedProtocolEnvelope(text: String): String {
+        var current = text
+        repeat(2) {
+            val unfenced = stripJsonCodeFence(current)
+            if (!unfenced.startsWith("{") || !unfenced.endsWith("}")) return current
+            val parsed = try {
+                val obj = parsePossiblyNestedObject(json.parseToJsonElement(unfenced))
+                val hasProtocolKey = obj.containsKey("status") || obj.containsKey("confidence-score") || obj.containsKey("reasoning")
+                if (hasProtocolKey) {
+                    obj["result"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: obj["answer"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (parsed != null) {
+                current = parsed
+            } else {
+                return current
+            }
+        }
+        return current
     }
 
     private fun parseToolAttachment(element: JsonElement?): ChatToolAttachment? {

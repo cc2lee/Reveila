@@ -258,7 +258,7 @@ fun HomeScreen(
 
     fun parsePersistedAssistantMessage(role: String, rawContent: String): Pair<String, ChatToolAttachment?> {
         val trimmed = rawContent.trim()
-        if (!role.equals("ASSISTANT", ignoreCase = true) || !trimmed.startsWith("{")) {
+        if (!role.equals("ASSISTANT", ignoreCase = true) || (!trimmed.startsWith("{") && !trimmed.startsWith("```"))) {
             return rawContent to null
         }
         return try {
