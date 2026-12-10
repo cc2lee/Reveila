@@ -67,6 +67,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -1444,7 +1445,13 @@ fun HomeScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 0.dp)
         ) {
             val isWideDesktop = maxWidth >= 600.dp
-            val headerMascotSize = if (isWideDesktop) 64.dp else 50.dp
+            val isFloatingClassicDog = mascotState.species == com.reveila.aegin.ui.mascot.AeginCompanionSpecies.CLASSIC_DOG
+            val headerMascotSize = when {
+                isFloatingClassicDog && isWideDesktop -> 88.dp
+                isFloatingClassicDog -> 74.dp
+                isWideDesktop -> 64.dp
+                else -> 50.dp
+            }
             val isLeadNode = pairedClusterStatus.mode == "DESKTOP_LEAD" || pairedClusterStatus.isServerRunning
             val isClusterMember = !isLeadNode && pairedClusterStatus.mode == "MOBILE_PAIRED"
             val isClusterHealthy = when {
@@ -1570,13 +1577,16 @@ fun HomeScreen(
                 mascotState
             }
             Box(
-                modifier = Modifier.align(Alignment.Center)
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .zIndex(10f)
             ) {
                 AeginRobotDogMascot(
                     state = effectiveMascotState,
                     mode = if (isWideDesktop) AeginMascotMode.COMPANION else AeginMascotMode.SMALL_BADGE,
                     size = headerMascotSize,
-                    showTelemetryEffects = true
+                    showTelemetryEffects = true,
+                    floatingPopOut = true
                 )
             }
 

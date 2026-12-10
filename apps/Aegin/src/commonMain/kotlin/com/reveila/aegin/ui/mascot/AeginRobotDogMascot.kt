@@ -1,5 +1,6 @@
 package com.reveila.aegin.ui.mascot
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -57,6 +58,8 @@ import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.imageResource
 import reveila_suite.apps.aegin.generated.resources.Res
 import reveila_suite.apps.aegin.generated.resources.app_icon
+import reveila_suite.apps.aegin.generated.resources.robot_dog_happy
+import reveila_suite.apps.aegin.generated.resources.robot_dog_typing
 
 enum class AeginMascotMode(val defaultSize: Dp) {
     SMALL_BADGE(36.dp),
@@ -69,7 +72,8 @@ fun AeginRobotDogMascot(
     modifier: Modifier = Modifier,
     mode: AeginMascotMode = AeginMascotMode.COMPANION,
     size: Dp = mode.defaultSize,
-    showTelemetryEffects: Boolean = true
+    showTelemetryEffects: Boolean = true,
+    floatingPopOut: Boolean = false
 ) {
     val phase = state.phase
     val isCompactBadge = size <= 44.dp
@@ -257,8 +261,11 @@ fun AeginRobotDogMascot(
         else -> coordinationSwing * 1.2f
     }
 
-    Box(
-        modifier = modifier
+    val isFloating3dDog = floatingPopOut && !useVectorCompanion && !isCorporateLogo
+    val containerModifier = if (isFloating3dDog) {
+        modifier.size(size)
+    } else {
+        modifier
             .size(size)
             .clip(CircleShape)
             .background(theme.card)
@@ -266,7 +273,11 @@ fun AeginRobotDogMascot(
                 width = 1.5.dp,
                 color = if (state.isBusy) earGlowColor.copy(alpha = 0.65f) else theme.glassBorder,
                 shape = CircleShape
-            ),
+            )
+    }
+
+    Box(
+        modifier = containerModifier,
         contentAlignment = Alignment.Center
     ) {
         // Underlay: Soft drop shadow beneath the icon + ambient coordination signal ring
@@ -322,8 +333,8 @@ fun AeginRobotDogMascot(
                     )
                 }
 
-                // Clean centered vector coordination ring when brokering user <-> AI
-                if (showRingSpinner) {
+                // Clean centered vector coordination ring when brokering user <-> AI (subtle arc halo for floating 3D dog)
+                if (showRingSpinner && !isFloating3dDog) {
                     val pivot = Offset(w * 0.5f, h * 0.5f)
                     val inset = w * 0.06f
                     val ringSize = w - (inset * 2f)
@@ -383,40 +394,61 @@ fun AeginRobotDogMascot(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val rawDogBitmap = imageResource(Res.drawable.app_icon)
+                val idleDogBitmap = imageResource(Res.drawable.app_icon)
+                val typingDogBitmap = imageResource(Res.drawable.robot_dog_typing)
+                val happyDogBitmap = imageResource(Res.drawable.robot_dog_happy)
+                val activePoseKey = when {
+                    isCorporateLogo -> "idle"
+                    state.isBusy -> "typing"
+                    phase == AeginMascotPhase.HAPPY_SUCCESS -> "happy"
+                    else -> "idle"
+                }
                 val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
-                val prefilteredDogBitmap = remember(rawDogBitmap, targetPx, isLowDpiDisplay) {
+                val activeRawBitmap = when (activePoseKey) {
+                    "typing" -> typingDogBitmap
+                    "happy" -> happyDogBitmap
+                    else -> idleDogBitmap
+                }
+                val prefilteredDogBitmap = remember(activeRawBitmap, targetPx, isLowDpiDisplay) {
                     if (isLowDpiDisplay) {
-                        downscaleProgressivelyForDisplay(rawDogBitmap, targetPx)
+                        downscaleProgressivelyForDisplay(activeRawBitmap, targetPx)
                     } else {
-                        rawDogBitmap
+                        activeRawBitmap
                     }
                 }
-                // Soft offset drop-shadow pass behind the realistic robot dog so it visibly pops out!
-                Image(
-                    bitmap = prefilteredDogBitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.Medium,
-                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
-                        Color.Black.copy(alpha = if (theme.isDark) 0.52f else 0.28f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            translationX = 2.5f
-                            translationY = 4.5f
-                            scaleX = 1.03f
-                            scaleY = 1.03f
-                        }
-                )
-                Image(
-                    bitmap = prefilteredDogBitmap,
-                    contentDescription = if (isCorporateLogo) "Brand Assistant (${state.statusLabel})" else "Aegin Robot Dog (${state.statusLabel})",
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier.fillMaxSize()
-                )
+                Crossfade(
+                    targetState = prefilteredDogBitmap,
+                    animationSpec = tween(durationMillis = 220),
+                    label = "RobotDogPoseCrossfade"
+                ) { poseBitmap ->
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Rich 3D offset drop-shadow pass behind the robot puppy so it pops right out!
+                        Image(
+                            bitmap = poseBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.Medium,
+                            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
+                                Color.Black.copy(alpha = if (theme.isDark) 0.58f else 0.30f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = 3f
+                                    translationY = 5.5f
+                                    scaleX = 1.03f
+                                    scaleY = 1.03f
+                                }
+                        )
+                        Image(
+                            bitmap = poseBitmap,
+                            contentDescription = if (isCorporateLogo) "Brand Assistant (${state.statusLabel})" else "Aegin Robot Dog (${state.statusLabel})",
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
 
                 // Precision overlays aligned to robot dog ears/eyes (skipped for corporate logos and low-DPI desktop displays)
                 if (showTelemetryEffects && !disableBitmapMotion) {
@@ -457,8 +489,8 @@ fun AeginRobotDogMascot(
                             style = Stroke(width = (w * 0.016f).coerceAtLeast(1.2f))
                         )
 
-                        // 3. Metallic Eyelid Blink Overlay over glossy eyes
-                        if (blinkProgress > 0.02f) {
+                        // 3. Metallic Eyelid Blink Overlay over glossy eyes (idle/listening pose only)
+                        if (activePoseKey == "idle" && blinkProgress > 0.02f) {
                             drawEyelidBlink(
                                 eyeCenter = Offset(w * 0.465f, h * 0.37f),
                                 eyeRadiusX = w * 0.068f,
@@ -473,48 +505,25 @@ fun AeginRobotDogMascot(
                             )
                         }
 
-                        // 4. Holographic Mini-Keyboard & Keystroke Ripples in front of front paws when busy!
-                        if (sideTurnProgress > 0.05f) {
-                            val alpha = sideTurnProgress.coerceIn(0f, 1f)
-                            val angle = typingPhase * 2f * PI.toFloat()
-                            val leftTap = sin(angle) > 0f
-                            val rightTap = !leftTap
-
-                            val kbPath = Path().apply {
-                                moveTo(w * 0.42f, h * 0.79f)
-                                lineTo(w * 0.94f, h * 0.75f)
-                                lineTo(w * 0.90f, h * 0.90f)
-                                lineTo(w * 0.38f, h * 0.93f)
-                                close()
-                            }
-                            drawPath(kbPath, Color(0xFF071320).copy(alpha = 0.88f * alpha))
-                            drawPath(
-                                kbPath,
-                                earGlowColor.copy(alpha = 0.92f * alpha),
-                                style = Stroke(width = (w * 0.022f).coerceAtLeast(1.2f))
-                            )
-                            val keyXs = listOf(0.47f, 0.58f, 0.69f, 0.79f)
-                            keyXs.forEachIndexed { idx, kx ->
-                                val lit = if (idx % 2 == 0) leftTap else rightTap
-                                drawRoundRect(
-                                    color = (if (lit) Color(0xFF64F6D2) else earGlowColor.copy(alpha = 0.40f)).copy(alpha = alpha),
-                                    topLeft = Offset(w * kx, h * (0.83f - idx * 0.01f)),
-                                    size = Size(w * 0.075f, h * 0.042f),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
-                                )
-                            }
-                            // Rising holographic keystroke sparks right above the paws
+                        // 4. Animated glowing cyan/mint keystroke sparkles rising above the 3D holographic keyboard when typing!
+                        if (activePoseKey == "typing") {
                             val s1 = typingPhase % 1f
-                            val s2 = (typingPhase + 0.5f) % 1f
+                            val s2 = (typingPhase + 0.33f) % 1f
+                            val s3 = (typingPhase + 0.66f) % 1f
                             drawCircle(
-                                color = Color(0xFF64F6D2).copy(alpha = (1f - s1) * alpha),
-                                radius = (w * 0.024f).coerceAtLeast(1.2f),
-                                center = Offset(w * 0.58f, h * (0.76f - s1 * 0.16f))
+                                color = Color(0xFF64F6D2).copy(alpha = (1f - s1) * 0.92f),
+                                radius = (w * 0.026f).coerceAtLeast(1.4f),
+                                center = Offset(w * 0.60f, h * (0.74f - s1 * 0.18f))
                             )
                             drawCircle(
-                                color = earGlowColor.copy(alpha = (1f - s2) * alpha),
-                                radius = (w * 0.020f).coerceAtLeast(1.1f),
-                                center = Offset(w * 0.76f, h * (0.74f - s2 * 0.16f))
+                                color = earGlowColor.copy(alpha = (1f - s2) * 0.88f),
+                                radius = (w * 0.022f).coerceAtLeast(1.2f),
+                                center = Offset(w * 0.73f, h * (0.72f - s2 * 0.18f))
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = (1f - s3) * 0.85f),
+                                radius = (w * 0.018f).coerceAtLeast(1.0f),
+                                center = Offset(w * 0.82f, h * (0.70f - s3 * 0.15f))
                             )
                         }
                     }
