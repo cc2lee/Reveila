@@ -907,7 +907,14 @@ fun HomeScreen(
             trimmed
         }
 
-        if (hasNoActiveModel) {
+        val liveSelection = activeSelection
+        val liveAutoMode = liveSelection == "AUTO"
+        val liveLocalMode = liveSelection == "LOCAL"
+        val liveClusterMode = liveSelection == "CLUSTER"
+        val liveHasNoActiveModel = liveSelection == "NONE"
+        val liveCloudProviderName = cloudProviderName
+
+        if (liveHasNoActiveModel) {
             isStatusExpanded = true
             messages.add(
                 ChatMessage(
@@ -921,8 +928,8 @@ fun HomeScreen(
             return
         }
 
-        if (!skipCapabilityCheck && !isAutoMode && !isClusterMode) {
-            val activeProviderForCheck = if (isLocalMode) "On-Device Model" else cloudProviderName
+        if (!skipCapabilityCheck && !liveAutoMode && !liveClusterMode) {
+            val activeProviderForCheck = if (liveLocalMode) "On-Device Model" else liveCloudProviderName
             if (activeProviderForCheck.isNotBlank()) {
                 scope.launch {
                     val check = AeginBridge.assessPromptCapability(trimmed, activeProviderForCheck)
@@ -939,9 +946,9 @@ fun HomeScreen(
         }
 
         val currentBadge = when {
-            isAutoMode -> "Auto"
-            isLocalMode -> "On-Device"
-            else -> cloudProviderName
+            liveAutoMode -> "Auto"
+            liveLocalMode -> "On-Device"
+            else -> liveCloudProviderName
         }
         if (!confirmGovernanceOverride) {
             val userMsg = ChatMessage(
@@ -955,20 +962,20 @@ fun HomeScreen(
         }
         prompt = ""
         isThinking = true
-        if (isLocalMode || isAutoMode) {
+        if (liveLocalMode || liveAutoMode) {
             mascotController.onLocalSlmRouting()
         } else {
-            mascotController.onCoordinatingWithModel(cloudProviderName.ifBlank { "Cloud AI" })
+            mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
         }
         activeInferenceStepLabel = when {
-            isAutoMode -> "Routing request..."
-            isLocalMode -> "Preparing local context..."
-            else -> "Reasoning ($cloudProviderName)..."
+            liveAutoMode -> "Routing request..."
+            liveLocalMode -> "Preparing local context..."
+            else -> "Reasoning ($liveCloudProviderName)..."
         }
         activeProcessNote = when {
-            isAutoMode -> "Choosing the best AI for your request..."
-            isLocalMode -> "Searching your Knowledge Vault & thinking privately..."
-            else -> "Routing prompt via $cloudProviderName..."
+            liveAutoMode -> "Choosing the best AI for your request..."
+            liveLocalMode -> "Searching your Knowledge Vault & thinking privately..."
+            else -> "Routing prompt via $liveCloudProviderName..."
         }
 
         val currentHistory = messages.toList()
@@ -1023,9 +1030,9 @@ fun HomeScreen(
             }
 
             val currentAssistantMode = when {
-                isAutoMode -> "Auto"
-                isLocalMode -> "On-Device Model"
-                else -> cloudProviderName
+                liveAutoMode -> "Auto"
+                liveLocalMode -> "On-Device Model"
+                else -> liveCloudProviderName
             }
 
             var hadDispatchError = false
@@ -1034,7 +1041,7 @@ fun HomeScreen(
                 val baseScope = if (vaultScopePaths.isNotEmpty()) vaultScopePaths else pinnedVaultScopePaths
                 val effectiveVaultScope = (baseScope + atRefPaths).distinct()
                 AeginBridge.setVaultSearchScope(effectiveVaultScope)
-                val reply = if (isLocalMode || isAutoMode) {
+                val reply = if (liveLocalMode || liveAutoMode) {
                     mascotController.onLocalSlmRouting()
                     val streamedText = StringBuilder()
                     val streamStartMs = Clock.System.now().toEpochMilliseconds()
@@ -1060,7 +1067,7 @@ fun HomeScreen(
                         streamedText.toString()
                     } else {
                         activeInferenceStepLabel = "Reasoning..."
-                        mascotController.onCoordinatingWithModel(cloudProviderName.ifBlank { "AI Model" })
+                        mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "AI Model" })
                         val (ans, _) = AeginBridge.askAgentInSpace(
                             prompt = wirePrompt,
                             spaceId = normalizedSpaceId,
@@ -1072,7 +1079,7 @@ fun HomeScreen(
                         ans
                     }
                 } else {
-                    mascotController.onCoordinatingWithModel(cloudProviderName.ifBlank { "Cloud AI" })
+                    mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
                     val (ans, _) = AeginBridge.askAgentInSpace(
                         prompt = wirePrompt,
                         spaceId = normalizedSpaceId,
