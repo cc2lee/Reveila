@@ -114,3 +114,98 @@ Microsoft Store accepts two Windows packaging options:
 1. In Microsoft Partner Center (*Account settings → User management → Microsoft Entra applications*), register an Entra ID app and grant it **Manager** permission on Aegin, then record:
    - `MS_STORE_TENANT_ID`, `MS_STORE_CLIENT_ID`, `MS_STORE_CLIENT_SECRET`, `MS_STORE_APP_ID`.
 2. With those credentials configured in GitHub Actions / local env, we can automate future Windows Store submissions via the **Microsoft Store Submission REST API (`msstore-cli`)**!
+
+---
+
+## Part 3: Ready-to-Paste App Store Introductions & Listing Copy
+
+### Google Play Store — Copy & Paste
+
+- **App Name (≤ 30 chars):**  
+  `Aegin — Private AI Companion`
+
+- **Short Description (78 / 80 chars):**  
+  `Private on-device AI companion, Knowledge Vault & smart multi-model workspace.`
+
+- **Full Description (ready to paste, ~1,650 / 4,000 chars):**
+  > **Your AI doesn’t need a passport. Or a signal.**
+  >
+  > **Aegin** (powered by Reveila) is your sovereign, private AI workspace and companion—built to run fast on-device AI offline, automatically route tasks to the best performance-cost model, and keep your documents, credentials, and rules strictly under your control.
+  >
+  > **WHY AEGIN?**
+  >
+  > • **Offline-First On-Device AI ("Flight Mode" Ready)**  
+  > Download and run local GGUF models directly on your phone at \$0 per token. Chat, summarize, and search your personal Knowledge Vault even with zero internet connection.
+  >
+  > • **Smart Multi-Model Auto-Router (No Vendor Lock-In)**  
+  > Connect your preferred cloud or self-hosted AI providers alongside local models. Aegin automatically picks the right performance-cost model for each task—free local AI for everyday transforms and frontier models only when deep reasoning or live web research is needed.
+  >
+  > • **Sovereign Knowledge Vault**  
+  > Index your local PDFs, notes, and folders on-device and ask questions with grounded citations—without uploading your private files to third-party clouds.
+  >
+  > • **Natural-Language Tasks & Reminders (Deterministic & Zero-Token)**  
+  > Schedule exact date/time reminders and repeatable automations in plain English. Lock repeatable workflows into deterministic zero-LLM steps for 100% consistent execution.
+  >
+  > • **Standing Instructions That Actually Stick**  
+  > Tell Aegin your preferences and rules once—they persist across sessions and sync across your paired devices.
+  >
+  > • **Unified Phone + Desktop Cluster**  
+  > Pair Aegin Mobile with Aegin Desktop or your private home server over encrypted LAN/Tailscale to tap into your PC's GPU power while keeping your phone light and battery-friendly.
+  >
+  > • **Zero-Trust Governance & Instant Kill Switch**  
+  > Protect API keys and logins in a blind credential vault, review sensitive actions with Human-in-the-Loop approval cards, audit every step, and stop any task instantly with the Kill Switch.
+
+- **Release Notes (`v1.0.0`, ≤ 500 chars):**
+  > Welcome to Aegin v1.0.0!
+  > • Private on-device GGUF inference + Smart Multi-Model Auto-Router
+  > • Local Sovereign Knowledge Vault with cited answers
+  > • Natural-language reminders & deterministic zero-LLM tasks
+  > • Standing instructions, Zero-Trust Password Vault & Kill Switch
+  > • Encrypted Mobile ↔ Desktop Cluster pairing
+
+---
+
+### Microsoft Store (Windows 11 Desktop) — Copy & Paste
+
+- **App Name:**  
+  `Aegin by Reveila`
+
+- **Short Description (≤ 200 chars):**  
+  `A sovereign AI workspace & self-improving agent studio for Windows—combining free local GPU inference, smart multi-model routing, private Knowledge Vault, and hot-loaded plugins.`
+
+- **Full Description (ready to paste):**
+  > **One AI Intelligence Hub. Best Model for Every Task — Automatically.**
+  >
+  > **Aegin for Windows** (powered by the Reveila runtime fabric) is a sovereign AI workspace and extensible agent studio engineered for power users, developers, and teams who want full ownership of their intelligence, data, and AI spend.
+  >
+  > **KEY CAPABILITIES**
+  >
+  > • **Free Local GPU Inference + Smart Auto-Router**  
+  > Run local GGUF models directly on your Windows PC GPU/CPU at \$0 token cost, or connect your preferred cloud and self-hosted LLMs. Aegin’s Smart Auto-Router chooses the optimal performance-cost model for every prompt automatically—with zero vendor lock-in.
+  >
+  > • **Self-Improving Plugin Forge (Natural Language → Hot-Loaded Plugins)**  
+  > Need a capability that doesn’t exist yet? Enable the opt-in Plugin Forge and describe what you need in plain English. Aegin synthesizes, security-audits, compiles in-process, smoke-tests, and presents a 1-click Approval Card to hot-load new Reveila plugins with zero restart.
+  >
+  > • **Sovereign Knowledge Vault**  
+  > Point Aegin at your local documents, PDFs, and project folders to search, analyze, and synthesize answers locally—your private files never leave your machine.
+  >
+  > • **Deterministic Declarative & Hybrid Tasks**  
+  > Create recurring automations and scheduled checks in plain English. Run repeatable API, CSV, JSON, math, and alert workflows with 0 LLM tokens and 100% consistency, invoking AI only when needed.
+  >
+  > • **Unified Multi-Device Cluster (Phone + Windows GPU + Server)**  
+  > Pair your Android/iOS Aegin Mobile app with your Windows PC as a Cluster Lead Node—giving your phone full access to your desktop GPU, plugins, and synced standing instructions with zero static IP required.
+  >
+  > • **Governed by Default**  
+  > Built-in Zero-Trust Password Vault (blind `SEC:`/`REF:` injection), Human-in-the-Loop approval cards, Flight Recorder causal audit trail, and an instant Kill Switch.
+
+- **Microsoft Store Key Features (Bullet List — up to 20 items, ≤ 200 chars each):**
+  1. `Private on-device GGUF AI inference powered by your Windows PC GPU/CPU at $0 token cost`
+  2. `Smart Multi-Model Auto-Router across local, self-hosted, and cloud LLMs with zero vendor lock-in`
+  3. `Opt-in Self-Improving Plugin Forge: create, security-audit, compile, and hot-load custom plugins via chat`
+  4. `100% local Sovereign Knowledge Vault for searching and chatting with PDFs, notes, and folders`
+  5. `Deterministic Declarative & Hybrid scheduled tasks with zero-LLM execution and natural-language setup`
+  6. `Pair Aegin Mobile (Android/iOS) to your Windows PC Lead Node over encrypted LAN or Tailscale`
+  7. `Zero-Trust Password Vault, Human-in-the-Loop approvals, Flight Recorder audit logs, and instant Kill Switch`
+
+- **Search Keywords / Tags (up to 7):**  
+  `AI Assistant`, `Local LLM`, `Private AI`, `Knowledge Vault`, `AI Agents`, `Offline AI`, `Productivity`
