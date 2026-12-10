@@ -1854,6 +1854,11 @@ fun SettingsScreen(
                 com.reveila.aegin.ui.components.PluginForgeSettingsCard(
                     onNotify = { title, msg -> showAlert(title, msg) }
                 )
+
+                // 5. SELF-HEALING RUNTIME (AI log watcher & 1-tap hot-patch approval queue)
+                com.reveila.aegin.ui.components.SelfHealingSettingsCard(
+                    onNotify = { title, msg -> showAlert(title, msg) }
+                )
             }
 
             if (currentTab == "Advanced") {

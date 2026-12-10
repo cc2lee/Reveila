@@ -164,4 +164,12 @@ object Constants {
     const val AI_TOOLS_DISCOVERY_DEFAULT_LIMIT = "ai.tools.discovery.default.limit"
     const val DEFAULT_CORE_PINNED_TOOLS =
         "knowledge_vault,virtual_browser,manage_instructions,task_scheduler,workflow_plan,user_profile"
+
+    // Self-Healing Runtime (AI Log Watcher & Autonomous Hot-Patch)
+    const val AI_SELF_HEAL_ENABLED = "ai.self.heal.enabled"
+    const val AI_SELF_HEAL_MODE = "ai.self.heal.mode"
+    const val AI_SELF_HEAL_ERROR_THRESHOLD = "ai.self.heal.error.threshold"
+    const val AI_SELF_HEAL_MAX_INCIDENTS = "ai.self.heal.max.incidents"
+    const val AI_SELF_HEAL_MODE_USER_APPROVAL = "USER_APPROVAL"
+    const val AI_SELF_HEAL_MODE_AUTONOMOUS = "AUTONOMOUS"
 }

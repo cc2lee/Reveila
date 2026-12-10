@@ -43,6 +43,7 @@ reveilaApp {
             "LlmProviderFactory",
             "ClusterService",
             "PluginForgeService",
+            "SelfHealingService",
             "remote.reveila"
         )
     )

@@ -274,5 +274,13 @@
             "description": "Self-improving plugin forge that audits, compiles, smoke-tests, and hot-loads AI-authored Reveila plugins under reveila.properties governance.",
             "thread-safe": true
         }
+    },
+    {
+        "component": {
+            "name": "SelfHealingService",
+            "class": "com.reveila.ai.heal.SelfHealingService",
+            "description": "Self-healing runtime log watcher that tracks plugin/task failures, verifies AI-proposed patches, and applies 1-tap approved hot-patches.",
+            "thread-safe": true
+        }
     }
 ]

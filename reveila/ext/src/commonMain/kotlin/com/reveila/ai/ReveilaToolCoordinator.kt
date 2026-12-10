@@ -23,8 +23,10 @@ import com.reveila.tools.profile.UserProfileStore
 import com.reveila.tools.profile.UserProfileTool
 import com.reveila.tools.secrets.SecretManagerTool
 import com.reveila.ai.forge.PluginForgeService
+import com.reveila.ai.heal.SelfHealingService
 import com.reveila.tools.discovery.ToolDiscoveryTool
 import com.reveila.tools.forge.PluginForgeTool
+import com.reveila.tools.heal.SelfHealingTool
 import com.reveila.tools.tasks.TaskSchedulerTool
 import com.reveila.tools.terminal.Terminal
 import com.reveila.tools.terminal.TerminalTool
@@ -49,6 +51,7 @@ class ReveilaToolCoordinator(
     private val autonomousAgentProvider: () -> AutonomousAgent? = { null },
     private val multimodalOrchestratorProvider: () -> MultimodalOrchestrator? = { null },
     private val pluginForgeProvider: () -> PluginForgeService? = { null },
+    private val selfHealingProvider: () -> SelfHealingService? = { null },
     private val metadataRegistryProvider: () -> MetadataRegistry? = { null },
     private val dynamicToolProvider: () -> DynamicToolProvider? = { null },
     private val selfImproveEnabledProvider: () -> Boolean = { false },
@@ -293,6 +296,9 @@ class ReveilaToolCoordinator(
     val pluginForgeTool = PluginForgeTool(
         forgeServiceProvider = pluginForgeProvider
     )
+    val selfHealingTool = SelfHealingTool(
+        healingServiceProvider = selfHealingProvider
+    )
     val toolDiscoveryTool = ToolDiscoveryTool(
         metadataRegistryProvider = metadataRegistryProvider,
         dynamicToolProvider = dynamicToolProvider,
@@ -309,6 +315,7 @@ class ReveilaToolCoordinator(
             workflowPlanTool.getName() to workflowPlanTool,
             userProfileTool.getName() to userProfileTool,
             pluginForgeTool.getName() to pluginForgeTool,
+            selfHealingTool.getName() to selfHealingTool,
             knowledgeVaultTool.getName() to knowledgeVaultTool,
             vaultDocumentTool.getName() to vaultDocumentTool,
             enterpriseChannelTool.getName() to enterpriseChannelTool,

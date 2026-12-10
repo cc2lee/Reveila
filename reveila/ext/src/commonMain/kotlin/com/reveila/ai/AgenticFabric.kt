@@ -194,6 +194,15 @@ open class AgenticFabric : SystemComponent() {
                     null
                 }
             },
+            selfHealingProvider = {
+                try {
+                    val p = context?.getProxy("SelfHealingService")
+                    (p?.getInstance() as? com.reveila.ai.heal.SelfHealingService)
+                        ?: p as? com.reveila.ai.heal.SelfHealingService
+                } catch (_: Exception) {
+                    null
+                }
+            },
             metadataRegistryProvider = { metadataRegistry },
             dynamicToolProvider = { toolProvider },
             selfImproveEnabledProvider = {
@@ -363,13 +372,21 @@ open class AgenticFabric : SystemComponent() {
             isSmallLocal = isSmallLocal
         )
         val forgeHint = resolvePluginForgeHint()
+        val healHint = resolveSelfHealHint()
         val parts = listOfNotNull(
             baseConstraint?.trim()?.takeIf { it.isNotEmpty() },
             platformStyle,
             forgeHint,
+            healHint,
             standing?.trim()?.takeIf { it.isNotEmpty() }
         )
         return if (parts.isEmpty()) null else parts.joinToString("\n\n")
+    }
+
+    private fun resolveSelfHealHint(): String? {
+        val policy = com.reveila.ai.heal.SelfHealPolicy.fromProperties(context?.properties)
+        if (!policy.enabled) return null
+        return "Self-Healing Runtime is enabled (mode=${policy.mode.name}): you can call self_heal(action='list_incidents') to inspect failing plugins or declarative tasks and propose verified patches via propose_plugin_patch or propose_task_patch."
     }
 
     private fun resolvePluginForgeHint(): String? {
@@ -416,6 +433,9 @@ open class AgenticFabric : SystemComponent() {
         allowedNames.add(com.reveila.tools.discovery.ToolDiscoveryTool.TOOL_NAME)
         if (com.reveila.ai.forge.PluginForgePolicy.fromProperties(props).enabled) {
             allowedNames.add("plugin_forge")
+        }
+        if (com.reveila.ai.heal.SelfHealPolicy.fromProperties(props).enabled) {
+            allowedNames.add("self_heal")
         }
         val sessionId = session?.sessionId
         if (!sessionId.isNullOrBlank()) {

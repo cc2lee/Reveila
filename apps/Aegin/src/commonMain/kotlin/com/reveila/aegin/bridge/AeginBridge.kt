@@ -2652,4 +2652,113 @@ object AeginBridge {
             false to (e.message ?: "Failed to uninstall forged plugin.")
         }
     }
+
+    // =========================================================================
+    // Self-Healing Runtime (AI Log Watcher & Hot-Patch Approval)
+    // =========================================================================
+
+    data class SelfHealStatus(
+        val enabled: Boolean = false,
+        val mode: String = "USER_APPROVAL",
+        val detectedCount: Int = 0,
+        val patchReadyCount: Int = 0,
+        val healedCount: Int = 0
+    )
+
+    data class HealIncidentItem(
+        val incidentId: String,
+        val targetType: String,
+        val targetId: String,
+        val errorMessage: String,
+        val status: String,
+        val rootCauseDiagnosis: String = "",
+        val proposedPatchSummary: String = "",
+        val verificationOutput: String = "",
+        val proposedJavaSource: String = ""
+    )
+
+    fun parseSelfHealStatusJson(raw: String): SelfHealStatus {
+        return try {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            SelfHealStatus(
+                enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                mode = obj["mode"]?.jsonPrimitive?.contentOrNull ?: "USER_APPROVAL",
+                detectedCount = obj["detectedCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                patchReadyCount = obj["patchReadyCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                healedCount = obj["healedCount"]?.jsonPrimitive?.intOrNull ?: 0
+            )
+        } catch (_: Exception) {
+            SelfHealStatus()
+        }
+    }
+
+    fun parseHealIncidentsJson(raw: String): List<HealIncidentItem> {
+        return try {
+            val arr = json.parseToJsonElement(raw).jsonArray
+            arr.mapNotNull { elem ->
+                val obj = elem as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                val id = obj["incidentId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                HealIncidentItem(
+                    incidentId = id,
+                    targetType = obj["targetType"]?.jsonPrimitive?.contentOrNull ?: "",
+                    targetId = obj["targetId"]?.jsonPrimitive?.contentOrNull ?: "",
+                    errorMessage = obj["errorMessage"]?.jsonPrimitive?.contentOrNull ?: "",
+                    status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "DETECTED",
+                    rootCauseDiagnosis = obj["rootCauseDiagnosis"]?.jsonPrimitive?.contentOrNull ?: "",
+                    proposedPatchSummary = obj["proposedPatchSummary"]?.jsonPrimitive?.contentOrNull ?: "",
+                    verificationOutput = obj["verificationOutput"]?.jsonPrimitive?.contentOrNull ?: "",
+                    proposedJavaSource = obj["proposedJavaSource"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun getSelfHealStatus(): SelfHealStatus {
+        return try {
+            parseSelfHealStatusJson(invoke("SelfHealingService", "getStatus", emptyList()))
+        } catch (_: Exception) {
+            SelfHealStatus()
+        }
+    }
+
+    suspend fun updateSelfHealSettings(enabled: Boolean, mode: String): SelfHealStatus {
+        return try {
+            parseSelfHealStatusJson(invoke("SelfHealingService", "updateSettings", listOf(enabled.toString(), mode)))
+        } catch (_: Exception) {
+            SelfHealStatus(enabled = enabled, mode = mode)
+        }
+    }
+
+    suspend fun listPendingHeals(): List<HealIncidentItem> {
+        return try {
+            parseHealIncidentsJson(invoke("SelfHealingService", "listPendingHeals", emptyList()))
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun approveHeal(incidentId: String): Pair<Boolean, String> {
+        return try {
+            val raw = invoke("SelfHealingService", "approveHeal", listOf(incidentId))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: raw
+            ok to msg
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to apply hot-patch.")
+        }
+    }
+
+    suspend fun rejectHeal(incidentId: String, reason: String = "Rejected by user"): Pair<Boolean, String> {
+        return try {
+            val raw = invoke("SelfHealingService", "rejectHeal", listOf(incidentId, reason))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            ok to if (ok) "Rejected patch for incident '$incidentId'." else raw
+        } catch (e: Exception) {
+            false to (e.message ?: "Failed to reject patch.")
+        }
+    }
 }

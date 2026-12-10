@@ -848,6 +848,54 @@ public class ServerApiHandlers {
     }
 
     // =========================================================================
+    // 11. Self-Healing Runtime (/api/heal/**)
+    // =========================================================================
+
+    public ApiResult getHealStatus() {
+        return invokeHealMethod("getStatus");
+    }
+
+    public ApiResult updateHealSettings(Map<String, Object> body) {
+        boolean enabled = body != null && Boolean.TRUE.equals(body.get("enabled"));
+        String mode = body != null && body.get("mode") != null ? String.valueOf(body.get("mode")) : "USER_APPROVAL";
+        return invokeHealMethod("updateSettings", enabled, mode);
+    }
+
+    public ApiResult listHealIncidents(String statusFilter) {
+        return invokeHealMethod("listIncidents", statusFilter);
+    }
+
+    public ApiResult listPendingHeals() {
+        return invokeHealMethod("listPendingHeals");
+    }
+
+    public ApiResult approveHeal(String incidentId) {
+        return invokeHealMethod("approveHeal", incidentId);
+    }
+
+    public ApiResult rejectHeal(String incidentId, String reason) {
+        return invokeHealMethod("rejectHeal", incidentId, reason != null ? reason : "Rejected by user");
+    }
+
+    private ApiResult invokeHealMethod(String methodName, Object... args) {
+        try {
+            Subject subject = new Subject();
+            subject.getPrincipals().add(new RolePrincipal("admin"));
+            subject.getPrincipals().add(new RolePrincipal("user"));
+            Object res = reveila.invoke("SelfHealingService", methodName, args, "127.0.0.1", subject);
+            if (res == null) {
+                return ApiResult.notFound("Not found");
+            }
+            return ApiResult.ok(res);
+        } catch (Exception e) {
+            return ApiResult.status(503, Map.of(
+                    "ok", false,
+                    "error", e.getMessage() != null ? e.getMessage() : "SelfHealingService unavailable"
+            ));
+        }
+    }
+
+    // =========================================================================
     // Helpers
     // =========================================================================
 

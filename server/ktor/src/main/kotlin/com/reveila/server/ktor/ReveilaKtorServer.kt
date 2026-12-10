@@ -513,6 +513,41 @@ fun Application.configureReveilaKtor(
             }
         }
 
+        // Self-Healing Runtime (/api/heal/**)
+        route("/api/heal") {
+            get("/status") {
+                call.requireAuth() ?: return@get
+                call.respondApiResult(handlers.getHealStatus())
+            }
+            post("/settings") {
+                call.requireAuth(requireAdmin = true) ?: return@post
+                val body = call.receive<Map<String, Any?>>()
+                call.respondApiResult(handlers.updateHealSettings(body))
+            }
+            get("/incidents") {
+                call.requireAuth() ?: return@get
+                call.respondApiResult(handlers.listHealIncidents(call.request.queryParameters["status"]))
+            }
+            get("/pending") {
+                call.requireAuth() ?: return@get
+                call.respondApiResult(handlers.listPendingHeals())
+            }
+            post("/approve/{incidentId}") {
+                call.requireAuth() ?: return@post
+                call.respondApiResult(handlers.approveHeal(call.parameters["incidentId"] ?: ""))
+            }
+            post("/reject/{incidentId}") {
+                call.requireAuth() ?: return@post
+                val body = runCatching { call.receive<Map<String, Any?>>() }.getOrDefault(emptyMap())
+                call.respondApiResult(
+                    handlers.rejectHeal(
+                        call.parameters["incidentId"] ?: "",
+                        body["reason"]?.toString()
+                    )
+                )
+            }
+        }
+
         // Static Aegin WasmJS UI (external web/ override first, then bundled classpath:/static/)
         val webDir = File(handlers.resolveSystemHomeFile(), "web")
         if (webDir.exists() && webDir.isDirectory) {

@@ -1571,7 +1571,20 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             latestDef["lastResult"] = "⚠️ $errMsg"
             fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
             recordAuditLog("TASK_DECLARATIVE_FAILED", "Task [$taskId] ($title): $errMsg")
+            reportErrorToSelfHealing("DECLARATIVE_TASK", taskId, errMsg)
             emitTaskNotification(taskId = taskId, title = title, status = "FAILED", summary = errMsg)
+        }
+    }
+
+    private fun reportErrorToSelfHealing(targetType: String, targetId: String, errorMessage: String) {
+        try {
+            val ctx = context as? com.reveila.system.SystemContext ?: return
+            if (!ctx.hasProxy("SelfHealingService")) return
+            val healSvc = ctx.getProxy("SelfHealingService").getInstance() as? com.reveila.ai.heal.SelfHealingService
+            if (healSvc != null && healSvc.currentPolicy().enabled) {
+                healSvc.reportError(targetType, targetId, errorMessage)
+            }
+        } catch (_: Exception) {
         }
     }
 

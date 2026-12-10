@@ -39,4 +39,9 @@
 - **Decision:** Extended `tasks/*.json` with optional `executionMode` (`AI_INTERPRETED` | `DECLARATIVE` | `HYBRID`) and `steps[]` executed by a pure-Kotlin KMP `DeclarativeTaskInterpreter` (`set`, `template`, `regex_extract/replace`, `json_extract`, `csv_parse`, `math`, `condition` short-circuiting, `http_get`, `call_tool`, and `HYBRID`-only `llm_step`), wired into `AutonomousAgent` and `TaskSchedulerTool` (`create_task` + `set_steps`/`crystallize`). Runs 100% offline across Android, iOS, Desktop, and Server with zero LLM cost for deterministic steps.
 - **Reference:** `reveila/ext/src/commonMain/kotlin/com/reveila/ai/DeclarativeTaskInterpreter.kt`
 
+## 2026-12-10 — Self-Healing Runtime (`SelfHealingService` & 1-Tap Hot-Patch)
+- **Context:** Forged plugins and recurring declarative tasks can break when upstream APIs or data shapes change; ordinary users need autonomous diagnosis and safe recovery without debugging stack traces.
+- **Decision:** Implemented `SelfHealingService`, `SelfHealingTool` (`self_heal`), automatic error reporting from `AutonomousAgent`, `/api/heal/**` endpoints on Ktor and Spring servers, and `SelfHealingSettingsCard` in Aegin with `ai.self.heal.enabled=false` and `ai.self.heal.mode=USER_APPROVAL` safe defaults. Every Java patch is verified through `PluginForgeService` and every task patch is dry-run verified through `DeclarativeTaskInterpreter` before 1-tap hot-patching.
+- **Reference:** `memory-bank/ADR/0031 Self-Healing Runtime.md`
+
 

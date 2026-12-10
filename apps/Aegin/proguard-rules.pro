@@ -26,6 +26,8 @@
 # Keep Reveila reflection-invoked Self-Improving Plugin Forge, Lazy Tool Discovery, and Declarative Task Interpreter
 -keep class com.reveila.ai.forge.** { *; }
 -keep class com.reveila.tools.forge.** { *; }
+-keep class com.reveila.ai.heal.** { *; }
+-keep class com.reveila.tools.heal.** { *; }
 -keep class com.reveila.tools.discovery.** { *; }
 -keep class com.reveila.ai.DeclarativeTaskInterpreter { *; }
 -keep class com.reveila.ai.DeclarativeTaskInterpreter$* { *; }
