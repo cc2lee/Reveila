@@ -15,6 +15,9 @@
             "Temperature": 0.7,
             "Api.Key": "REF:OPENAI_KEY",
             "Intent.Options": [
+                "LOCAL_TEXT_TRANSFORM",
+                "LOCAL_STRUCTURED_EXTRACT",
+                "LOCAL_DEVICE_ACTION",
                 "CLOUD_LIVE_RETRIEVAL",
                 "CLOUD_DEEP_REASONING",
                 "CLOUD_MULTI_STEP_AGENT"
@@ -36,6 +39,9 @@
             "Temperature": 0.1,
             "Api.Key": "REF:GEMINI_KEY",
             "Intent.Options": [
+                "LOCAL_TEXT_TRANSFORM",
+                "LOCAL_STRUCTURED_EXTRACT",
+                "LOCAL_DEVICE_ACTION",
                 "CLOUD_LIVE_RETRIEVAL",
                 "CLOUD_DEEP_REASONING",
                 "CLOUD_MULTI_STEP_AGENT"
@@ -56,6 +62,9 @@
             "Temperature": 0.7,
             "Api.Key": "REF:DEEPSEEK_KEY",
             "Intent.Options": [
+                "LOCAL_TEXT_TRANSFORM",
+                "LOCAL_STRUCTURED_EXTRACT",
+                "LOCAL_DEVICE_ACTION",
                 "CLOUD_LIVE_RETRIEVAL",
                 "CLOUD_DEEP_REASONING",
                 "CLOUD_MULTI_STEP_AGENT"
@@ -77,6 +86,9 @@
             "Temperature": 0.7,
             "Api.Key": "REF:QWEN_KEY",
             "Intent.Options": [
+                "LOCAL_TEXT_TRANSFORM",
+                "LOCAL_STRUCTURED_EXTRACT",
+                "LOCAL_DEVICE_ACTION",
                 "CLOUD_LIVE_RETRIEVAL",
                 "CLOUD_DEEP_REASONING",
                 "CLOUD_MULTI_STEP_AGENT"

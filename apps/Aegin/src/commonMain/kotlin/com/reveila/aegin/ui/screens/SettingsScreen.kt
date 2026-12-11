@@ -2963,6 +2963,7 @@ private fun ProviderListDialog(
     Dialog(onDismissRequest = onCancel) {
         Column(
             modifier = Modifier
+                .widthIn(max = 460.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(theme.card)
@@ -3664,6 +3665,7 @@ private fun EditProviderDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(theme.card)
@@ -5095,6 +5097,7 @@ private fun ChatConnectorConfigDialog(
     Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
         Column(
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(theme.card)
@@ -5400,6 +5403,7 @@ private fun AlertChannelConfigDialog(
     Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
         Column(
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(theme.card)

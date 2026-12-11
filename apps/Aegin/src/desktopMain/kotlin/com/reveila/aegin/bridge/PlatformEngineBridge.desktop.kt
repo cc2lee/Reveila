@@ -296,11 +296,22 @@ actual object PlatformEngineBridge {
 
             val result = engine.invoke(component, method, typedParams, "127.0.0.1", uiSubject)
 
-            // If askAgent encountered a local LLM connection error (e.g. llama-server not running on port 8080/8888),
-            // synthesize a sovereign RAG response directly from KnowledgeVault vector search.
+            // Only synthesize an offline RAG fallback when the request explicitly targeted the local on-device daemon
+            // and llama-server is not running locally. Never swallow remote Cloud / Self-Hosted / Cluster errors or timeouts.
             if (component == "AgenticFabric" && (method == "askAgent" || method == "askAgentWithMode" || method == "askAgentInSpace") && result is Map<*, *>) {
                 val answer = result["answer"]?.toString() ?: ""
-                if (answer.contains("Failed to get response from LLM") || answer.contains("LLM Invocation Failure")) {
+                val errorCode = result["errorCode"]?.toString().orEmpty()
+                val assistantModeParam = when (method) {
+                    "askAgentInSpace" -> params.getOrNull(5).orEmpty()
+                    "askAgentWithMode" -> params.getOrNull(3).orEmpty()
+                    else -> ""
+                }
+                val isLocalTarget = assistantModeParam.equals("On-Device Model", ignoreCase = true) ||
+                    assistantModeParam.equals("local", ignoreCase = true) ||
+                    (assistantModeParam.isBlank() && getStorageItem("selected_llm_mode").equals("local", ignoreCase = true))
+                val isLocalDaemonRefused = (answer.contains("127.0.0.1") || answer.contains("localhost")) &&
+                    (answer.contains("Failed to get response from LLM") || answer.contains("LLM Invocation Failure"))
+                if (isLocalTarget && isLocalDaemonRefused && errorCode != "AI_LOOP_TIMEOUT") {
                     val userPrompt = params.firstOrNull() ?: ""
                     val ragSnippets = try {
                         engine.invoke("KnowledgeVault", "search", arrayOf<Any?>(userPrompt, 3), "127.0.0.1", uiSubject)?.toString()
@@ -312,12 +323,13 @@ actual object PlatformEngineBridge {
                         if (!ragSnippets.isNullOrBlank() && !ragSnippets.contains("No relevant internal documents")) {
                             appendLine(ragSnippets)
                         } else {
-                            appendLine("Processed intent \"$userPrompt\" within sovereign perimeter. No additional external LLM daemon required.")
+                            appendLine("Local AI model daemon is not running yet. Start the on-device model in Settings or switch to a Cloud/Cluster model and retry.")
                         }
                     }.trim()
                     val fallbackMap = mapOf(
                         "answer" to synthesized,
-                        "sessionId" to (result["sessionId"]?.toString() ?: "local-session")
+                        "sessionId" to (result["sessionId"]?.toString() ?: "local-session"),
+                        "retryable" to true
                     )
                     return@withContext JsonUtil.toJsonString(fallbackMap)
                 }
@@ -447,6 +459,9 @@ actual object PlatformEngineBridge {
         try {
             var chosen: String? = null
             javax.swing.SwingUtilities.invokeAndWait {
+                // Disable Win32 COM ShellFolder enumeration in Swing JFileChooser so it never locks
+                // or stalls Windows Explorer when browsing Downloads/Documents.
+                javax.swing.UIManager.put("FileChooser.useShellFolder", java.lang.Boolean.FALSE)
                 val chooser = javax.swing.JFileChooser().apply {
                     dialogTitle = "Select or Create Reference Documents Folder"
                     fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
@@ -472,6 +487,9 @@ actual object PlatformEngineBridge {
         val chosenFiles = mutableListOf<File>()
         try {
             javax.swing.SwingUtilities.invokeAndWait {
+                // Disable Win32 COM ShellFolder enumeration in Swing JFileChooser so it never locks
+                // or stalls Windows Explorer when browsing Downloads/Documents.
+                javax.swing.UIManager.put("FileChooser.useShellFolder", java.lang.Boolean.FALSE)
                 val chooser = javax.swing.JFileChooser().apply {
                     dialogTitle = "Copy Documents into Knowledge Vault"
                     fileSelectionMode = javax.swing.JFileChooser.FILES_ONLY

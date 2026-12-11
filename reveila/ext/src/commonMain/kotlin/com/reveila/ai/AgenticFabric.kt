@@ -1,7 +1,9 @@
 package com.reveila.ai
 
 import com.reveila.error.ExceptionCollection
+import com.reveila.error.ExecutionTimeoutException
 import com.reveila.error.SecurityException
+import com.reveila.system.concurrency.TimeoutExecutor
 import com.reveila.safety.CommandChainAudit
 import com.reveila.safety.FlightRecorder
 import com.reveila.safety.GovernancePolicy
@@ -40,6 +42,9 @@ open class AgenticFabric : SystemComponent() {
     companion object {
         const val COMPONENT_NAME: String = "AgenticFabric"
         const val GOVERNANCE_CONFIRM_PREFIX: String = "[[AEGIN_GOVERNANCE_CONFIRMED]]"
+        const val ERROR_CODE_TIMEOUT: String = "AI_LOOP_TIMEOUT"
+        const val ERROR_CODE_CONNECTIVITY: String = "CONNECTIVITY_ERROR"
+        const val ERROR_CODE_LLM_FAILURE: String = "LLM_FAILURE"
 
         private const val STATUS = "status"
         private const val REASONING = "reasoning"
@@ -49,7 +54,7 @@ open class AgenticFabric : SystemComponent() {
     }
 
     private var bridge: ManagedInvocation? = null
-    private var sessionManager: AgentSessionManager? = null
+    internal var sessionManager: AgentSessionManager? = null
     private var orchestrationService: OrchestrationService? = null
     private var metadataRegistry: MetadataRegistry? = null
     private var llmFactory: LlmProviderFactory? = null
@@ -64,6 +69,8 @@ open class AgenticFabric : SystemComponent() {
     private var governancePolicy: GovernancePolicy = GovernancePolicy.defaultPolicy()
 
     var aiLoopLimit: Int = 5
+    var aiLoopTurnTimeoutMs: Long = 60_000L
+    var aiLoopTotalTimeoutMs: Long = 180_000L
     private var showReasoning: Boolean = false
 
     open fun reloadGovernancePolicy() {
@@ -81,6 +88,12 @@ open class AgenticFabric : SystemComponent() {
     @Throws(Exception::class)
     override fun onStart() {
         showReasoning = context?.properties?.getProperty("ai.show.reasoning", "false")?.equals("true", ignoreCase = true) == true
+        context?.properties?.getProperty("ai.loop.turn.timeout.ms")?.toLongOrNull()?.takeIf { it > 0L }?.let {
+            aiLoopTurnTimeoutMs = it
+        }
+        context?.properties?.getProperty("ai.loop.total.timeout.ms")?.toLongOrNull()?.takeIf { it > 0L }?.let {
+            aiLoopTotalTimeoutMs = it
+        }
 
         fun <T> resolveRequired(name: String): T {
             val p = context?.getProxy(name) ?: throw IllegalStateException("$name not found.")
@@ -560,6 +573,13 @@ open class AgenticFabric : SystemComponent() {
             interpretation
         }
         uiResponse["status"] = jsonResponse[STATUS] ?: Constants.AI_STATUS_COMPLETED
+        if (jsonResponse["retryable"] == true) {
+            uiResponse["retryable"] = true
+        }
+        val errCode = jsonResponse["errorCode"]?.toString()
+        if (!errCode.isNullOrBlank()) {
+            uiResponse["errorCode"] = errCode
+        }
         if (jsonResponse["toolAttachment"] != null) {
             uiResponse["toolAttachment"] = jsonResponse["toolAttachment"]
         }
@@ -726,6 +746,22 @@ open class AgenticFabric : SystemComponent() {
             "stopToken" to stopToken,
             "templateId" to rendered.resolvedTemplate.templateId
         )
+    }
+
+    @kotlin.jvm.JvmOverloads
+    open fun resetSpaceContext(
+        spaceId: String,
+        spaceName: String? = null
+    ): Boolean {
+        val target = AgentSession.normalizeSpaceId(spaceId)
+        val resetTs = orchestrationService?.resetSpaceContext(target, spaceName)
+            ?: sessionManager?.resetSpaceContext(target, spaceName)
+            ?: return false
+        recordAuditLog(
+            "CONTEXT_RESET",
+            "User cleared AI context for space [$target] at $resetTs. Prior turns marked Do Not Include In Context (audit logs preserved)."
+        )
+        return true
     }
 
     @kotlin.jvm.JvmOverloads
@@ -1232,12 +1268,22 @@ open class AgenticFabric : SystemComponent() {
         }
         var loopCount = 0
         var lastEffectiveLimit = aiLoopLimit
+        val loopStartMs = PlatformSystem.currentTimeMillis()
         try {
         while (true) {
             val activeWorkflow = toolCoordinator?.workflowPlanStore?.getActiveRun(session.spaceId, session.sessionId)
             val effectiveLimit = if (activeWorkflow != null) maxOf(aiLoopLimit, 20) else aiLoopLimit
             lastEffectiveLimit = effectiveLimit
             if (loopCount >= effectiveLimit) break
+            val elapsedLoopMs = PlatformSystem.currentTimeMillis() - loopStartMs
+            val remainingLoopMs = aiLoopTotalTimeoutMs - elapsedLoopMs
+            if (remainingLoopMs <= 0L) {
+                val secs = ((aiLoopTotalTimeoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                val errMsg = "Connection timed out: the AI loop exceeded ${secs}s without completing. Please check your Internet or Reveila Cluster connectivity and retry."
+                logger.severe("[Fabric] $errMsg")
+                recordAuditLog("AI_LOOP_TIMEOUT", errMsg)
+                return buildErrorResponse(errMsg, errorCode = ERROR_CODE_TIMEOUT, retryable = true)
+            }
             val turn = loopCount + 1
             loopCount++
             logger.info("[Fabric] Starting Agentic Loop iteration [$turn/$effectiveLimit]")
@@ -1255,19 +1301,35 @@ open class AgenticFabric : SystemComponent() {
                 intentBuffer
             }
 
+            val turnBudgetMs = minOf(aiLoopTurnTimeoutMs, remainingLoopMs).coerceAtLeast(1L)
             var rawResponse: String?
             try {
-                rawResponse = askAi(
-                    session = session,
-                    userPrompt = promptForTurn,
-                    preferredProviderName = effectivePreferredProvider,
-                    recordUserTurn = (turn == 1 && persistInitialUserTurn)
-                )
+                rawResponse = TimeoutExecutor.executeWithTimeout(
+                    timeoutMs = turnBudgetMs,
+                    operationName = "AI Loop turn $turn"
+                ) {
+                    askAi(
+                        session = session,
+                        userPrompt = promptForTurn,
+                        preferredProviderName = effectivePreferredProvider,
+                        recordUserTurn = (turn == 1 && persistInitialUserTurn)
+                    )
+                }
+            } catch (e: ExecutionTimeoutException) {
+                val secs = ((turnBudgetMs + 999L) / 1000L).coerceAtLeast(1L)
+                val errMsg = "Request timed out after ${secs}s while waiting for the AI model. Please check your Internet or Reveila Cluster connectivity and retry."
+                logger.severe("[Fabric] AI Loop timeout: ${e.message}")
+                recordAuditLog("AI_LOOP_TIMEOUT", e.message ?: errMsg)
+                return buildErrorResponse(errMsg, errorCode = ERROR_CODE_TIMEOUT, retryable = true)
             } catch (e: LlmException) {
-                val errMsg = "ERROR: Failed to get response from LLM: ${e.message}"
-                logger.severe(errMsg)
-                recordAuditLog("LLM_INVOCATION_FAILURE", errMsg)
-                return buildErrorResponse(errMsg)
+                val rawErrMsg = "ERROR: Failed to get response from LLM: ${e.message}"
+                logger.severe(rawErrMsg)
+                recordAuditLog("LLM_INVOCATION_FAILURE", rawErrMsg)
+                if (isConnectivityOrTimeoutMessage(e.message)) {
+                    val friendlyMsg = buildConnectivityFailureMessage(e.message)
+                    return buildErrorResponse(friendlyMsg, errorCode = ERROR_CODE_CONNECTIVITY, retryable = true)
+                }
+                return buildErrorResponse(rawErrMsg, errorCode = ERROR_CODE_LLM_FAILURE, retryable = true)
             }
 
             // Real-time Response Guardrail & Output DLP Examination
@@ -1625,9 +1687,18 @@ open class AgenticFabric : SystemComponent() {
             }
 
         // Dual-Model Governance Audit (Slide 5: If ChatGPT is compromised, Gemini catches it)
+        // Built-in read-only Knowledge Vault inspection (listing/searching/reading the user's own
+        // configured Reference Documents) does not require a secondary LLM audit round-trip.
+        val isReadOnlyVaultInspection = pluginId.equals("knowledge_vault", ignoreCase = true) && run {
+            val action = argsMap["action"]?.toString()?.trim()?.lowercase().orEmpty()
+            action.isEmpty() || action in setOf(
+                "list_files", "list_folders", "search", "read_file", "read", "analyze_folder", "recent_changes", "stats"
+            )
+        }
         val iv = intentValidator
-        if (iv != null && governancePolicy.dualModelAuditingEnabled) {
-            val safe = iv.performSafetyAudit(pluginId, argsMap.toString(), "Dual-Model Governance Audit Context")
+        if (iv != null && governancePolicy.dualModelAuditingEnabled && !isReadOnlyVaultInspection) {
+            val auditContext = "Policy: ${governancePolicy.policyName}; User-requested tool execution for $pluginId"
+            val safe = iv.performSafetyAudit(pluginId, argsMap.toString(), auditContext)
             if (!safe) {
                 logger.warning("[Fabric] Dual-Model safety audit rejected invocation of $pluginId with args: $argsMap")
                 recordAuditLog("DUAL_MODEL_AUDIT_REJECTED", "Plugin: $pluginId, Args: $argsMap")
@@ -2083,7 +2154,7 @@ open class AgenticFabric : SystemComponent() {
      * Builds the Space-filtered chat history and Space summary for LLM prompt context.
      * Guarantees messages from unrelated Spaces are excluded before invoking any LLM.
      */
-    private fun buildSpaceContextMessages(session: AgentSession, maxHistoryMessages: Int): List<ReveilaMessage> {
+    internal fun buildSpaceContextMessages(session: AgentSession, maxHistoryMessages: Int): List<ReveilaMessage> {
         val targetSpaceId = AgentSession.normalizeSpaceId(session.spaceId)
         val priorSpaceMessages = sessionManager
             ?.getFilteredMessagesForSpace(
@@ -2094,12 +2165,23 @@ open class AgenticFabric : SystemComponent() {
             .orEmpty()
         val currentSpaceMessages = session.messagesForSpace(targetSpaceId)
 
+        val resetWatermark = maxOf(
+            session.getContextResetAt(),
+            sessionManager?.getSpaceContextResetAt(targetSpaceId) ?: 0L
+        )
         val allFiltered = (priorSpaceMessages + currentSpaceMessages).filter { msg ->
-            msg.spaceId == null || AgentSession.normalizeSpaceId(msg.spaceId) == targetSpaceId
+            (msg.spaceId == null || AgentSession.normalizeSpaceId(msg.spaceId) == targetSpaceId) &&
+                !AgentSession.isContextResetMessage(msg.role, msg.content) &&
+                (resetWatermark <= 0L || msg.timestamp > resetWatermark)
         }
 
-        val persistedSummary = session.summary.ifBlank {
-            sessionManager?.getSpaceSummary(targetSpaceId).orEmpty()
+        val persistedSummary = if (resetWatermark > 0L) {
+            // Only use summary if it was updated strictly after the context reset
+            session.summary
+        } else {
+            session.summary.ifBlank {
+                sessionManager?.getSpaceSummary(targetSpaceId).orEmpty()
+            }
         }
 
         val conversationTurns = allFiltered.filterNot { msg ->
@@ -2376,13 +2458,59 @@ open class AgenticFabric : SystemComponent() {
         }
     }
 
-    private fun buildErrorResponse(errorMessage: String): Map<String, Any?> {
+    private fun isConnectivityOrTimeoutMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val lower = message.lowercase()
+        return lower.contains("unknownhostexception") ||
+            lower.contains("sockettimeoutexception") ||
+            lower.contains("connectexception") ||
+            lower.contains("noroutetohostexception") ||
+            lower.contains("socketexception") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout") ||
+            lower.contains("unreachable") ||
+            lower.contains("connection refused") ||
+            lower.contains("connection reset") ||
+            lower.contains("failed to connect") ||
+            lower.contains("http code 502") ||
+            lower.contains("http code 503") ||
+            lower.contains("http code 504")
+    }
+
+    private fun buildConnectivityFailureMessage(rawMessage: String?): String {
+        val lower = rawMessage.orEmpty().lowercase()
+        val detail = when {
+            lower.contains("unknownhostexception") ->
+                "Unable to reach the remote AI server (DNS lookup failed)."
+            lower.contains("sockettimeoutexception") || lower.contains("timed out") || lower.contains("timeout") ->
+                "The remote AI server or cluster node timed out."
+            lower.contains("connection refused") ->
+                "Connection was refused by the AI server or cluster node."
+            lower.contains("noroutetohostexception") || lower.contains("unreachable") ->
+                "The remote AI server or cluster node is unreachable."
+            else ->
+                "Lost connection while communicating with the AI server or cluster node."
+        }
+        return "$detail Please check your Internet or Reveila Cluster connectivity and retry."
+    }
+
+    private fun buildErrorResponse(
+        errorMessage: String,
+        errorCode: String? = null,
+        retryable: Boolean = false
+    ): Map<String, Any?> {
         val map = mutableMapOf<String, Any?>()
         map[STATUS] = Constants.AI_STATUS_FAILED
         map[REASONING] = errorMessage
         map[RESULT] = ""
         map[CONFIDENCE_SCORE] = 0.0
         map[TOOL_CALL] = emptyList<Any?>()
+        if (!errorCode.isNullOrBlank()) {
+            map["errorCode"] = errorCode
+        }
+        if (retryable) {
+            map["retryable"] = true
+        }
         return map
     }
 

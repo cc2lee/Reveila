@@ -1580,7 +1580,18 @@ actual object PlatformEngineBridge {
 
             if (component == "AgenticFabric" && (method == "askAgent" || method == "askAgentWithMode" || method == "askAgentInSpace") && result is Map<*, *>) {
                 val answer = result["answer"]?.toString() ?: ""
-                if (answer.contains("Failed to get response from LLM") || answer.contains("LLM Invocation Failure")) {
+                val errorCode = result["errorCode"]?.toString().orEmpty()
+                val assistantModeParam = when (method) {
+                    "askAgentInSpace" -> params.getOrNull(5).orEmpty()
+                    "askAgentWithMode" -> params.getOrNull(3).orEmpty()
+                    else -> ""
+                }
+                val isLocalTarget = assistantModeParam.equals("On-Device Model", ignoreCase = true) ||
+                    assistantModeParam.equals("local", ignoreCase = true) ||
+                    (assistantModeParam.isBlank() && getStorageItem("selected_llm_mode").equals("local", ignoreCase = true))
+                val isLocalDaemonRefused = (answer.contains("127.0.0.1") || answer.contains("localhost")) &&
+                    (answer.contains("Failed to get response from LLM") || answer.contains("LLM Invocation Failure"))
+                if (isLocalTarget && isLocalDaemonRefused && errorCode != "AI_LOOP_TIMEOUT") {
                     val userPrompt = params.firstOrNull() ?: ""
                     val ragSnippets = try {
                         engine.invoke("KnowledgeVault", "search", arrayOf<Any?>(userPrompt, 3), "127.0.0.1", uiSubject)?.toString()
@@ -1592,12 +1603,13 @@ actual object PlatformEngineBridge {
                         if (!ragSnippets.isNullOrBlank() && !ragSnippets.contains("No relevant internal documents")) {
                             appendLine(ragSnippets)
                         } else {
-                            appendLine("Processed intent \"$userPrompt\" within sovereign Android perimeter.")
+                            appendLine("Local AI model daemon is not running yet. Start the on-device model in Settings or switch to a Cloud/Cluster model and retry.")
                         }
                     }.trim()
                     val fallbackMap = mapOf(
                         "answer" to synthesized,
-                        "sessionId" to (result["sessionId"]?.toString() ?: "android-session")
+                        "sessionId" to (result["sessionId"]?.toString() ?: "android-session"),
+                        "retryable" to true
                     )
                     return@withContext JsonUtil.toJsonString(fallbackMap)
                 }

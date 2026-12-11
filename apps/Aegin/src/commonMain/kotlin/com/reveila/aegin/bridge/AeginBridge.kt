@@ -43,7 +43,9 @@ data class ChatToolAttachment(
 data class ParsedAgentReply(
     val text: String,
     val sessionId: String? = null,
-    val attachment: ChatToolAttachment? = null
+    val attachment: ChatToolAttachment? = null,
+    val retryable: Boolean = false,
+    val errorCode: String? = null
 )
 
 data class BrowserSearchPreset(
@@ -700,6 +702,17 @@ object AeginBridge {
         "CLOUD_MULTI_STEP_AGENT"
     )
 
+    private val LEGACY_CLOUD_ONLY_INTENTS: Set<String> = setOf(
+        "CLOUD_LIVE_RETRIEVAL",
+        "CLOUD_DEEP_REASONING",
+        "CLOUD_MULTI_STEP_AGENT"
+    )
+
+    private fun isLegacyCloudOnlyIntents(intents: List<String>): Boolean {
+        if (intents.size != LEGACY_CLOUD_ONLY_INTENTS.size) return false
+        return intents.map { it.trim().uppercase() }.toSet() == LEGACY_CLOUD_ONLY_INTENTS
+    }
+
     fun formatIntentLabel(intentKey: String): String =
         AeginDisplayMapper.taskCategory(intentKey)
 
@@ -936,10 +949,15 @@ object AeginBridge {
     }
 
     const val CONVERSATION_SUMMARY_PREFIX: String = "Earlier conversation summary:"
+    const val CONTEXT_RESET_MARKER_PREFIX: String = "[[AEGIN_CONTEXT_RESET]]"
 
     fun isConversationSummaryEntry(entry: SpaceMessageEntry): Boolean =
         entry.role.equals("SYSTEM", ignoreCase = true) &&
             entry.content.trim().startsWith(CONVERSATION_SUMMARY_PREFIX, ignoreCase = true)
+
+    fun isContextResetEntry(entry: SpaceMessageEntry): Boolean =
+        entry.role.equals("SYSTEM", ignoreCase = true) &&
+            entry.content.trim().startsWith(CONTEXT_RESET_MARKER_PREFIX, ignoreCase = true)
 
     fun extractConversationSummaryText(rawContent: String): String {
         val trimmed = rawContent.trim()
@@ -1022,6 +1040,7 @@ object AeginBridge {
         val scoped = if (lastSummaryIdx >= 0) history.drop(lastSummaryIdx) else history
         return scoped.filter { entry ->
             isConversationSummaryEntry(entry) ||
+                isContextResetEntry(entry) ||
                 entry.role.equals("USER", ignoreCase = true) ||
                 entry.role.equals("ASSISTANT", ignoreCase = true)
         }
@@ -1111,6 +1130,19 @@ object AeginBridge {
         }
     }
 
+    /**
+     * Marks all prior messages in [spaceId] as excluded from future LLM prompts ("Do Not Include In Context")
+     * without deleting visible chat history or immutable audit logs.
+     */
+    suspend fun resetSpaceContext(spaceId: String, spaceName: String? = null): Boolean {
+        return try {
+            val raw = invoke("AgenticFabric", "resetSpaceContext", listOf(spaceId, spaceName ?: ""))
+            raw.trim().equals("true", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun streamPrompt(
         prompt: String,
         sessionId: String?,
@@ -1161,6 +1193,18 @@ object AeginBridge {
         prevSummary: String? = null,
         assistantMode: String? = null
     ): Pair<String, String?> {
+        val parsed = askAgentInSpaceDetailed(prompt, spaceId, spaceName, sessionId, prevSummary, assistantMode)
+        return Pair(parsed.text, parsed.sessionId)
+    }
+
+    suspend fun askAgentInSpaceDetailed(
+        prompt: String,
+        spaceId: String,
+        spaceName: String? = null,
+        sessionId: String? = null,
+        prevSummary: String? = null,
+        assistantMode: String? = null
+    ): ParsedAgentReply {
         val raw = invoke(
             "AgenticFabric",
             "askAgentInSpace",
@@ -1173,7 +1217,7 @@ object AeginBridge {
                 assistantMode ?: ""
             )
         )
-        return parseAgentResponse(raw, sessionId)
+        return parseAgentReplyWithAttachment(raw, sessionId)
     }
 
     suspend fun askAgent(
@@ -1212,10 +1256,42 @@ object AeginBridge {
             val answer = unwrapNestedProtocolEnvelope(rawAnswer)
             val newSessionId = obj["sessionId"]?.jsonPrimitive?.contentOrNull ?: fallbackSessionId
             val attachment = parseToolAttachment(obj["toolAttachment"])
-            ParsedAgentReply(text = answer, sessionId = newSessionId, attachment = attachment)
+            val errorCode = obj["errorCode"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+            val statusStr = obj["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val retryableFlag = obj["retryable"]?.jsonPrimitive?.booleanOrNull == true ||
+                errorCode == "AI_LOOP_TIMEOUT" ||
+                errorCode == "CONNECTIVITY_ERROR" ||
+                (statusStr.equals("FAILED", ignoreCase = true) && looksLikeConnectivityError(answer))
+            ParsedAgentReply(
+                text = answer,
+                sessionId = newSessionId,
+                attachment = attachment,
+                retryable = retryableFlag,
+                errorCode = errorCode
+            )
         } catch (_: Exception) {
-            ParsedAgentReply(text = unwrapNestedProtocolEnvelope(raw), sessionId = fallbackSessionId, attachment = null)
+            val unwrapped = unwrapNestedProtocolEnvelope(raw)
+            ParsedAgentReply(
+                text = unwrapped,
+                sessionId = fallbackSessionId,
+                attachment = null,
+                retryable = looksLikeConnectivityError(unwrapped),
+                errorCode = null
+            )
         }
+    }
+
+    fun looksLikeConnectivityError(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("check your internet") ||
+            lower.contains("connectivity and retry") ||
+            lower.contains("timed out") ||
+            lower.contains("unknownhostexception") ||
+            lower.contains("sockettimeoutexception") ||
+            lower.contains("connectexception") ||
+            lower.contains("unreachable") ||
+            lower.contains("llm invocation failure") ||
+            lower.contains("failed to get response from llm")
     }
 
     private fun stripJsonCodeFence(raw: String): String {
@@ -1571,7 +1647,11 @@ object AeginBridge {
                         ?.filter { it.isNotEmpty() }
                         .orEmpty()
                     val effectiveIntents = if (parsedIntents.isNotEmpty()) {
-                        parsedIntents
+                        if (!isLocal && !isSelfHosted && isLegacyCloudOnlyIntents(parsedIntents)) {
+                            DEFAULT_CLOUD_INTENTS
+                        } else {
+                            parsedIntents
+                        }
                     } else if (isLocal || isSelfHosted) {
                         DEFAULT_LOCAL_INTENTS
                     } else {

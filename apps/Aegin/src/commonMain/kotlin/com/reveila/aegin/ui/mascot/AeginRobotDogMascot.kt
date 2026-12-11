@@ -43,7 +43,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -53,12 +57,16 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.imageResource
 import reveila_suite.apps.aegin.generated.resources.Res
 import reveila_suite.apps.aegin.generated.resources.app_icon
+import reveila_suite.apps.aegin.generated.resources.enterprise_bulldog
 import reveila_suite.apps.aegin.generated.resources.robot_dog_happy
+import reveila_suite.apps.aegin.generated.resources.robot_dog_sitting
 import reveila_suite.apps.aegin.generated.resources.robot_dog_typing
 
 enum class AeginMascotMode(val defaultSize: Dp) {
@@ -73,7 +81,8 @@ fun AeginRobotDogMascot(
     mode: AeginMascotMode = AeginMascotMode.COMPANION,
     size: Dp = mode.defaultSize,
     showTelemetryEffects: Boolean = true,
-    floatingPopOut: Boolean = false
+    floatingPopOut: Boolean = false,
+    isEnterpriseEdition: Boolean = false
 ) {
     val phase = state.phase
     val isCompactBadge = size <= 44.dp
@@ -112,9 +121,9 @@ fun AeginRobotDogMascot(
 
     val theme = com.reveila.aegin.ui.theme.LocalAeginColors.current
     val isCorporateLogo = com.reveila.aegin.ui.theme.LocalAeginTheme.current.isCorporateLogoMascot
-    val useVectorCompanion = !isCorporateLogo && state.species != AeginCompanionSpecies.CLASSIC_DOG
-    val isLowDpiDisplay = LocalDensity.current.density < 2.0f
-    // Keep corporate logos steady; progressive downscaling keeps the 3D robot dog sharp even while animating on 1x displays.
+    val useVectorCompanion = !isCorporateLogo && !isEnterpriseEdition && state.species != AeginCompanionSpecies.CLASSIC_DOG
+    // Keep corporate logos steady; progressive mipmap pre-filtering + FilterQuality.Medium keeps
+    // 3D raster mascots silky-smooth with zero moving-pixel shimmer on all DPIs.
     val disableBitmapMotion = isCorporateLogo
     val innerIconPadding = if (useVectorCompanion) {
         (size.value * 0.06f).dp.coerceAtLeast(2.dp)
@@ -217,21 +226,29 @@ fun AeginRobotDogMascot(
         ).value
     }
 
-    // 3. Natural periodic eye blink (~4.5s) — always reset isBlinking on phase change/cancellation
-    // so eyelids never get stuck closed when transitioning from busy/happy back to idle.
+    // 3. Natural periodic eye blink (~3.2s-5.6s, occasional double-blink) + live IDLE micro-behaviors
+    //    (curious head tilts, bored downward glance, gentle breathing) so Aegi feels alive even when idle.
     var isBlinking by remember { mutableStateOf(false) }
     LaunchedEffect(phase, disableBitmapMotion, showTelemetryEffects) {
         isBlinking = false
         if (disableBitmapMotion || !showTelemetryEffects || phase == AeginMascotPhase.HAPPY_SUCCESS || phase == AeginMascotPhase.OFFLINE_LOCAL) {
             return@LaunchedEffect
         }
+        val rng = Random(137)
         try {
             while (true) {
-                val waitMs = if (state.isBusy) 4200L else 4500L
+                val waitMs = if (state.isBusy) rng.nextLong(3400L, 5200L) else rng.nextLong(2900L, 5400L)
                 delay(waitMs)
                 isBlinking = true
-                delay(130L)
+                delay(115L)
                 isBlinking = false
+                // Occasional natural double-blink (~28% chance when idle)
+                if (!state.isBusy && rng.nextFloat() < 0.28f) {
+                    delay(140L)
+                    isBlinking = true
+                    delay(105L)
+                    isBlinking = false
+                }
             }
         } finally {
             isBlinking = false
@@ -239,31 +256,147 @@ fun AeginRobotDogMascot(
     }
     val blinkProgress by animateFloatAsState(
         targetValue = if (isBlinking) 1f else 0f,
-        animationSpec = tween(durationMillis = 90),
+        animationSpec = tween(durationMillis = 75),
         label = "BlinkProgress"
     )
 
-    // Scale motion cleanly for compact badge vs companion size
+    // Event-driven IDLE life loop (zero 60fps InfiniteTransition overhead while idle)
+    var idleTiltTarget by remember { mutableStateOf(0f) }
+    var idleShiftXTarget by remember { mutableStateOf(0f) }
+    var idleBreathTarget by remember { mutableStateOf(0f) }
+    var idleGlanceDown by remember { mutableStateOf(false) }
+    var isSittingIdle by remember { mutableStateOf(false) }
+
+    LaunchedEffect(phase, disableBitmapMotion, isCorporateLogo, isEnterpriseEdition) {
+        isSittingIdle = false
+        if (phase != AeginMascotPhase.IDLE || disableBitmapMotion || isCorporateLogo || isEnterpriseEdition) {
+            return@LaunchedEffect
+        }
+        val rng = Random(313)
+        try {
+            // Stand alert briefly when first becoming idle, then relax and sit down
+            delay(5000L)
+            while (true) {
+                isSittingIdle = true
+                delay(rng.nextLong(18_000L, 28_000L))
+                // Occasionally stand up briefly to stay alert, then sit back down
+                isSittingIdle = false
+                delay(rng.nextLong(5_000L, 8_000L))
+            }
+        } finally {
+            isSittingIdle = false
+        }
+    }
+
+    val sittingIdleAlpha by animateFloatAsState(
+        targetValue = if (isSittingIdle) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "SittingIdleCrossfade"
+    )
+
+    LaunchedEffect(phase, disableBitmapMotion, isCorporateLogo, isEnterpriseEdition) {
+        idleTiltTarget = 0f
+        idleShiftXTarget = 0f
+        idleBreathTarget = 0f
+        idleGlanceDown = false
+        if (phase != AeginMascotPhase.IDLE || disableBitmapMotion || isCorporateLogo || isEnterpriseEdition) {
+            return@LaunchedEffect
+        }
+        val rng = Random(271)
+        try {
+            while (true) {
+                // Gentle breath cycle
+                idleBreathTarget = 1f
+                delay(rng.nextLong(1400L, 2200L))
+                idleBreathTarget = 0f
+                delay(rng.nextLong(1200L, 2000L))
+
+                // Pick a subtle live idle gesture (curious tilt, look around, or bored glance down)
+                when (rng.nextInt(4)) {
+                    0 -> {
+                        // Curious right head tilt
+                        idleTiltTarget = 3.8f
+                        idleShiftXTarget = 1.4f
+                        delay(rng.nextLong(1500L, 2400L))
+                        idleTiltTarget = 0f
+                        idleShiftXTarget = 0f
+                    }
+                    1 -> {
+                        // Curious left head tilt
+                        idleTiltTarget = -3.4f
+                        idleShiftXTarget = -1.3f
+                        delay(rng.nextLong(1400L, 2200L))
+                        idleTiltTarget = 0f
+                        idleShiftXTarget = 0f
+                    }
+                    2 -> {
+                        // Bored / glancing downward briefly, then perking back up
+                        idleGlanceDown = true
+                        idleTiltTarget = -1.6f
+                        idleBreathTarget = 0.4f
+                        delay(rng.nextLong(1600L, 2600L))
+                        idleGlanceDown = false
+                        idleTiltTarget = 0f
+                        idleBreathTarget = 0f
+                    }
+                    else -> {
+                        // Calm alert pause
+                        delay(rng.nextLong(1000L, 1800L))
+                    }
+                }
+            }
+        } finally {
+            idleTiltTarget = 0f
+            idleShiftXTarget = 0f
+            idleBreathTarget = 0f
+            idleGlanceDown = false
+        }
+    }
+
+    val idleTiltDegrees by animateFloatAsState(
+        targetValue = idleTiltTarget,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "IdleTilt"
+    )
+    val idleShiftXPx by animateFloatAsState(
+        targetValue = idleShiftXTarget,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "IdleShiftX"
+    )
+    val idleBreath by animateFloatAsState(
+        targetValue = idleBreathTarget,
+        animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+        label = "IdleBreath"
+    )
+    val idleGlanceDownAlpha by animateFloatAsState(
+        targetValue = if (idleGlanceDown) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "IdleGlanceDown"
+    )
+
+    // Grounded, natural motion (subtle crisp breathing/micro-bounce, no floaty underwater swaying)
     val motionScale = if (isCompactBadge) 0.45f else 1f
     val translationYPx = when (phase) {
-        AeginMascotPhase.COORDINATING_CLOUD -> -verticalBob * 5f * motionScale
-        AeginMascotPhase.ROUTING_LOCAL -> -verticalBob * 3.5f * motionScale
-        AeginMascotPhase.SPEAKING_RESPONSE -> -verticalBob * 3.2f * motionScale
-        else -> -verticalBob * 2f * motionScale
+        AeginMascotPhase.COORDINATING_CLOUD -> -verticalBob * 1.6f * motionScale
+        AeginMascotPhase.ROUTING_LOCAL -> -verticalBob * 1.4f * motionScale
+        AeginMascotPhase.SPEAKING_RESPONSE -> -verticalBob * 1.2f * motionScale
+        AeginMascotPhase.IDLE -> -idleBreath * 1.1f * motionScale
+        else -> -verticalBob * 0.8f * motionScale
     }
 
     val translationXPx = when (phase) {
-        AeginMascotPhase.COORDINATING_CLOUD -> coordinationSwing * 4.5f * motionScale
-        AeginMascotPhase.LISTENING_USER -> 3.0f * motionScale
-        else -> coordinationSwing * 0.8f * motionScale
+        AeginMascotPhase.LISTENING_USER -> 1.2f * motionScale
+        AeginMascotPhase.IDLE -> idleShiftXPx * motionScale
+        else -> 0f
     }
 
     val tiltDegrees = when (phase) {
-        AeginMascotPhase.COORDINATING_CLOUD -> coordinationSwing * 5.5f
-        AeginMascotPhase.LISTENING_USER -> 4.5f
-        AeginMascotPhase.ERROR_ALERT -> -7.0f
-        AeginMascotPhase.SPEAKING_RESPONSE -> coordinationSwing * 2.2f
-        else -> coordinationSwing * 1.2f
+        AeginMascotPhase.COORDINATING_CLOUD -> coordinationSwing * 1.4f
+        AeginMascotPhase.LISTENING_USER -> 2.2f
+        AeginMascotPhase.ERROR_ALERT -> -3.5f
+        AeginMascotPhase.SPEAKING_RESPONSE -> coordinationSwing * 0.9f
+        AeginMascotPhase.IDLE -> idleTiltDegrees * motionScale
+        else -> 0f
     }
 
     val isFloating3dDog = floatingPopOut && !useVectorCompanion && !isCorporateLogo
@@ -285,57 +418,137 @@ fun AeginRobotDogMascot(
         modifier = containerModifier,
         contentAlignment = Alignment.Center
     ) {
-        // Underlay: Soft drop shadow beneath the icon + ambient coordination signal ring
+        // Underlay: Transitional fuzzy atmospheric backdrop + dynamic feathered ground shadow
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = this.size.width
             val h = this.size.height
+            if (w <= 1f || h <= 1f) return@Canvas
+            val bobSoftness = (1f - verticalBob * 0.22f).coerceIn(0.68f, 1f)
+            val bobSpread = 1f + verticalBob * 0.08f
+            val shadowShiftX = if (disableBitmapMotion) 0f else translationXPx * 0.42f
+            val shadowShiftY = if (disableBitmapMotion) 0f else translationYPx * 0.20f
 
-            // Rich 3D pop-out backlight halo + deep ground contact drop shadow
-            if (!isCorporateLogo) {
+            // 1. Subtle atmospheric backdrop (light theme mist only; dark theme stays clean without an oval patch)
+            if (!isCorporateLogo && !theme.isDark) {
+                val mistRadius = if (isFloating3dDog) w * 0.78f else w * 0.48f
+                val mistCenter = Offset(w * 0.50f, h * 0.48f)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(
-                            earGlowColor.copy(alpha = if (state.isBusy) 0.34f else 0.22f),
-                            earGlowColor.copy(alpha = 0.07f),
-                            Color.Transparent
+                        colorStops = arrayOf(
+                            0.00f to Color.White.copy(alpha = if (state.isBusy) 0.66f else 0.54f),
+                            0.32f to Color(0xFFF0F9FF).copy(alpha = if (state.isBusy) 0.42f else 0.34f),
+                            0.62f to earGlowColor.copy(alpha = if (state.isBusy) 0.12f else 0.07f),
+                            1.00f to Color.Transparent
                         ),
-                        center = Offset(w * 0.50f, h * 0.44f),
-                        radius = w * 0.48f
+                        center = mistCenter,
+                        radius = mistRadius
                     ),
-                    radius = w * 0.48f,
-                    center = Offset(w * 0.50f, h * 0.44f)
+                    radius = mistRadius,
+                    center = mistCenter
                 )
             }
-            // Layered deep contact drop shadow beneath the paws so the figure pops out in 3D
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.Black.copy(alpha = if (theme.isDark) 0.72f else 0.40f),
-                        Color.Black.copy(alpha = if (theme.isDark) 0.32f else 0.16f),
-                        Color.Transparent
+
+            // 1b. Faceted Golden AI Core Star positioned clearly to the right side behind the guardian dog
+            // ("AI Agent guarding the AI Core" — offset to the side so it never pokes out like a unicorn horn)
+            if (!isCorporateLogo && !useVectorCompanion && (isEnterpriseEdition || isFloating3dDog)) {
+                val starCenter = if (isEnterpriseEdition) {
+                    Offset(w * 0.84f, h * 0.40f)
+                } else {
+                    Offset(w * 0.86f, h * 0.42f)
+                }
+                val starOuterR = if (isEnterpriseEdition) w * 0.44f else w * 0.31f
+                val starPulse = if (state.isBusy) (0.93f + 0.07f * verticalBob) else 1f
+                drawGoldenAiCoreStar(
+                    center = starCenter,
+                    outerRadius = starOuterR * starPulse,
+                    isDarkTheme = theme.isDark,
+                    prominence = if (isEnterpriseEdition) 1.0f else 0.85f,
+                    isBusy = state.isBusy
+                )
+            }
+
+            // 2. Soft diffused ambient body shadow (replaces hard silhouette cutout with feathered depth)
+            val shadowTint = if (theme.isDark) Color.Black else Color(0xFF1E293B)
+            val bodyShadowCenter = Offset(w * 0.51f + shadowShiftX * 0.8f, h * 0.55f + shadowShiftY)
+            val bodyShadowRadius = w * 0.42f * bobSpread
+            scale(scaleX = 0.84f, scaleY = 0.96f, pivot = bodyShadowCenter) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to shadowTint.copy(alpha = (if (theme.isDark) 0.34f else 0.11f) * bobSoftness),
+                            0.45f to shadowTint.copy(alpha = (if (theme.isDark) 0.16f else 0.055f) * bobSoftness),
+                            0.76f to shadowTint.copy(alpha = (if (theme.isDark) 0.04f else 0.015f) * bobSoftness),
+                            1.00f to Color.Transparent
+                        ),
+                        center = bodyShadowCenter,
+                        radius = bodyShadowRadius
                     ),
-                    center = Offset(w * 0.50f, h * 0.84f),
-                    radius = w * 0.40f
-                ),
-                topLeft = Offset(w * 0.10f, h * 0.69f),
-                size = Size(w * 0.80f, h * 0.26f)
-            )
+                    radius = bodyShadowRadius,
+                    center = bodyShadowCenter
+                )
+            }
+
+            // 3. True elliptical feathered ground contact shadow beneath the paws
+            // Using scale() around drawCircle ensures the radial gradient reaches 0 alpha
+            // smoothly on both X and Y axes with zero clipped oval boundary.
+            val groundCenter = Offset(w * 0.50f + shadowShiftX, h * 0.87f)
+            val penumbraRadius = w * 0.46f * bobSpread
+            scale(scaleX = 1.0f, scaleY = 0.28f, pivot = groundCenter) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to shadowTint.copy(alpha = (if (theme.isDark) 0.48f else 0.17f) * bobSoftness),
+                            0.42f to shadowTint.copy(alpha = (if (theme.isDark) 0.24f else 0.085f) * bobSoftness),
+                            0.74f to shadowTint.copy(alpha = (if (theme.isDark) 0.06f else 0.022f) * bobSoftness),
+                            1.00f to Color.Transparent
+                        ),
+                        center = groundCenter,
+                        radius = penumbraRadius
+                    ),
+                    radius = penumbraRadius,
+                    center = groundCenter
+                )
+            }
+            val umbraCenter = Offset(groundCenter.x, h * 0.88f)
+            val umbraRadius = w * 0.27f * bobSpread
+            val umbraTint = if (theme.isDark) Color.Black else Color(0xFF0F172A)
+            scale(scaleX = 1.0f, scaleY = 0.23f, pivot = umbraCenter) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to umbraTint.copy(alpha = (if (theme.isDark) 0.46f else 0.15f) * bobSoftness),
+                            0.55f to umbraTint.copy(alpha = (if (theme.isDark) 0.15f else 0.045f) * bobSoftness),
+                            1.00f to Color.Transparent
+                        ),
+                        center = umbraCenter,
+                        radius = umbraRadius
+                    ),
+                    radius = umbraRadius,
+                    center = umbraCenter
+                )
+            }
 
             if (showTelemetryEffects) {
-                // Ground aura beneath companion (state-colored teal/emerald/cyan)
-                if (!disableBitmapMotion) {
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                earGlowColor.copy(alpha = 0.28f * (0.7f + 0.3f * verticalBob)),
-                                Color.Transparent
+                // Ground aura beneath circular badge companions only (floating 3D dog stays clean without an oval patch)
+                if (!disableBitmapMotion && !isFloating3dDog) {
+                    val auraCenter = Offset(groundCenter.x, h * 0.89f)
+                    val auraRadius = w * 0.38f
+                    val auraAlpha = (if (theme.isDark) 0.26f else 0.18f) * (0.72f + 0.28f * verticalBob)
+                    scale(scaleX = 1.0f, scaleY = 0.28f, pivot = auraCenter) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.00f to earGlowColor.copy(alpha = auraAlpha),
+                                    0.55f to earGlowColor.copy(alpha = auraAlpha * 0.35f),
+                                    1.00f to Color.Transparent
+                                ),
+                                center = auraCenter,
+                                radius = auraRadius
                             ),
-                            center = Offset(w * 0.50f, h * 0.88f),
-                            radius = w * 0.36f
-                        ),
-                        topLeft = Offset(w * 0.14f, h * 0.78f),
-                        size = Size(w * 0.72f, h * 0.20f)
-                    )
+                            radius = auraRadius,
+                            center = auraCenter
+                        )
+                    }
                 }
 
                 // Clean centered vector coordination ring when brokering user <-> AI (subtle arc halo for floating 3D dog)
@@ -379,8 +592,8 @@ fun AeginRobotDogMascot(
                     rotationZ = if (suppressContainerSwing) 0f else tiltDegrees
                     val scalePulse = when {
                         suppressContainerSwing -> 1f
-                        state.isBusy -> 1f + (verticalBob * 0.035f)
-                        else -> 1f + (verticalBob * 0.015f)
+                        state.isBusy -> 1f + (verticalBob * 0.014f)
+                        else -> 1f + (verticalBob * 0.008f)
                     }
                     scaleX = scalePulse
                     scaleY = scalePulse
@@ -399,136 +612,312 @@ fun AeginRobotDogMascot(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val idleDogBitmap = imageResource(Res.drawable.app_icon)
+                val idleDogBitmap = if (isEnterpriseEdition && !isCorporateLogo) {
+                    imageResource(Res.drawable.enterprise_bulldog)
+                } else {
+                    imageResource(Res.drawable.app_icon)
+                }
                 val typingDogBitmap = imageResource(Res.drawable.robot_dog_typing)
                 val happyDogBitmap = imageResource(Res.drawable.robot_dog_happy)
+                val sittingDogBitmap = imageResource(Res.drawable.robot_dog_sitting)
                 val activePoseKey = when {
-                    isCorporateLogo -> "idle"
+                    isCorporateLogo || isEnterpriseEdition -> "idle"
                     state.isBusy -> "typing"
                     phase == AeginMascotPhase.HAPPY_SUCCESS -> "happy"
                     else -> "idle"
                 }
                 val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
-                val activeRawBitmap = when (activePoseKey) {
-                    "typing" -> typingDogBitmap
-                    "happy" -> happyDogBitmap
-                    else -> idleDogBitmap
+                val prefilteredIdleBitmap = remember(idleDogBitmap, targetPx) {
+                    downscaleProgressivelyForDisplay(idleDogBitmap, targetPx)
                 }
-                val prefilteredDogBitmap = remember(activeRawBitmap, targetPx, isLowDpiDisplay) {
-                    if (isLowDpiDisplay) {
-                        downscaleProgressivelyForDisplay(activeRawBitmap, targetPx)
-                    } else {
-                        activeRawBitmap
+                val prefilteredTypingBitmap = remember(typingDogBitmap, targetPx) {
+                    downscaleProgressivelyForDisplay(typingDogBitmap, targetPx)
+                }
+                val prefilteredHappyBitmap = remember(happyDogBitmap, targetPx) {
+                    downscaleProgressivelyForDisplay(happyDogBitmap, targetPx)
+                }
+                val prefilteredSittingBitmap = remember(sittingDogBitmap, targetPx) {
+                    downscaleProgressivelyForDisplay(sittingDogBitmap, targetPx)
+                }
+
+                // Randomized independent front-paw typing taps + intermittent glance up at monitor
+                var leftPawTarget by remember { mutableStateOf(0f) }
+                var rightPawTarget by remember { mutableStateOf(0f) }
+                var isLookingAtMonitor by remember { mutableStateOf(false) }
+
+                LaunchedEffect(activePoseKey) {
+                    leftPawTarget = 0f
+                    rightPawTarget = 0f
+                    if (activePoseKey != "typing") return@LaunchedEffect
+                    val rng = Random(42)
+                    try {
+                        while (true) {
+                            val moveLeft = rng.nextBoolean()
+                            val burst = rng.nextInt(1, 3)
+                            repeat(burst) {
+                                if (moveLeft) {
+                                    leftPawTarget = 0.72f + rng.nextFloat() * 0.28f
+                                    delay(rng.nextLong(75L, 125L))
+                                    leftPawTarget = 0f
+                                } else {
+                                    rightPawTarget = 0.72f + rng.nextFloat() * 0.28f
+                                    delay(rng.nextLong(75L, 125L))
+                                    rightPawTarget = 0f
+                                }
+                                delay(rng.nextLong(55L, 120L))
+                            }
+                            delay(rng.nextLong(80L, 210L))
+                        }
+                    } finally {
+                        leftPawTarget = 0f
+                        rightPawTarget = 0f
                     }
                 }
+
+                LaunchedEffect(activePoseKey) {
+                    isLookingAtMonitor = false
+                    if (activePoseKey != "typing") return@LaunchedEffect
+                    val rng = Random(99)
+                    try {
+                        while (true) {
+                            // Look down at keyboard
+                            isLookingAtMonitor = false
+                            delay(rng.nextLong(1400L, 2600L))
+                            // Glance straight ahead as if checking the monitor
+                            isLookingAtMonitor = true
+                            delay(rng.nextLong(900L, 1550L))
+                        }
+                    } finally {
+                        isLookingAtMonitor = false
+                    }
+                }
+
+                val leftPawLift by animateFloatAsState(
+                    targetValue = leftPawTarget,
+                    animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+                    label = "LeftPawTypingLift"
+                )
+                val rightPawLift by animateFloatAsState(
+                    targetValue = rightPawTarget,
+                    animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+                    label = "RightPawTypingLift"
+                )
+                val monitorGazeAlpha by animateFloatAsState(
+                    targetValue = if (isLookingAtMonitor) 1f else 0f,
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    label = "MonitorGazeCrossfade"
+                )
+
                 Crossfade(
-                    targetState = prefilteredDogBitmap,
+                    targetState = activePoseKey,
                     animationSpec = tween(durationMillis = 220),
                     label = "RobotDogPoseCrossfade"
-                ) { poseBitmap ->
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // Rich 3D offset drop-shadow pass behind the robot puppy so it pops right out!
-                        Image(
-                            bitmap = poseBitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.Medium,
-                            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
-                                Color.Black.copy(alpha = if (theme.isDark) 0.58f else 0.30f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    translationX = 3f
-                                    translationY = 5.5f
-                                    scaleX = 1.03f
-                                    scaleY = 1.03f
+                ) { poseKey ->
+                    if (poseKey == "typing") {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val side = minOf(this.size.width, this.size.height)
+                            val offsetX = ((this.size.width - side) / 2f).roundToInt()
+                            val offsetY = ((this.size.height - side) / 2f).roundToInt()
+                            val dstSize = IntSize(side.roundToInt(), side.roundToInt())
+                            val dstOffset = IntOffset(offsetX, offsetY)
+
+                            // 1. Base typing pose (body, keyboard, looking down)
+                            drawImage(
+                                image = prefilteredTypingBitmap,
+                                dstOffset = dstOffset,
+                                dstSize = dstSize,
+                                filterQuality = FilterQuality.Low
+                            )
+
+                            // 2. Intermittent straight-ahead monitor gaze (crossfade head/eyes region only; exclude tail on left)
+                            if (monitorGazeAlpha > 0.01f) {
+                                clipRect(
+                                    left = offsetX + side * 0.34f,
+                                    top = offsetY.toFloat(),
+                                    right = offsetX + side,
+                                    bottom = offsetY + side * 0.54f
+                                ) {
+                                    drawImage(
+                                        image = prefilteredIdleBitmap,
+                                        dstOffset = dstOffset,
+                                        dstSize = dstSize,
+                                        alpha = monitorGazeAlpha,
+                                        filterQuality = FilterQuality.Low
+                                    )
                                 }
-                        )
-                        Image(
-                            bitmap = poseBitmap,
-                            contentDescription = if (isCorporateLogo) "Brand Assistant (${state.statusLabel})" else "Aegin Robot Dog (${state.statusLabel})",
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.High,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
+                            }
 
-                // Precision overlays aligned to robot dog ears/eyes (skipped for corporate logos and low-DPI desktop displays)
-                if (showTelemetryEffects && !disableBitmapMotion) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val w = this.size.width
-                        val h = this.size.height
+                            // 2b. Real 3D closed-eyelid blink (clips ONLY the eye sockets from Gold Standard happy pose)
+                            if (blinkProgress > 0.02f) {
+                                drawReal3dEyeBlink(
+                                    closedEyesBitmap = prefilteredHappyBitmap,
+                                    dstOffset = dstOffset,
+                                    dstSize = dstSize,
+                                    offsetX = offsetX.toFloat(),
+                                    offsetY = offsetY.toFloat(),
+                                    side = side,
+                                    progress = blinkProgress
+                                )
+                            }
 
-                        // 1. Left & Right Inner-Ear Cyan Glow + Rotating Brass Clockwork Gears
-                        val leftEarCenter = Offset(w * 0.34f, h * 0.19f)
-                        val rightEarCenter = Offset(w * 0.71f, h * 0.145f)
-                        val pulseAlpha = when (phase) {
-                            AeginMascotPhase.LISTENING_USER -> 0.42f + (0.20f * verticalBob)
-                            AeginMascotPhase.ERROR_ALERT -> 0.45f + (0.40f * verticalBob)
-                            else -> if (state.isBusy) 0.35f + (0.35f * verticalBob) else 0.18f
+                            // 3. Subtle cyan keystroke pulse beneath whichever paw taps down
+                            val leftTapGlow = ((1f - leftPawLift) * 0.28f).coerceIn(0f, 0.28f)
+                            val rightTapGlow = ((1f - rightPawLift) * 0.28f).coerceIn(0f, 0.28f)
+                            if (leftTapGlow > 0.05f) {
+                                val lpCenter = Offset(offsetX + side * 0.51f, offsetY + side * 0.895f)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color(0xFF67E8F9).copy(alpha = leftTapGlow), Color.Transparent),
+                                        center = lpCenter,
+                                        radius = side * 0.075f
+                                    ),
+                                    radius = side * 0.075f,
+                                    center = lpCenter
+                                )
+                            }
+                            if (rightTapGlow > 0.05f) {
+                                val rpCenter = Offset(offsetX + side * 0.68f, offsetY + side * 0.865f)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color(0xFF67E8F9).copy(alpha = rightTapGlow), Color.Transparent),
+                                        center = rpCenter,
+                                        radius = side * 0.075f
+                                    ),
+                                    radius = side * 0.075f,
+                                    center = rpCenter
+                                )
+                            }
+
+                            // 4. Independent front-left & front-right paw lift/tap animation
+                            if (leftPawLift > 0.02f) {
+                                val liftPx = -leftPawLift * side * 0.032f
+                                val pawPivot = Offset(offsetX + side * 0.515f, offsetY + side * 0.86f)
+                                val leftPawClip = Path().apply {
+                                    addOval(
+                                        Rect(
+                                            left = offsetX + side * 0.445f,
+                                            top = offsetY + side * 0.815f,
+                                            right = offsetX + side * 0.585f,
+                                            bottom = offsetY + side * 0.915f
+                                        )
+                                    )
+                                }
+                                translate(left = 0f, top = liftPx) {
+                                    rotate(degrees = -leftPawLift * 4.5f, pivot = pawPivot) {
+                                        clipPath(leftPawClip) {
+                                            drawImage(
+                                                image = prefilteredTypingBitmap,
+                                                dstOffset = dstOffset,
+                                                dstSize = dstSize,
+                                                filterQuality = FilterQuality.Low
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (rightPawLift > 0.02f) {
+                                val liftPx = -rightPawLift * side * 0.032f
+                                val pawPivot = Offset(offsetX + side * 0.685f, offsetY + side * 0.835f)
+                                val rightPawClip = Path().apply {
+                                    addOval(
+                                        Rect(
+                                            left = offsetX + side * 0.615f,
+                                            top = offsetY + side * 0.785f,
+                                            right = offsetX + side * 0.755f,
+                                            bottom = offsetY + side * 0.885f
+                                        )
+                                    )
+                                }
+                                translate(left = 0f, top = liftPx) {
+                                    rotate(degrees = rightPawLift * 4.5f, pivot = pawPivot) {
+                                        clipPath(rightPawClip) {
+                                            drawImage(
+                                                image = prefilteredTypingBitmap,
+                                                dstOffset = dstOffset,
+                                                dstSize = dstSize,
+                                                filterQuality = FilterQuality.Low
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
+                    } else if (poseKey == "idle" && !isCorporateLogo && !isEnterpriseEdition) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val side = minOf(this.size.width, this.size.height)
+                            val offsetX = ((this.size.width - side) / 2f).roundToInt()
+                            val offsetY = ((this.size.height - side) / 2f).roundToInt()
+                            val dstSize = IntSize(side.roundToInt(), side.roundToInt())
+                            val dstOffset = IntOffset(offsetX, offsetY)
 
-                        drawEarTelemetry(
-                            center = leftEarCenter,
-                            radius = w * 0.068f,
-                            glowColor = earGlowColor,
-                            glowAlpha = pulseAlpha,
-                            rotationDeg = gearAngle
-                        )
-                        drawEarTelemetry(
-                            center = rightEarCenter,
-                            radius = w * 0.056f,
-                            glowColor = earGlowColor,
-                            glowAlpha = pulseAlpha,
-                            rotationDeg = -gearAngle * 1.25f
-                        )
+                            // 1. Base Gold Standard idle pose (smoothly transitions between standing & sitting)
+                            if (sittingIdleAlpha < 0.99f) {
+                                drawImage(
+                                    image = prefilteredIdleBitmap,
+                                    dstOffset = dstOffset,
+                                    dstSize = dstSize,
+                                    alpha = 1f - sittingIdleAlpha,
+                                    filterQuality = FilterQuality.Low
+                                )
+                            }
+                            if (sittingIdleAlpha > 0.01f) {
+                                drawImage(
+                                    image = prefilteredSittingBitmap,
+                                    dstOffset = dstOffset,
+                                    dstSize = dstSize,
+                                    alpha = sittingIdleAlpha,
+                                    filterQuality = FilterQuality.Low
+                                )
+                            }
 
-                        // 2. Side Ear-Hub Cyan/Alert Ring Pulse
-                        val earHubCenter = Offset(w * 0.355f, h * 0.395f)
-                        drawCircle(
-                            color = earGlowColor.copy(alpha = 0.4f + 0.45f * verticalBob),
-                            radius = w * 0.044f,
-                            center = earHubCenter,
-                            style = Stroke(width = (w * 0.016f).coerceAtLeast(1.2f))
-                        )
+                            // 2. Intermittent bored/curious downward glance (head/eyes region only; exclude tail on left)
+                            if (idleGlanceDownAlpha > 0.01f) {
+                                clipRect(
+                                    left = offsetX + side * 0.34f,
+                                    top = offsetY.toFloat(),
+                                    right = offsetX + side,
+                                    bottom = offsetY + side * 0.54f
+                                ) {
+                                    drawImage(
+                                        image = prefilteredTypingBitmap,
+                                        dstOffset = dstOffset,
+                                        dstSize = dstSize,
+                                        alpha = idleGlanceDownAlpha,
+                                        filterQuality = FilterQuality.Low
+                                    )
+                                }
+                            }
 
-                        // 3. Metallic Eyelid Blink Overlay over glossy eyes (idle/listening pose only)
-                        if (activePoseKey == "idle" && blinkProgress > 0.02f) {
-                            drawEyelidBlink(
-                                eyeCenter = Offset(w * 0.465f, h * 0.37f),
-                                eyeRadiusX = w * 0.068f,
-                                eyeRadiusY = h * 0.068f,
-                                progress = blinkProgress
-                            )
-                            drawEyelidBlink(
-                                eyeCenter = Offset(w * 0.705f, h * 0.335f),
-                                eyeRadiusX = w * 0.052f,
-                                eyeRadiusY = h * 0.062f,
-                                progress = blinkProgress
-                            )
+                            // 3. Real 3D closed-eyelid blink (clips ONLY the eye sockets from Gold Standard happy pose)
+                            if (blinkProgress > 0.02f) {
+                                drawReal3dEyeBlink(
+                                    closedEyesBitmap = prefilteredHappyBitmap,
+                                    dstOffset = dstOffset,
+                                    dstSize = dstSize,
+                                    offsetX = offsetX.toFloat(),
+                                    offsetY = offsetY.toFloat(),
+                                    side = side,
+                                    progress = blinkProgress
+                                )
+                            }
                         }
-
-                        // 4. Animated glowing cyan/mint keystroke sparkles rising above the 3D holographic keyboard when typing!
-                        if (activePoseKey == "typing") {
-                            val s1 = typingPhase % 1f
-                            val s2 = (typingPhase + 0.33f) % 1f
-                            val s3 = (typingPhase + 0.66f) % 1f
-                            drawCircle(
-                                color = Color(0xFF64F6D2).copy(alpha = (1f - s1) * 0.92f),
-                                radius = (w * 0.026f).coerceAtLeast(1.4f),
-                                center = Offset(w * 0.60f, h * (0.74f - s1 * 0.18f))
-                            )
-                            drawCircle(
-                                color = earGlowColor.copy(alpha = (1f - s2) * 0.88f),
-                                radius = (w * 0.022f).coerceAtLeast(1.2f),
-                                center = Offset(w * 0.73f, h * (0.72f - s2 * 0.18f))
-                            )
-                            drawCircle(
-                                color = Color.White.copy(alpha = (1f - s3) * 0.85f),
-                                radius = (w * 0.018f).coerceAtLeast(1.0f),
-                                center = Offset(w * 0.82f, h * (0.70f - s3 * 0.15f))
+                    } else {
+                        val poseBitmap = when (poseKey) {
+                            "happy" -> prefilteredHappyBitmap
+                            else -> prefilteredIdleBitmap
+                        }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                bitmap = poseBitmap,
+                                contentDescription = when {
+                                    isCorporateLogo -> "Brand Assistant (${state.statusLabel})"
+                                    isEnterpriseEdition -> "Aegin Enterprise Guardian (${state.statusLabel})"
+                                    else -> "Aegin Robot Dog (${state.statusLabel})"
+                                },
+                                contentScale = ContentScale.Fit,
+                                filterQuality = FilterQuality.Low,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                     }
@@ -536,6 +925,127 @@ fun AeginRobotDogMascot(
             }
         }
     }
+}
+
+/**
+ * Draws a real 3D-shaded closed-eyelid blink by crossfading ONLY Aegi's left and right eye sockets
+ * from the pixel-aligned Gold Standard closed-eye artwork (`robot_dog_happy.png`), avoiding flat
+ * vector patches over the 3D raster artwork.
+ */
+private fun DrawScope.drawReal3dEyeBlink(
+    closedEyesBitmap: ImageBitmap,
+    dstOffset: IntOffset,
+    dstSize: IntSize,
+    offsetX: Float,
+    offsetY: Float,
+    side: Float,
+    progress: Float
+) {
+    val p = progress.coerceIn(0f, 1f)
+    val eyesClip = Path().apply {
+        addOval(
+            Rect(
+                left = offsetX + side * 0.482f,
+                top = offsetY + side * 0.305f,
+                right = offsetX + side * 0.618f,
+                bottom = offsetY + side * 0.442f
+            )
+        )
+        addOval(
+            Rect(
+                left = offsetX + side * 0.696f,
+                top = offsetY + side * 0.295f,
+                right = offsetX + side * 0.790f,
+                bottom = offsetY + side * 0.420f
+            )
+        )
+    }
+    clipPath(eyesClip) {
+        drawImage(
+            image = closedEyesBitmap,
+            dstOffset = dstOffset,
+            dstSize = dstSize,
+            alpha = p,
+            filterQuality = FilterQuality.Low
+        )
+    }
+}
+
+/**
+ * Draws the 3D faceted Golden 4-Point AI Core Star behind the guardian dog
+ * ("the gold star is the Artificial Intelligence; the dog is the AI Agent guarding the AI Core").
+ * Rendered as infinite-resolution vector geometry with alternating sunlit & burnished gold bevels
+ * plus a soft luminous golden aura so it stays razor-smooth at every DPI and never shimmers.
+ */
+private fun DrawScope.drawGoldenAiCoreStar(
+    center: Offset,
+    outerRadius: Float,
+    isDarkTheme: Boolean,
+    prominence: Float = 1.0f,
+    isBusy: Boolean = false
+) {
+    if (outerRadius <= 1f) return
+
+    val outerVert = outerRadius * 1.12f
+    val outerHoriz = outerRadius * 0.92f
+    val innerDiag = outerRadius * 0.25f
+
+    val top = Offset(center.x, center.y - outerVert)
+    val bottom = Offset(center.x, center.y + outerVert)
+    val left = Offset(center.x - outerHoriz, center.y)
+    val right = Offset(center.x + outerHoriz, center.y)
+
+    val ne = Offset(center.x + innerDiag, center.y - innerDiag)
+    val se = Offset(center.x + innerDiag, center.y + innerDiag)
+    val sw = Offset(center.x - innerDiag, center.y + innerDiag)
+    val nw = Offset(center.x - innerDiag, center.y - innerDiag)
+
+    val brightGold = Color(0xFFFFF3B0).copy(alpha = 0.96f * prominence)
+    val midGold = Color(0xFFF5C142).copy(alpha = 0.94f * prominence)
+    val deepGold = Color(0xFFB4690E).copy(alpha = 0.92f * prominence)
+    val shadowGold = Color(0xFF8A4B08).copy(alpha = 0.88f * prominence)
+
+    fun drawFacet(p1: Offset, p2: Offset, startColor: Color, endColor: Color) {
+        val path = Path().apply {
+            moveTo(center.x, center.y)
+            lineTo(p1.x, p1.y)
+            lineTo(p2.x, p2.y)
+            close()
+        }
+        drawPath(
+            path = path,
+            brush = Brush.linearGradient(
+                colors = listOf(startColor, endColor),
+                start = center,
+                end = p1
+            )
+        )
+    }
+
+    // 8 beveled facets (light from upper-left creates crisp 3D metallic relief)
+    drawFacet(top, nw, brightGold, midGold)
+    drawFacet(top, ne, midGold, deepGold)
+    drawFacet(right, ne, brightGold, midGold)
+    drawFacet(right, se, deepGold, shadowGold)
+    drawFacet(bottom, se, midGold, shadowGold)
+    drawFacet(bottom, sw, deepGold, shadowGold)
+    drawFacet(left, sw, midGold, deepGold)
+    drawFacet(left, nw, brightGold, midGold)
+
+    // Subtle specular core glint at the center of the AI star
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.85f * prominence),
+                Color(0xFFFFF3B0).copy(alpha = 0.35f * prominence),
+                Color.Transparent
+            ),
+            center = center,
+            radius = outerRadius * 0.24f
+        ),
+        radius = outerRadius * 0.24f,
+        center = center
+    )
 }
 
 private fun DrawScope.drawEarTelemetry(
@@ -632,7 +1142,7 @@ private fun downscaleProgressivelyForDisplay(
         var current = source
         val paint = Paint().apply {
             isAntiAlias = true
-            filterQuality = FilterQuality.High
+            filterQuality = FilterQuality.Low
         }
         while (current.width > desiredPx * 1.5f && current.height > desiredPx * 1.5f) {
             val nextW = (current.width / 2).coerceAtLeast(desiredPx)

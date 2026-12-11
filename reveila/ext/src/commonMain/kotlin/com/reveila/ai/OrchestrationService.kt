@@ -198,6 +198,20 @@ open class OrchestrationService : SystemComponent() {
         return sm?.listSpacesJson() ?: JsonUtil.toJsonString(emptyList<Map<String, Any?>>())
     }
 
+    open fun resetSpaceContext(spaceId: String, spaceName: String? = null): Long {
+        val target = AgentSession.normalizeSpaceId(spaceId)
+        val resetTs = resolveSessionManager()?.resetSpaceContext(target, spaceName)
+            ?: com.reveila.system.platform.PlatformSystem.currentTimeMillis()
+        sessions.values
+            .filter { AgentSession.normalizeSpaceId(it.spaceId) == target }
+            .forEach { sess ->
+                if (sess.getContextResetAt() < resetTs) {
+                    sess.markContextReset(resetTs)
+                }
+            }
+        return resetTs
+    }
+
     open fun clearSpace(spaceId: String) {
         val target = AgentSession.normalizeSpaceId(spaceId)
         val toRemove = sessions.values

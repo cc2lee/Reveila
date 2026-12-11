@@ -69,10 +69,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -122,7 +125,9 @@ data class ChatMessage(
     val text: String,
     val modeBadge: String = "",
     val timestampLabel: String = "Just now",
-    val toolAttachment: ChatToolAttachment? = null
+    val toolAttachment: ChatToolAttachment? = null,
+    val isRetryableError: Boolean = false,
+    val retryPrompt: String? = null
 )
 
 private data class QuickChipSpec(
@@ -182,6 +187,10 @@ fun HomeScreen(
     var toolSnapshot by remember { mutableStateOf(ToolHubSnapshot()) }
     var activeLargeWindow by remember { mutableStateOf(ActiveLargeToolWindow.NONE) }
     var isAuthorizingTool by remember { mutableStateOf(false) }
+    var appEdition by remember { mutableStateOf("individual") }
+    LaunchedEffect(Unit) {
+        appEdition = AeginBridge.getAppEdition()
+    }
 
     val isAutoMode = activeSelection == "AUTO"
     val isLocalMode = activeSelection == "LOCAL"
@@ -197,6 +206,8 @@ fun HomeScreen(
 
     var showSummarizeScopeDialog by remember { mutableStateOf(false) }
     var showCredentialVaultDialog by remember { mutableStateOf(false) }
+    var showNewChatSpaceDialog by remember { mutableStateOf(false) }
+    var newChatSpaceNameInput by remember { mutableStateOf("") }
     var vaultScopeDialogMode by remember { mutableStateOf("SUMMARIZE") } // "SUMMARIZE" | "ANALYZE" | "PIN"
     var pinnedVaultScopePaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var pinnedVaultScopeLabels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -602,6 +613,12 @@ fun HomeScreen(
             val isEmailSpace = spaceKey.equals("email", ignoreCase = true)
             val hydrated = history.mapIndexedNotNull { idx, entry ->
                 when {
+                    AeginBridge.isContextResetEntry(entry) -> ChatMessage(
+                        id = "db-reset-$spaceKey-$idx-${entry.timestamp}",
+                        sender = "context_reset",
+                        text = "Context Reset • AI starts fresh from here",
+                        modeBadge = "Context Reset"
+                    )
                     AeginBridge.isConversationSummaryEntry(entry) -> ChatMessage(
                         id = "db-summary-$spaceKey-$idx-${entry.timestamp}",
                         sender = "summary",
@@ -697,6 +714,36 @@ fun HomeScreen(
         mascotController.onIdle()
     }
 
+    fun resetActiveSpaceContext() {
+        if (isThinking) return
+        val targetSpaceId = normalizedSpaceId
+        val targetSpaceName = activeSpaceName
+        isStatusExpanded = false
+        isMenuExpanded = false
+        scope.launch {
+            val ok = AeginBridge.resetSpaceContext(targetSpaceId, targetSpaceName)
+            if (ok) {
+                val nowMs = Clock.System.now().toEpochMilliseconds()
+                val dividerMsg = ChatMessage(
+                    id = "ctx-reset-$targetSpaceId-$nowMs",
+                    sender = "context_reset",
+                    text = "Context Reset • AI starts fresh from here",
+                    modeBadge = "Context Reset"
+                )
+                if (normalizedSpaceId == targetSpaceId) {
+                    messages.add(dividerMsg)
+                    persistCurrentThreadMessages()
+                    if (messages.isNotEmpty()) {
+                        listState.animateScrollToItem(messages.lastIndex)
+                    }
+                }
+                activeProcessNote = "AI context cleared • Audit logs preserved"
+            } else {
+                activeProcessNote = "Unable to reset AI context right now."
+            }
+        }
+    }
+
     fun extractPromptAtReferences(text: String): List<String> {
         val regex = Regex("(?:^|(?<=[\\s(\\[{,:;]))@(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_./\\\\-]+))")
         val tokens = LinkedHashSet<String>()
@@ -765,6 +812,12 @@ fun HomeScreen(
             return true
         }
 
+        if (cmd == "reset" || cmd == "clear-context" || cmd == "clearcontext") {
+            prompt = ""
+            resetActiveSpaceContext()
+            return true
+        }
+
         val nowMs = Clock.System.now().toEpochMilliseconds()
         messages.add(
             ChatMessage(
@@ -786,6 +839,7 @@ fun HomeScreen(
                     appendLine("• /tasks — List active, scheduled, and waiting-approval tasks")
                     appendLine("• /files [folder] — List Knowledge Vault files (alias: /vault)")
                     appendLine("• /model [name|list] — Show, list, or switch your active AI model")
+                    appendLine("• /reset — Clear prior AI context in this space (keeps chat & audit logs)")
                     appendLine("• /stop — Abort active inference immediately")
                     appendLine("• /kill [taskId|all] — Stop inference, kill a task, or engage Global Kill Switch")
                     appendLine("• /help — Show this command reference")
@@ -989,19 +1043,24 @@ fun HomeScreen(
                 liveLocalMode -> "On-Device Model"
                 else -> liveCloudProviderName
             }
-            val updateBubble: (String, ChatToolAttachment?) -> Unit = { newText, attachment ->
+            val updateBubble: (String, ChatToolAttachment?, Boolean, String?) -> Unit = { newText, attachment, isRetryableErr, retryText ->
                 val idx = messages.indexOfFirst { it.id == agentMsgId }
+                val prevAttachment = if (idx >= 0) messages[idx].toolAttachment else null
+                val updatedMsg = ChatMessage(
+                    id = agentMsgId,
+                    sender = if (isRetryableErr) "system" else "agent",
+                    text = newText,
+                    modeBadge = if (isRetryableErr) "Connection Error" else currentBadge,
+                    toolAttachment = attachment ?: prevAttachment,
+                    isRetryableError = isRetryableErr,
+                    retryPrompt = if (isRetryableErr) retryText else null
+                )
                 if (idx >= 0) {
-                    val prevAttachment = messages[idx].toolAttachment
-                    messages[idx] = ChatMessage(
-                        id = agentMsgId,
-                        sender = "agent",
-                        text = newText,
-                        modeBadge = currentBadge,
-                        toolAttachment = attachment ?: prevAttachment
-                    )
-                    persistCurrentThreadMessages()
+                    messages[idx] = updatedMsg
+                } else {
+                    messages.add(updatedMsg)
                 }
+                persistCurrentThreadMessages()
             }
             try {
                 val historyBuilder = StringBuilder()
@@ -1036,6 +1095,7 @@ fun HomeScreen(
                 val baseScope = if (vaultScopePaths.isNotEmpty()) vaultScopePaths else pinnedVaultScopePaths
                 val effectiveVaultScope = (baseScope + atRefPaths).distinct()
                 AeginBridge.setVaultSearchScope(effectiveVaultScope)
+                var replyIsRetryable = false
                 val reply = if (liveLocalMode || liveAutoMode) {
                     mascotController.onLocalSlmRouting()
                     val streamedText = StringBuilder()
@@ -1056,14 +1116,16 @@ fun HomeScreen(
                         val elapsedSec = ((Clock.System.now().toEpochMilliseconds() - streamStartMs).coerceAtLeast(100L)) / 1000f
                         mascotController.onStreamingResponse(tokensPerSecond = chunkCount / elapsedSec)
                         streamedText.append(piece)
-                        updateBubble(streamedText.toString(), null)
+                        updateBubble(streamedText.toString(), null, false, null)
                     }
                     if (streamedText.isNotEmpty()) {
-                        streamedText.toString()
+                        val combined = streamedText.toString()
+                        replyIsRetryable = AeginBridge.looksLikeConnectivityError(combined)
+                        combined
                     } else {
                         activeInferenceStepLabel = "Reasoning..."
                         mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "AI Model" })
-                        val (ans, _) = AeginBridge.askAgentInSpace(
+                        val detailed = AeginBridge.askAgentInSpaceDetailed(
                             prompt = wirePrompt,
                             spaceId = normalizedSpaceId,
                             spaceName = activeSpaceName,
@@ -1071,11 +1133,12 @@ fun HomeScreen(
                             prevSummary = null,
                             assistantMode = currentAssistantMode
                         )
-                        ans
+                        replyIsRetryable = detailed.retryable
+                        detailed.text
                     }
                 } else {
                     mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
-                    val (ans, _) = AeginBridge.askAgentInSpace(
+                    val detailed = AeginBridge.askAgentInSpaceDetailed(
                         prompt = wirePrompt,
                         spaceId = normalizedSpaceId,
                         spaceName = activeSpaceName,
@@ -1083,12 +1146,20 @@ fun HomeScreen(
                         prevSummary = null,
                         assistantMode = currentAssistantMode
                     )
-                    ans
+                    replyIsRetryable = detailed.retryable
+                    detailed.text
+                }
+
+                val effectiveReply = if (reply.isBlank()) {
+                    replyIsRetryable = true
+                    "No response was received from the AI model. Please check your Internet or Reveila Cluster connectivity and retry."
+                } else {
+                    reply
                 }
 
                 if (!confirmGovernanceOverride &&
-                    reply.startsWith("Governance Policy Notice") &&
-                    reply.contains("Would you like to continue anyway?", ignoreCase = true)
+                    effectiveReply.startsWith("Governance Policy Notice") &&
+                    effectiveReply.contains("Would you like to continue anyway?", ignoreCase = true)
                 ) {
                     val idx = messages.indexOfFirst { it.id == agentMsgId }
                     if (idx >= 0) {
@@ -1097,8 +1168,13 @@ fun HomeScreen(
                     }
                     pendingGovernanceConfirmPrompt = trimmed
                     pendingGovernanceConfirmScope = vaultScopePaths
-                    pendingGovernanceConfirmMessage = reply
+                    pendingGovernanceConfirmMessage = effectiveReply
                     activeProcessNote = "Awaiting your confirmation..."
+                } else if (replyIsRetryable) {
+                    hadDispatchError = true
+                    mascotController.onError("Check connectivity & retry")
+                    updateBubble(effectiveReply, null, true, trimmed)
+                    activeProcessNote = "Connection issue • Check connectivity and retry"
                 } else {
                     val postSnap = try {
                         AeginBridge.getToolActivitySnapshot().also { toolSnapshot = it }
@@ -1118,17 +1194,18 @@ fun HomeScreen(
                     } else {
                         null
                     }
-                    updateBubble(reply, liveBrowserAttachment)
+                    updateBubble(effectiveReply, liveBrowserAttachment, false, null)
                     activeProcessNote = "Ready • ${vaultStats.chunkCount} indexed sections"
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 hadDispatchError = true
-                mascotController.onError("Attention needed")
+                mascotController.onError("Check connectivity & retry")
+                var fallbackRetryable = true
                 val fallback = if (isLocalMode || isAutoMode) {
                     try {
-                        val (ans, _) = AeginBridge.askAgentInSpace(
+                        val detailed = AeginBridge.askAgentInSpaceDetailed(
                             prompt = wirePrompt,
                             spaceId = normalizedSpaceId,
                             spaceName = activeSpaceName,
@@ -1136,16 +1213,21 @@ fun HomeScreen(
                             prevSummary = null,
                             assistantMode = currentAssistantMode
                         )
-                        hadDispatchError = false
-                        ans
+                        fallbackRetryable = detailed.retryable || detailed.text.isBlank()
+                        if (!fallbackRetryable) {
+                            hadDispatchError = false
+                        }
+                        detailed.text.ifBlank {
+                            "No response was received from the AI model. Please check your Internet or Reveila Cluster connectivity and retry."
+                        }
                     } catch (inner: Exception) {
-                        "Error processing request: ${inner.message ?: "Engine unavailable"}"
+                        "Connection error: ${inner.message ?: "Engine unavailable"}. Please check your Internet or Reveila Cluster connectivity and retry."
                     }
                 } else {
-                    "Error processing request: ${e.message ?: "LLM request failed or timed out."}"
+                    "Connection error: ${e.message ?: "LLM request failed or timed out"}. Please check your Internet or Reveila Cluster connectivity and retry."
                 }
-                updateBubble(fallback, null)
-                activeProcessNote = "Ready • Fallback handled"
+                updateBubble(fallback, null, fallbackRetryable, if (fallbackRetryable) trimmed else null)
+                activeProcessNote = if (fallbackRetryable) "Connection issue • Check connectivity and retry" else "Ready • Fallback handled"
             } finally {
                 AeginBridge.setVaultSearchScope(emptyList())
                 activePromptJob = null
@@ -1431,6 +1513,24 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(theme.headerBg)
+                .drawBehind {
+                    if (!theme.isDark) {
+                        val center = Offset(size.width * 0.50f, size.height * 0.44f)
+                        val glowRadius = (size.height * 1.45f).coerceAtLeast(size.width * 0.24f)
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color(0xFFF6FAFF).copy(alpha = 0.78f),
+                                    0.42f to Color(0xFFEAF3FC).copy(alpha = 0.44f),
+                                    0.76f to Color(0xFFE0ECF8).copy(alpha = 0.14f),
+                                    1.00f to Color.Transparent
+                                ),
+                                center = center,
+                                radius = glowRadius
+                            )
+                        )
+                    }
+                }
         ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -1586,40 +1686,113 @@ fun HomeScreen(
                     mode = if (isWideDesktop) AeginMascotMode.COMPANION else AeginMascotMode.SMALL_BADGE,
                     size = headerMascotSize,
                     showTelemetryEffects = true,
-                    floatingPopOut = true
+                    floatingPopOut = true,
+                    isEnterpriseEdition = appEdition.equals("enterprise", ignoreCase = true)
                 )
             }
 
-            // Right Controls: Theme Toggle + Sandwich Menu
+            // Right Controls: "+ New Chat" (Desktop & Mobile) + Theme Toggle & Menu (Compact/Mobile only)
             Row(
                 modifier = Modifier.align(Alignment.CenterEnd),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Theme Toggle Button
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(theme.card)
-                        .border(1.dp, theme.glassBorder, CircleShape)
-                        .clickable {
-                            isStatusExpanded = false
-                            isMenuExpanded = false
-                            onToggleTheme()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AeginVectorIcon(
-                        type = if (theme.isDark) AeginIconType.SUN else AeginIconType.MOON,
-                        tint = theme.text,
-                        size = 18.dp,
-                        strokeWidth = 1.65.dp
-                    )
+                val startFreshChat = {
+                    isStatusExpanded = false
+                    isMenuExpanded = false
+                    newChatSpaceNameInput = ""
+                    showNewChatSpaceDialog = true
                 }
 
-                // Sandwich Menu Button (Compact/Mobile only; wide screens use the persistent left sidebar)
-                if (!windowSizeClass.hasPersistentNavChrome) {
+                if (windowSizeClass.hasPersistentNavChrome) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable(enabled = !isThinking) { resetActiveSpaceContext() }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "↺",
+                            color = if (isThinking) theme.subText else theme.cyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = "Reset Context",
+                            color = if (isThinking) theme.subText else theme.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { startFreshChat() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "+",
+                            color = theme.primary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = "New Chat",
+                            color = theme.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    // Compact/Mobile: "+" New Chat icon button + Theme Toggle + Sandwich Menu
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { startFreshChat() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+",
+                            color = theme.primary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // Theme Toggle Button
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable {
+                                isStatusExpanded = false
+                                isMenuExpanded = false
+                                onToggleTheme()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = if (theme.isDark) AeginIconType.SUN else AeginIconType.MOON,
+                            tint = theme.text,
+                            size = 18.dp,
+                            strokeWidth = 1.65.dp
+                        )
+                    }
+
+                    // Sandwich Menu Button
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -1680,14 +1853,6 @@ fun HomeScreen(
         }
         val glowColor = if (isLocalMode) theme.primary else theme.cyan
         val letterColor = if (theme.isDark) Color.White else Color(0xFF0B1220)
-        val pillHorizontalMist = Brush.horizontalGradient(
-            colorStops = arrayOf(
-                0.0f to Color.Transparent,
-                0.10f to (if (theme.isDark) Color.Black.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.65f)),
-                0.90f to (if (theme.isDark) Color.Black.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.65f)),
-                1.0f to Color.Transparent
-            )
-        )
 
         Box(
             modifier = Modifier
@@ -1698,8 +1863,6 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .widthIn(max = 276.dp)
-                    .clip(CircleShape)
-                    .background(pillHorizontalMist)
                     .padding(horizontal = 16.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -1966,8 +2129,44 @@ fun HomeScreen(
                 val isUser = msg.sender == "user"
                 val isSystem = msg.sender == "system"
                 val isSummary = msg.sender == "summary"
+                val isContextReset = msg.sender == "context_reset"
 
-                if (isSummary) {
+                if (isContextReset) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(1.dp)
+                                .background(theme.cyan.copy(alpha = 0.35f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(theme.cyan.copy(alpha = 0.12f))
+                                .border(1.dp, theme.cyan.copy(alpha = 0.35f), CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = msg.text.ifBlank { "Context Reset • AI starts fresh from here" },
+                                color = theme.cyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(1.dp)
+                                .background(theme.cyan.copy(alpha = 0.35f))
+                        )
+                    }
+                } else if (isSummary) {
                     // Collapsible Earlier Conversation Summary Banner (collapsed by default)
                     var summaryExpanded by remember(msg.id) { mutableStateOf(false) }
                     Column(
@@ -2176,39 +2375,60 @@ fun HomeScreen(
                                 }
                             }
 
-                            if (!msg.id.startsWith("init-") && !isThinking) {
+                            if (!msg.id.startsWith("init-") && !isThinking && msg.text.isNotBlank()) {
+                                val clipboardManager = LocalClipboardManager.current
+                                var copiedRecently by remember(msg.id) { mutableStateOf(false) }
+                                LaunchedEffect(copiedRecently) {
+                                    if (copiedRecently) {
+                                        delay(1800)
+                                        copiedRecently = false
+                                    }
+                                }
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(theme.inputBg)
-                                            .clickable {
-                                                dispatchPrompt("Elaborate further with concrete action steps.")
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = "✦ Go Deeper",
-                                            color = theme.subText,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                    if (msg.isRetryableError && !msg.retryPrompt.isNullOrBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(theme.primary.copy(alpha = 0.16f))
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = theme.primary.copy(alpha = 0.55f),
+                                                    shape = CircleShape
+                                                )
+                                                .clickable {
+                                                    dispatchPrompt(msg.retryPrompt)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "↻ Retry",
+                                                color = theme.primary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(theme.inputBg)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (copiedRecently) theme.success.copy(alpha = 0.5f) else theme.glassBorder,
+                                                shape = CircleShape
+                                            )
                                             .clickable {
-                                                onNavigateToTasks("Automate this recurring check:\n${msg.text.take(280)}")
+                                                clipboardManager.setText(AnnotatedString(msg.text))
+                                                copiedRecently = true
                                             }
                                             .padding(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
                                         Text(
-                                            text = "⚡ Automate As Task",
-                                            color = theme.cyan,
+                                            text = if (copiedRecently) "Copied ✓" else "Copy",
+                                            color = if (copiedRecently) theme.success else theme.subText,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -2488,7 +2708,9 @@ fun HomeScreen(
             // Floating Mode Selection Card (closes when tapping outside or selecting a mode)
             androidx.compose.animation.AnimatedVisibility(
                 visible = isStatusExpanded,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier.align(
+                    if (windowSizeClass.hasPersistentNavChrome) Alignment.TopStart else Alignment.TopCenter
+                ),
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
@@ -2504,6 +2726,7 @@ fun HomeScreen(
 
                 Column(
                     modifier = Modifier
+                        .widthIn(max = 420.dp)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .padding(bottom = 10.dp)
@@ -2915,6 +3138,15 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     SandwichMenuItem(
+                        iconType = AeginIconType.SPARKLES,
+                        accentColor = theme.cyan,
+                        title = "Reset AI Context",
+                        subtitle = "Start fresh without deleting history",
+                        onClick = {
+                            resetActiveSpaceContext()
+                        }
+                    )
+                    SandwichMenuItem(
                         iconType = AeginIconType.SPACES,
                         accentColor = theme.cyan,
                         title = "Spaces",
@@ -2987,10 +3219,18 @@ fun HomeScreen(
             title = { Text("Model Not Configured for Task") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val displayReason = mismatch.reason
+                        .takeIf { it.isNotBlank() }
+                        ?.let { raw ->
+                            if (!mismatch.isCustomCapability && mismatch.requiredCapability.isNotBlank()) {
+                                raw.replace(mismatch.requiredCapability, friendlyCap)
+                            } else {
+                                raw
+                            }
+                        }
+                        ?: "${mismatch.selectedProvider} does not support '$friendlyCap'."
                     Text(
-                        text = mismatch.reason.ifBlank {
-                            "${mismatch.selectedProvider} does not support '$friendlyCap'."
-                        },
+                        text = displayReason,
                         fontSize = 13.sp
                     )
                     Text(
@@ -3067,6 +3307,77 @@ fun HomeScreen(
                         capabilityMismatchPrompt = null
                     }
                 ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showNewChatSpaceDialog) {
+        val confirmCreateNewSpace = {
+            val cleanedName = newChatSpaceNameInput.trim()
+            if (cleanedName.isNotEmpty()) {
+                val baseId = AeginBridge.normalizeSpaceId(cleanedName)
+                val targetSpaceId = if (baseId == "main-space") {
+                    "chat-${Clock.System.now().toEpochMilliseconds()}"
+                } else {
+                    baseId
+                }
+                showNewChatSpaceDialog = false
+                newChatSpaceNameInput = ""
+                activePromptJob?.cancel()
+                activePromptJob = null
+                isThinking = false
+                onSelectSpace(targetSpaceId, cleanedName)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showNewChatSpaceDialog = false },
+            containerColor = theme.card,
+            titleContentColor = theme.text,
+            textContentColor = theme.text,
+            title = {
+                Text(
+                    text = "New Chat Space",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Give this chat space a name so it is easy to find in your recent spaces.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    OutlinedTextField(
+                        value = newChatSpaceNameInput,
+                        onValueChange = { newChatSpaceNameInput = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = "e.g. Urgent Tasks, Q3 Roadmap, Taxes",
+                                color = theme.subText.copy(alpha = 0.7f),
+                                fontSize = 13.sp
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { confirmCreateNewSpace() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newChatSpaceNameInput.trim().isNotEmpty(),
+                    onClick = { confirmCreateNewSpace() }
+                ) {
+                    Text("Create Space", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewChatSpaceDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -3322,8 +3633,9 @@ fun HomeScreen(
         }
     )
 
-    PlatformBackHandler(enabled = showSummarizeScopeDialog || isStatusExpanded || isMenuExpanded || activeLargeWindow != ActiveLargeToolWindow.NONE) {
+    PlatformBackHandler(enabled = showNewChatSpaceDialog || showSummarizeScopeDialog || isStatusExpanded || isMenuExpanded || activeLargeWindow != ActiveLargeToolWindow.NONE) {
         when {
+            showNewChatSpaceDialog -> showNewChatSpaceDialog = false
             showSummarizeScopeDialog -> showSummarizeScopeDialog = false
             activeLargeWindow != ActiveLargeToolWindow.NONE -> activeLargeWindow = ActiveLargeToolWindow.NONE
             else -> {

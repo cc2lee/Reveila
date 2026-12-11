@@ -28,7 +28,8 @@ open class HttpClientService : SystemComponent() {
             payload = payload,
             contentType = payloadFormat ?: JSON,
             headers = headers,
-            timeoutSeconds = readTimeout
+            timeoutSeconds = readTimeout,
+            connectTimeoutSeconds = connectTimeout
         )
         if (resp.statusCode !in 200..299) {
             throw Exception("Remote invocation failed with HTTP code ${resp.statusCode} for $url. Response body: ${resp.body}")

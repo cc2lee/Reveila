@@ -11,12 +11,30 @@ class JvmPlatformHttpEngine : PlatformHttpEngine {
         contentType: String?,
         headers: Map<String, String>?,
         timeoutSeconds: Long
+    ): PlatformHttpResponse = execute(
+        url = url,
+        method = method,
+        payload = payload,
+        contentType = contentType,
+        headers = headers,
+        timeoutSeconds = timeoutSeconds,
+        connectTimeoutSeconds = minOf(timeoutSeconds, 15L)
+    )
+
+    override fun execute(
+        url: String,
+        method: String,
+        payload: String?,
+        contentType: String?,
+        headers: Map<String, String>?,
+        timeoutSeconds: Long,
+        connectTimeoutSeconds: Long
     ): PlatformHttpResponse {
         val u = URL(url)
         val conn = u.openConnection() as HttpURLConnection
         conn.requestMethod = method.uppercase()
-        conn.connectTimeout = (timeoutSeconds * 1000).toInt()
-        conn.readTimeout = (timeoutSeconds * 1000).toInt()
+        conn.connectTimeout = (connectTimeoutSeconds.coerceAtLeast(1L) * 1000).toInt()
+        conn.readTimeout = (timeoutSeconds.coerceAtLeast(1L) * 1000).toInt()
         if (contentType != null) {
             conn.setRequestProperty("Content-Type", contentType)
         }

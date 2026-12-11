@@ -47,6 +47,24 @@ open class LlmProviderFactory : SystemComponent() {
             TaskRoutingCategory.CLOUD_MULTI_STEP_AGENT.name
         )
 
+        /**
+         * Legacy default `Intent.Options` shipped in earlier `llm.json` files for Cloud providers
+         * (before Cloud models also declared the 3 `LOCAL_*` general text/device capabilities).
+         * Existing installs carrying this exact 3-item legacy set are seamlessly upgraded to
+         * [DEFAULT_CLOUD_INTENTS] so selecting a tested Cloud model (e.g. DeepSeek) never falsely
+         * triggers "Model Not Configured for Task" on normal prompts.
+         */
+        private val LEGACY_CLOUD_ONLY_INTENTS: Set<String> = setOf(
+            TaskRoutingCategory.CLOUD_LIVE_RETRIEVAL.name,
+            TaskRoutingCategory.CLOUD_DEEP_REASONING.name,
+            TaskRoutingCategory.CLOUD_MULTI_STEP_AGENT.name
+        )
+
+        fun isLegacyCloudOnlyIntents(intents: List<String>): Boolean {
+            if (intents.size != LEGACY_CLOUD_ONLY_INTENTS.size) return false
+            return intents.map { it.trim().uppercase() }.toSet() == LEGACY_CLOUD_ONLY_INTENTS
+        }
+
         val ALL_PREDEFINED_INTENTS: List<String> = TaskRoutingCategory.entries.map { it.name }
 
         /**
@@ -1272,7 +1290,11 @@ open class LlmProviderFactory : SystemComponent() {
             else -> emptyList()
         }
         provider.intentOptions = if (parsedIntents.isNotEmpty()) {
-            parsedIntents
+            if (provider !is LocalLlamaProvider && isLegacyCloudOnlyIntents(parsedIntents)) {
+                DEFAULT_CLOUD_INTENTS
+            } else {
+                parsedIntents
+            }
         } else if (provider is LocalLlamaProvider) {
             DEFAULT_LOCAL_INTENTS
         } else {

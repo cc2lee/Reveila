@@ -623,4 +623,45 @@ class TaskCapabilityRouterTest {
         // Custom capability routes to capable Cloud model via capability map
         assertEquals("DeepSeek", factory.getProviderForIntent("Video Generation")?.getName())
     }
+
+    @Test
+    fun testLegacyCloudOnlyIntentsUpgradeAllowsExplicitDeepSeekForLocalTextTransform() {
+        val factory = object : LlmProviderFactory() {
+            override fun getConfiguredWorkerName(): String = "DeepSeek"
+            override fun getConfiguredGovernanceName(): String = "Disable"
+            override fun getSettings(tab: String): String = """
+                {
+                  "ai.worker.llm": "DeepSeek",
+                  "ai.governance.llm": "Disable",
+                  "onboarded.providers": [
+                    {
+                      "Name": "DeepSeek",
+                      "Type": "Cloud",
+                      "Provider": "DeepSeek",
+                      "Endpoint": "https://api.deepseek.com/chat/completions",
+                      "Model": "deepseek-chat",
+                      "Api.Key": "sk-test-deepseek",
+                      "Tested": true,
+                      "Intent.Options": ["CLOUD_LIVE_RETRIEVAL", "CLOUD_DEEP_REASONING", "CLOUD_MULTI_STEP_AGENT"]
+                    },
+                    {
+                      "Name": "On-Device Model",
+                      "Type": "Local",
+                      "Endpoint": "http://127.0.0.1:8888/completion",
+                      "Model": "qwen2.5-14b-instruct-q4_k_m.gguf",
+                      "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION"]
+                    }
+                  ]
+                }
+            """.trimIndent()
+        }
+        factory.loadProviders()
+
+        val deepSeek = factory.getProvider("DeepSeek")!!
+        assertTrue(deepSeek.supportsIntent("LOCAL_TEXT_TRANSFORM"))
+        assertTrue(deepSeek.supportsIntent("CLOUD_DEEP_REASONING"))
+
+        val assessmentJson = factory.assessPromptForProviderJson("Summarize this paragraph for me", "DeepSeek")
+        assertTrue(assessmentJson.contains("\"isCapable\":true") || assessmentJson.contains("\"isCapable\": true"))
+    }
 }

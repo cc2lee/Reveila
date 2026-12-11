@@ -52,6 +52,7 @@ import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.bridge.SpaceThreadSummary
 import com.reveila.aegin.ui.mascot.AeginMascotController
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
+import com.reveila.aegin.ui.screens.FirstRunSetupWizardScreen
 import com.reveila.aegin.ui.screens.HomeScreen
 import com.reveila.aegin.ui.screens.SecurityPortalModal
 import com.reveila.aegin.ui.screens.SettingsScreen
@@ -66,6 +67,7 @@ import com.reveila.aegin.ui.theme.LocalAeginTheme
 import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 
 enum class AeginRoute {
+    SETUP_WIZARD,
     HOME,
     SPACES,
     TASKS,
@@ -99,6 +101,7 @@ fun AeginApp(
     var userChangedPreset by remember { mutableStateOf(false) }
     var currentRoute by remember { mutableStateOf(AeginRoute.HOME) }
     var previousRoute by remember { mutableStateOf(AeginRoute.HOME) }
+    var settingsOpenedFromWizard by remember { mutableStateOf(false) }
     var settingsActiveTab by remember { mutableStateOf("General") }
     var activeSpaceId by remember { mutableStateOf("main-space") }
     var activeSpaceName by remember { mutableStateOf("Assistant") }
@@ -123,7 +126,7 @@ fun AeginApp(
         onDarkThemeChanged(isDark)
     }
 
-    // Non-blocking startup activation of the Reveila background engine + vault path verification
+    // Non-blocking startup activation of the Reveila background engine + first-run readiness check
     var engineStarted by remember { mutableStateOf(false) }
     var startupVaultNotice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -134,10 +137,62 @@ fun AeginApp(
             false
         }
         try {
+            val setupCompleted = AeginBridge.getStorageItem("reveila_setup_completed")
+                ?.equals("true", ignoreCase = true) == true
             val vaultCfg = AeginBridge.getVaultFolder()
-            if (!vaultCfg.isWritable || vaultCfg.statusNotice.startsWith("Configured folder")) {
+
+            var hasReadyModel = false
+            try {
+                val rawLlm = AeginBridge.invoke("LlmProviderFactory", "getSettings", listOf("llm.json"))
+                val (providers, _, _) = AeginBridge.parseLlmSettingsJson(rawLlm)
+                val localCfg = providers.firstOrNull {
+                    it.name.equals("On-Device Model", ignoreCase = true) || it.type.equals("Local", ignoreCase = true)
+                }
+                val localCheck = AeginBridge.checkLocalModelAvailability(localCfg?.model.orEmpty())
+                val localBackendTested = try {
+                    AeginBridge.invoke("LlmProviderFactory", "isProviderTested", listOf("On-Device Model"))
+                        .trim().equals("true", ignoreCase = true)
+                } catch (_: Exception) {
+                    localCfg?.tested == true
+                }
+                if (localCheck.existsLocally && (localCfg?.tested == true || localBackendTested)) {
+                    hasReadyModel = true
+                } else {
+                    for (p in providers) {
+                        val isLocal = p.name.equals("On-Device Model", ignoreCase = true) || p.type.equals("Local", ignoreCase = true)
+                        if (isLocal) continue
+                        val isSelfHosted = p.type.equals("Self-Hosted", ignoreCase = true)
+                        val isConfigured = try {
+                            AeginBridge.invoke("LlmProviderFactory", "isProviderConfigured", listOf(p.name))
+                                .trim().equals("true", ignoreCase = true)
+                        } catch (_: Exception) {
+                            isSelfHosted || (p.apiKey.isNotBlank() && !p.apiKey.startsWith("REF:"))
+                        }
+                        if (!isConfigured) continue
+                        val backendTested = try {
+                            AeginBridge.invoke("LlmProviderFactory", "isProviderTested", listOf(p.name))
+                                .trim().equals("true", ignoreCase = true)
+                        } catch (_: Exception) {
+                            p.tested
+                        }
+                        if (p.tested || backendTested) {
+                            hasReadyModel = true
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            if (!setupCompleted) {
+                if (vaultCfg.isWritable && hasReadyModel) {
+                    AeginBridge.setStorageItem("reveila_setup_completed", "true")
+                } else {
+                    currentRoute = AeginRoute.SETUP_WIZARD
+                }
+            } else if (!vaultCfg.isWritable) {
                 startupVaultNotice = buildString {
-                    append(vaultCfg.statusNotice)
+                    append(vaultCfg.statusNotice.ifBlank { "Configured Knowledge Vault folder is not writable." })
                     val actualPath = vaultCfg.resolvedPath.ifBlank { vaultCfg.folder }
                     if (actualPath.isNotBlank()) {
                         append("\n\nActive folder:\n$actualPath")
@@ -198,7 +253,7 @@ fun AeginApp(
                         .fillMaxSize()
                         .background(colors.bg)
                 ) {
-                    if (windowSizeClass.hasPersistentNavChrome) {
+                    if (windowSizeClass.hasPersistentNavChrome && currentRoute != AeginRoute.SETUP_WIZARD) {
                         AeginAdaptiveNavSidebar(
                             sizeClass = windowSizeClass,
                             currentRoute = currentRoute,
@@ -238,6 +293,21 @@ fun AeginApp(
                             .background(colors.bg)
                     ) {
                         when (currentRoute) {
+                            AeginRoute.SETUP_WIZARD -> FirstRunSetupWizardScreen(
+                                onComplete = {
+                                    settingsOpenedFromWizard = false
+                                    currentRoute = AeginRoute.HOME
+                                },
+                                onOpenFullSettings = {
+                                    settingsOpenedFromWizard = true
+                                    settingsActiveTab = "General"
+                                    currentRoute = AeginRoute.SETTINGS
+                                },
+                                onSkipForNow = {
+                                    settingsOpenedFromWizard = false
+                                    currentRoute = AeginRoute.HOME
+                                }
+                            )
                             AeginRoute.HOME -> HomeScreen(
                                 onNavigateToSettings = { currentRoute = AeginRoute.SETTINGS },
                                 onNavigateToSpaces = { currentRoute = AeginRoute.SPACES },
@@ -290,7 +360,14 @@ fun AeginApp(
                             AeginRoute.SETTINGS -> SettingsScreen(
                                 activeTab = settingsActiveTab,
                                 onSelectTab = { settingsActiveTab = it },
-                                onClose = { currentRoute = AeginRoute.HOME },
+                                onClose = {
+                                    if (settingsOpenedFromWizard) {
+                                        settingsOpenedFromWizard = false
+                                        currentRoute = AeginRoute.SETUP_WIZARD
+                                    } else {
+                                        currentRoute = AeginRoute.HOME
+                                    }
+                                },
                                 onOpenSecurityPortal = {
                                     previousRoute = AeginRoute.SETTINGS
                                     currentRoute = AeginRoute.SECURITY_MODAL
@@ -375,72 +452,38 @@ private fun AeginAdaptiveNavSidebar(
             .padding(horizontal = if (isExpanded) 12.dp else 8.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Brand Header
+        // Clean typographic Brand Header (avoids duplicating the Windows title-bar A+Key icon right below it)
         if (isExpanded) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF070B12))
-                        .border(1.dp, theme.cyan.copy(alpha = 0.45f), CircleShape)
-                        .padding(3.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    com.reveila.aegin.ui.mascot.AeginCompanionCanvas(
-                        species = com.reveila.aegin.ui.mascot.AeginCompanionSpecies.SOVEREIGN_KEY,
-                        phase = com.reveila.aegin.ui.mascot.AeginMascotPhase.IDLE,
-                        accentColor = theme.cyan,
-                        blinkProgress = 0f,
-                        spinDegrees = 0f,
-                        pulseProgress = 0.25f,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Aegin",
-                        color = theme.text,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "Sovereign AI",
-                        color = theme.subText,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF070B12))
-                    .border(1.dp, theme.cyan.copy(alpha = 0.45f), CircleShape)
-                    .padding(3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                com.reveila.aegin.ui.mascot.AeginCompanionCanvas(
-                    species = com.reveila.aegin.ui.mascot.AeginCompanionSpecies.SOVEREIGN_KEY,
-                    phase = com.reveila.aegin.ui.mascot.AeginMascotPhase.IDLE,
-                    accentColor = theme.cyan,
-                    blinkProgress = 0f,
-                    spinDegrees = 0f,
-                    pulseProgress = 0.25f,
-                    modifier = Modifier.fillMaxSize()
+                Text(
+                    text = "Aegin",
+                    color = theme.text,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+                Text(
+                    text = "Sovereign AI",
+                    color = theme.subText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
                 )
             }
+        } else {
+            Text(
+                text = "A",
+                color = theme.cyan,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(vertical = 6.dp)
+            )
         }
 
         Spacer(Modifier.height(6.dp))

@@ -20,14 +20,19 @@ open class AgentSession @JvmOverloads constructor(
         const val SPACE_ID: String = "_space_id"
         const val SPACE_NAME: String = "_space_name"
         const val SPACE_SUMMARY: String = "_space_summary"
+        const val CONTEXT_RESET_AT: String = "_context_reset_at"
         const val DEFAULT_SPACE_ID: String = "main-space"
         const val DEFAULT_SPACE_NAME: String = "Main Space"
         const val TASKS_SPACE_ID: String = "tasks"
         const val TASKS_SPACE_NAME: String = "Tasks"
         const val CONVERSATION_SUMMARY_PREFIX: String = "Earlier conversation summary:"
+        const val CONTEXT_RESET_MARKER_PREFIX: String = "[[AEGIN_CONTEXT_RESET]]"
 
         fun isConversationSummaryMessage(role: LlmRole, content: String): Boolean =
             role == LlmRole.SYSTEM && content.trim().startsWith(CONVERSATION_SUMMARY_PREFIX, ignoreCase = true)
+
+        fun isContextResetMessage(role: LlmRole, content: String): Boolean =
+            role == LlmRole.SYSTEM && content.trim().startsWith(CONTEXT_RESET_MARKER_PREFIX, ignoreCase = true)
 
         fun extractConversationSummaryBody(content: String): String {
             val trimmed = content.trim()
@@ -135,6 +140,37 @@ open class AgentSession @JvmOverloads constructor(
             context.remove(SPACE_SUMMARY)
         }
         updatedAt = PlatformSystem.currentTimeMillis()
+    }
+
+    /**
+     * Returns the epoch-ms watermark before which prior messages are marked
+     * "Do Not Include In Context" for the LLM (while remaining visible in UI history and audit logs).
+     */
+    open fun getContextResetAt(): Long {
+        val raw = context[CONTEXT_RESET_AT] ?: return 0L
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }
+    }
+
+    /**
+     * Marks all prior turns in this session as excluded from future LLM context,
+     * clears the rolling conversation summary, and appends a visible context-reset divider marker.
+     */
+    open fun markContextReset(atTimestamp: Long = PlatformSystem.currentTimeMillis()) {
+        val ts = if (atTimestamp > 0L) atTimestamp else PlatformSystem.currentTimeMillis()
+        context[CONTEXT_RESET_AT] = ts
+        updateSummary("")
+        addMessage(
+            ReveilaMessage.system(
+                content = CONTEXT_RESET_MARKER_PREFIX,
+                spaceId = this.spaceId,
+                timestamp = ts
+            )
+        )
+        updatedAt = ts
     }
 
     open fun addMessage(message: ReveilaMessage) {

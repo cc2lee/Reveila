@@ -595,6 +595,51 @@ open class AgentSessionManager : SystemComponent() {
         return JsonUtil.toJsonString(listPersistedSpaces())
     }
 
+    open fun getSpaceContextResetAt(spaceId: String): Long {
+        val target = AgentSession.normalizeSpaceId(spaceId)
+        return findSessionsBySpace(target)
+            .maxOfOrNull { it.getContextResetAt() }
+            ?: 0L
+    }
+
+    /**
+     * Marks all prior messages in [spaceId] as "Do Not Include In Context" by recording a
+     * `contextResetAt` watermark and clearing the rolling summary, while preserving visible
+     * chat history and immutable audit logs.
+     */
+    open fun resetSpaceContext(spaceId: String, spaceName: String? = null): Long {
+        val target = AgentSession.normalizeSpaceId(spaceId)
+        val display = AgentSession.displayNameForSpace(target, spaceName)
+        val resetTs = PlatformSystem.currentTimeMillis()
+        val matching = findSessionsBySpace(target)
+        if (matching.isNotEmpty()) {
+            for (session in matching) {
+                if (AgentSession.normalizeSpaceId(session.spaceId) == target) {
+                    session.markContextReset(resetTs)
+                    saveSession(session.sessionId, session)
+                }
+            }
+        } else {
+            val freshId = AgentSession.sessionIdForSpace(target)
+            val fresh = AgentSession(freshId, null, 20, target, display)
+            fresh.markContextReset(resetTs)
+            saveSession(fresh.sessionId, fresh)
+        }
+        try {
+            val ds = resolveDataService()
+            val spaceKey = mapOf("spaceId" to mapOf("value" to target))
+            val existing = ds?.findById("ChatSpace", spaceKey)
+            if (existing != null) {
+                val updated = existing.attributes.toMutableMap()
+                updated["summary"] = ""
+                updated["updatedAt"] = resetTs
+                ds.save("ChatSpace", updated)
+            }
+        } catch (_: Exception) {
+        }
+        return resetTs
+    }
+
     open fun clearSpace(spaceId: String) {
         val target = AgentSession.normalizeSpaceId(spaceId)
         val matching = findSessionsBySpace(target)
