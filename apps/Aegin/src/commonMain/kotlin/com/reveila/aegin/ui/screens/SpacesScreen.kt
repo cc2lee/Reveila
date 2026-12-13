@@ -264,7 +264,18 @@ fun SpacesScreen(
                         badgeLabel = "Ready",
                         isActive = true,
                         onOpen = { onLaunchSpaceInChat("main-space", "Assistant", null) },
-                        onRequestClear = null
+                        onResetContext = {
+                            scope.launch {
+                                val ok = AeginBridge.resetSpaceContext("main-space", "Assistant")
+                                statusBanner = if (ok) {
+                                    "Reset AI context for 'Assistant' (history & audit logs preserved)."
+                                } else {
+                                    "Unable to reset AI context right now."
+                                }
+                                refreshSpaces()
+                            }
+                        },
+                        onRequestDelete = null
                     )
                 } else {
                     persistedSpaces.forEach { spaceItem ->
@@ -276,6 +287,7 @@ fun SpacesScreen(
                         val normalizedItemId = AeginBridge.normalizeSpaceId(spaceItem.spaceId)
                         val displayName = if (normalizedItemId == "main-space") "Assistant" else spaceItem.spaceName
                         val isCurrent = normalizedItemId == normalizedActiveId
+                        val canDelete = normalizedItemId != "main-space"
                         SpaceCardRow(
                             name = displayName,
                             preview = previewText,
@@ -284,8 +296,21 @@ fun SpacesScreen(
                             onOpen = {
                                 onLaunchSpaceInChat(spaceItem.spaceId, displayName, null)
                             },
-                            onRequestClear = {
-                                spacePendingClear = spaceItem
+                            onResetContext = {
+                                scope.launch {
+                                    val ok = AeginBridge.resetSpaceContext(spaceItem.spaceId, displayName)
+                                    statusBanner = if (ok) {
+                                        "Reset AI context for '$displayName' (history & audit logs preserved)."
+                                    } else {
+                                        "Unable to reset AI context right now."
+                                    }
+                                    refreshSpaces()
+                                }
+                            },
+                            onRequestDelete = if (canDelete) {
+                                { spacePendingClear = spaceItem }
+                            } else {
+                                null
                             }
                         )
                     }
@@ -364,29 +389,29 @@ fun SpacesScreen(
         )
     }
 
-    // Clear Space Confirmation Modal
-    val clearingSpace = spacePendingClear
-    if (clearingSpace != null) {
+    // Delete Space Confirmation Modal
+    val deletingSpace = spacePendingClear
+    if (deletingSpace != null) {
         AlertDialog(
             onDismissRequest = { spacePendingClear = null },
-            title = { Text("Clear '${clearingSpace.spaceName}'?") },
+            title = { Text("Delete '${deletingSpace.spaceName}'?") },
             text = {
-                Text("This will delete the saved conversation history and summary for this Space. Scheduled tasks are not affected.")
+                Text("This will delete this Space and its saved conversation history. Immutable audit logs and scheduled tasks are not affected.")
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val target = clearingSpace
+                        val target = deletingSpace
                         spacePendingClear = null
                         scope.launch {
                             AeginBridge.clearSpace(target.spaceId)
                             onClearedActiveSpace(target.spaceId)
-                            statusBanner = "Cleared '${target.spaceName}'."
+                            statusBanner = "Deleted '${target.spaceName}'."
                             refreshSpaces()
                         }
                     }
                 ) {
-                    Text("Clear Space", color = theme.danger, fontWeight = FontWeight.Bold)
+                    Text("Delete Space", color = theme.danger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -405,10 +430,11 @@ private fun SpaceCardRow(
     badgeLabel: String,
     isActive: Boolean,
     onOpen: () -> Unit,
-    onRequestClear: (() -> Unit)?
+    onResetContext: () -> Unit,
+    onRequestDelete: (() -> Unit)?
 ) {
     val theme = LocalAeginColors.current
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -419,12 +445,11 @@ private fun SpaceCardRow(
                 shape = RoundedCornerShape(18.dp)
             )
             .clickable(onClick = onOpen)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
-            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -444,7 +469,10 @@ private fun SpaceCardRow(
                     size = 17.dp
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -498,23 +526,53 @@ private fun SpaceCardRow(
         }
 
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (onRequestClear != null) {
-                Box(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(theme.inputBg)
-                        .clickable { onRequestClear() }
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                        .background(theme.cyan.copy(alpha = 0.12f))
+                        .border(1.dp, theme.cyan.copy(alpha = 0.35f), CircleShape)
+                        .clickable { onResetContext() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Clear",
-                        color = theme.subText,
+                        text = "↺",
+                        color = theme.cyan,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Black
                     )
+                    Text(
+                        text = "Reset Context",
+                        color = theme.cyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (onRequestDelete != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.danger.copy(alpha = 0.10f))
+                            .border(1.dp, theme.danger.copy(alpha = 0.30f), CircleShape)
+                            .clickable { onRequestDelete() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Delete",
+                            color = theme.danger,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
             Text(

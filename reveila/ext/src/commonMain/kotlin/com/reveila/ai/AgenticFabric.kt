@@ -228,6 +228,7 @@ open class AgenticFabric : SystemComponent() {
             tenantIdProvider = { resolveTenantId() },
             auditLogger = { action, details -> recordAuditLog(action, details) }
         )
+        coordinator.loadPersistedDynamicTools()
         coordinator.registerManifests(metadataRegistry)
         this.toolCoordinator = coordinator
 
@@ -386,14 +387,39 @@ open class AgenticFabric : SystemComponent() {
         )
         val forgeHint = resolvePluginForgeHint()
         val healHint = resolveSelfHealHint()
+        val parallelTasksHint = resolveParallelTasksHint()
+        val capabilityGapHint = resolveCapabilityGapHint()
         val parts = listOfNotNull(
             baseConstraint?.trim()?.takeIf { it.isNotEmpty() },
             platformStyle,
             forgeHint,
             healHint,
+            parallelTasksHint,
+            capabilityGapHint,
             standing?.trim()?.takeIf { it.isNotEmpty() }
         )
         return if (parts.isEmpty()) null else parts.joinToString("\n\n")
+    }
+
+    private fun resolveCapabilityGapHint(): String {
+        return "Capability-Gap & Self-Extension Protocol: " +
+            "(1) First check existing tools via get_tools_for(task=...) or solve with generic primitives " +
+            "(virtual_browser, http_client for REST/GraphQL APIs with SEC:<key> secret refs, data_analyzer for CSV/TSV/JSON tables, " +
+            "parallel_tasks for concurrent background work, multimodal_specialist, manage_tasks, terminal). " +
+            "(2) If a specialized tool is still missing, use virtual_browser to research the API documentation, how-to, or available MCP server. " +
+            "(3) Then recommend or create the specialized tool using the lightest path: " +
+            "tool_connector(action='register_http_tool' or 'connect_mcp_server') for zero-compile REST/MCP tools across Mobile/Desktop/Server, " +
+            "manage_tasks(executionMode='DECLARATIVE' or 'HYBRID') for deterministic pipelines, " +
+            "or plugin_forge(action='howto' -> 'forge') only when custom compiled Java logic is required."
+    }
+
+    private fun resolveParallelTasksHint(): String {
+        return "Parallel Background Processing: when a user prompt involves multiple independent or long-running tasks " +
+            "(such as generating an image while analyzing a spreadsheet, or researching multiple topics simultaneously), " +
+            "call parallel_tasks(action='dispatch', goal=..., tasks=[{title, prompt}, ...], aggregationPrompt=...) " +
+            "to run them concurrently as background Reveila tasks. Immediately reply to the user confirming what is " +
+            "running in parallel so they are not kept waiting; the system will automatically aggregate all results " +
+            "and deliver the composed final answer back to chat when complete."
     }
 
     private fun resolveSelfHealHint(): String? {

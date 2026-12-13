@@ -5,6 +5,7 @@ import com.reveila.safety.MetadataRegistry
 import com.reveila.safety.SecretManager
 import com.reveila.safety.SecurityPerimeter
 import com.reveila.safety.TraceContextHolder
+import com.reveila.service.PlatformHttpEngine
 import com.reveila.system.concurrency.PlatformLock
 import com.reveila.system.io.PlatformFileSystem
 import com.reveila.system.platform.PlatformSystem
@@ -15,8 +16,11 @@ import com.reveila.tools.browser.PasswordManager
 import com.reveila.tools.browser.PasswordManagerTool
 import com.reveila.tools.browser.VirtualBrowser
 import com.reveila.tools.browser.VirtualBrowserTool
+import com.reveila.tools.connector.DynamicToolConnectorTool
+import com.reveila.tools.data.DataAnalyzerTool
 import com.reveila.tools.download.ResumableDownloadManager
 import com.reveila.tools.download.ResumableDownloadTool
+import com.reveila.tools.http.HttpClientTool
 import com.reveila.tools.instructions.AgentInstructionTool
 import com.reveila.tools.multimodal.MultimodalSpecialistTool
 import com.reveila.tools.profile.UserProfileStore
@@ -27,6 +31,7 @@ import com.reveila.ai.heal.SelfHealingService
 import com.reveila.tools.discovery.ToolDiscoveryTool
 import com.reveila.tools.forge.PluginForgeTool
 import com.reveila.tools.heal.SelfHealingTool
+import com.reveila.tools.tasks.ParallelTaskTool
 import com.reveila.tools.tasks.TaskSchedulerTool
 import com.reveila.tools.terminal.Terminal
 import com.reveila.tools.terminal.TerminalTool
@@ -57,7 +62,8 @@ class ReveilaToolCoordinator(
     private val selfImproveEnabledProvider: () -> Boolean = { false },
     private val discoveryDefaultLimitProvider: () -> Int = { 5 },
     private val tenantIdProvider: () -> String = { AgentInstruction.DEFAULT_TENANT_ID },
-    private val auditLogger: (action: String, details: String) -> Unit = { _, _ -> }
+    private val auditLogger: (action: String, details: String) -> Unit = { _, _ -> },
+    private val httpEngineProvider: () -> PlatformHttpEngine = { PlatformHttpEngine() }
 ) {
     data class PendingToolExecution(
         val view: PendingToolAuthorizationView,
@@ -96,6 +102,7 @@ class ReveilaToolCoordinator(
     private var activeSessionContext: Pair<String, String> = "main-space" to "default-session"
     private var activeIdentityContext: Pair<String, String> = tenantIdProvider() to "local-user"
     private val hydratedToolsBySession = mutableMapOf<String, MutableSet<String>>()
+    private val customToolSchemas = mutableMapOf<String, Map<String, Any?>>()
 
     fun hydrateToolsForSession(sessionId: String, toolNames: Collection<String>) {
         if (sessionId.isBlank() || toolNames.isEmpty()) return
@@ -269,6 +276,30 @@ class ReveilaToolCoordinator(
         vaultRootProvider = { fs.resolve(systemHome, "vault") },
         extraAllowedRootsProvider = { knowledgeVaultProvider()?.getSearchScope().orEmpty() }
     )
+    val dataAnalyzerTool = DataAnalyzerTool(
+        vaultRootProvider = { fs.resolve(systemHome, "vault") },
+        extraAllowedRootsProvider = { knowledgeVaultProvider()?.getSearchScope().orEmpty() }
+    )
+    val httpClientTool = HttpClientTool(
+        secretManagerProvider = secretManagerProvider,
+        httpEngineProvider = httpEngineProvider
+    )
+    val dynamicToolConnectorTool: DynamicToolConnectorTool = DynamicToolConnectorTool(
+        systemHome = systemHome,
+        secretManagerProvider = secretManagerProvider,
+        metadataRegistryProvider = metadataRegistryProvider,
+        httpEngineProvider = httpEngineProvider,
+        onRegisterTool = { tool, schema, registry ->
+            customToolSchemas[tool.getName()] = schema
+            registerTool(tool, registry)
+        },
+        onUnregisterTool = { name ->
+            unregisterTool(name)
+        },
+        onToolsHydrated = { names ->
+            hydrateToolsForSession(activeSessionContext.second, names)
+        }
+    )
     val enterpriseChannelHub = com.reveila.channels.EnterpriseChannelHub(
         systemHomeProvider = { systemHome },
         secretManagerProvider = secretManagerProvider
@@ -280,6 +311,9 @@ class ReveilaToolCoordinator(
         storeProvider = instructionStoreProvider
     )
     val taskSchedulerTool = TaskSchedulerTool(
+        autonomousAgentProvider = autonomousAgentProvider
+    )
+    val parallelTaskTool = ParallelTaskTool(
         autonomousAgentProvider = autonomousAgentProvider
     )
     val multimodalSpecialistTool = MultimodalSpecialistTool(
@@ -318,9 +352,13 @@ class ReveilaToolCoordinator(
             selfHealingTool.getName() to selfHealingTool,
             knowledgeVaultTool.getName() to knowledgeVaultTool,
             vaultDocumentTool.getName() to vaultDocumentTool,
+            dataAnalyzerTool.getName() to dataAnalyzerTool,
+            httpClientTool.getName() to httpClientTool,
+            dynamicToolConnectorTool.getName() to dynamicToolConnectorTool,
             enterpriseChannelTool.getName() to enterpriseChannelTool,
             agentInstructionTool.getName() to agentInstructionTool,
             taskSchedulerTool.getName() to taskSchedulerTool,
+            parallelTaskTool.getName() to parallelTaskTool,
             multimodalSpecialistTool.getName() to multimodalSpecialistTool,
             downloadTool.getName() to downloadTool,
             terminalTool.getName() to terminalTool,
@@ -341,6 +379,15 @@ class ReveilaToolCoordinator(
         }
     }
 
+    fun unregisterTool(toolName: String) {
+        toolsByName.remove(toolName)
+        customToolSchemas.remove(toolName)
+    }
+
+    fun loadPersistedDynamicTools() {
+        dynamicToolConnectorTool.loadPersistedTools()
+    }
+
     fun getToolNames(): Set<String> = toolsByName.keys
 
     fun getTool(name: String): ReveilaTool? = toolsByName[name]
@@ -356,6 +403,9 @@ class ReveilaToolCoordinator(
             "browser", "web", "virtualbrowser", "web_browser" -> "virtual_browser"
             "knowledge", "knowledgevault", "vault_files", "folder_analysis", "documents" -> "knowledge_vault"
             "save_document", "vault_save", "save_file", "write_document", "save_to_vault" -> "vault_save_document"
+            "http", "rest", "api", "api_client", "fetch", "http_request", "rest_client" -> "http_client"
+            "csv", "spreadsheet", "table", "data_analysis", "analyze_csv", "analyze_spreadsheet", "tabular" -> "data_analyzer"
+            "mcp_connector", "connect_mcp", "register_tool", "dynamic_tool", "openapi_connector", "mcp_client" -> "tool_connector"
             "notify", "slack", "teams", "email", "send_alert", "enterprise_channel" -> "enterprise_notify"
             "download", "downloader", "resumabledownload" -> "resumable_download"
             "shell", "bash", "powershell", "script" -> "terminal"
@@ -363,6 +413,7 @@ class ReveilaToolCoordinator(
             "password", "passwords", "passwordmanager" -> "password_manager"
             "instructions", "standing_instructions", "user_instructions", "remember", "memory_rules", "agent_instructions" -> "manage_instructions"
             "tasks", "task_scheduler", "schedule_task", "reminder", "reminders", "remind", "create_reminder", "schedule" -> "manage_tasks"
+            "parallel", "parallel_processing", "parallel_execution", "parallel_task", "parallel_dispatch", "batch_tasks", "fan_out", "background_tasks" -> "parallel_tasks"
             "generate_image", "create_image", "analyze_media", "analyze_image", "transcribe_audio", "analyze_video", "text_to_speech", "media_specialist" -> "multimodal_specialist"
             "plan", "workflow", "checklist", "multi_step", "workflow_checklist" -> "workflow_plan"
             "profile", "ask_user", "prompt_user", "user_info", "form_memory" -> "user_profile"
@@ -450,7 +501,7 @@ class ReveilaToolCoordinator(
 
     private fun registerManifestForTool(tool: ReveilaTool, registry: MetadataRegistry) {
         val id = tool.getName()
-        val perimeter = if (id == "virtual_browser" || id == "resumable_download") {
+        val perimeter = if (id == "virtual_browser" || id == "resumable_download" || id == "http_client" || id == "tool_connector") {
             SecurityPerimeter(
                 setOf("tool:execute", "network:https"),
                 emptySet(),
@@ -537,7 +588,10 @@ class ReveilaToolCoordinator(
             "my tasks", "my reminders", "list tasks", "list reminders",
             "pause task", "resume task", "cancel task", "cancel reminder", "delete task", "delete reminder",
             "generate an image", "generate image", "create an image", "draw a ", "analyze this photo",
-            "analyze image", "transcribe audio", "analyze video", "convert to speech", "text to speech"
+            "analyze image", "transcribe audio", "analyze video", "convert to speech", "text to speech",
+            "in parallel", "parallel tasks", "at the same time", "simultaneously", "background tasks",
+            "analyze spreadsheet", "spreadsheet", "rest api", "api endpoint", "http request",
+            "call api", "webhook", "csv", "tsv", "connect mcp", "mcp server", "register tool"
         )
         if (toolKeywords.any { lower.contains(it) }) return true
         val vault = knowledgeVaultProvider()
@@ -584,11 +638,27 @@ class ReveilaToolCoordinator(
     }
 
     /**
+     * Detects complex multi-part or parallel prompts (e.g., combining web search, image generation,
+     * spreadsheet analysis, or API calls) that should never be narrowed to a single built-in tool.
+     */
+    fun isComplexMultiTaskPrompt(userPrompt: String): Boolean {
+        val lower = userPrompt.lowercase()
+        val parallelSignals = listOf(
+            "in parallel", "parallel task", "at the same time", "simultaneously",
+            "background task", "generate an image", "generate image", "create an image",
+            "spreadsheet", ".csv", ".tsv", "rest api", "mcp server", "register tool",
+            "tool_connector", "data_analyzer", "http_client"
+        )
+        return parallelSignals.any { lower.contains(it) }
+    }
+
+    /**
      * Scopes builtin tools to the user's intent so the LLM does not waste round trips
      * calling `terminal` (e.g. curl/wget) for web or news lookups that belong to `virtual_browser`.
      */
     fun filterToolsForIntent(userPrompt: String, tools: List<LlmTool>): List<LlmTool> {
         if (tools.isEmpty()) return tools
+        if (isComplexMultiTaskPrompt(userPrompt)) return tools
         val builtinNames = getToolNames()
         if (isKnowledgeFolderAnalysisIntent(userPrompt)) {
             val hasKv = tools.any { normalizeToolName(it.name.orEmpty()) == "knowledge_vault" }
@@ -628,7 +698,7 @@ class ReveilaToolCoordinator(
             ?: throw IllegalArgumentException("Unknown tool '$rawName'")
 
         val args = extractArguments(toolCallObj)
-        if (toolName == "manage_instructions" || toolName == "manage_tasks") {
+        if (toolName == "manage_instructions" || toolName == "manage_tasks" || toolName == "parallel_tasks") {
             val sessionTenant = session.get("_tenant_id")?.toString()?.takeIf { it.isNotBlank() }
                 ?: tenantIdProvider()
             val nonUserSentinels = setOf("system", "ui-client", "autonomous-agent", "local-agent", "anonymous")
@@ -1212,6 +1282,15 @@ class ReveilaToolCoordinator(
             }
         }
 
+        if (toolName == "http_client" || toolName == "tool_connector") {
+            val refs = HttpClientTool.findSecretReferences(args)
+            for (secretKey in refs) {
+                if (sm?.resolveSecretReference("SEC:$secretKey") == null) {
+                    return CredentialCheckResult(missing = true, type = "SECRET_KEY", secretKey = secretKey)
+                }
+            }
+        }
+
         if (toolName == "user_profile" && action in setOf("ask_user", "prompt_user")) {
             val provided = (args["providedValue"] as? String)?.trim().orEmpty()
             if (provided.isBlank()) {
@@ -1248,6 +1327,28 @@ class ReveilaToolCoordinator(
             args.containsKey("prompt") || args.containsKey("message") -> "create_task"
             else -> "list"
         }
+        "parallel_tasks" -> when {
+            args.containsKey("tasks") || args.containsKey("subtasks") -> "dispatch"
+            args.containsKey("batchId") || args.containsKey("id") -> "status"
+            else -> "list"
+        }
+        "http_client" -> {
+            val explicitMethod = (args["method"] as? String)?.trim()?.lowercase().orEmpty()
+            if (explicitMethod.isNotEmpty()) explicitMethod
+            else if (args.containsKey("body") || args.containsKey("payload") || args.containsKey("data")) "post"
+            else "get"
+        }
+        "data_analyzer" -> when {
+            args.containsKey("filename") -> "export"
+            args.containsKey("groupBy") || args.containsKey("metrics") -> "aggregate"
+            args.containsKey("filters") || args.containsKey("sortBy") || args.containsKey("columns") -> "query"
+            else -> "inspect"
+        }
+        "tool_connector" -> when {
+            args.containsKey("endpointUrl") -> "connect_mcp_server"
+            args.containsKey("urlTemplate") -> "register_http_tool"
+            else -> "list"
+        }
         "workflow_plan" -> if (args.containsKey("steps") || args.containsKey("goal")) "create_plan" else "get_plan"
         "user_profile" -> when {
             args.containsKey("question") -> "ask_user"
@@ -1260,11 +1361,16 @@ class ReveilaToolCoordinator(
 
     private fun isReadOnlyAction(toolName: String, action: String): Boolean = when (toolName) {
         "knowledge_vault" -> true
+        "vault_save_document" -> true
+        "data_analyzer" -> true
         "manage_instructions" -> true
         "manage_tasks" -> true
+        "parallel_tasks" -> true
         "multimodal_specialist" -> true
         "workflow_plan" -> true
         "user_profile" -> true
+        "http_client" -> action in setOf("get", "head")
+        "tool_connector" -> action in setOf("list", "show", "all")
         "virtual_browser" -> action in setOf(
             "navigate", "open", "goto", "search", "web_search", "find",
             "click", "type", "fill", "back", "reload", "refresh",
@@ -1293,6 +1399,18 @@ class ReveilaToolCoordinator(
                 val url = (args["url"] as? String).orEmpty()
                 val domain = if (url.isNotBlank()) CookieJar.extractDomain(url).ifBlank { "*" } else (args["downloadId"] as? String ?: "*")
                 "$action:$domain"
+            }
+            "http_client" -> {
+                val url = (args["url"] ?: args["endpoint"])?.toString().orEmpty()
+                val domain = if (url.isNotBlank()) CookieJar.extractDomain(url).ifBlank { "*" } else "*"
+                val method = (args["method"] as? String)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: action
+                "$method:$domain"
+            }
+            "tool_connector" -> {
+                val url = (args["endpointUrl"] ?: args["urlTemplate"] ?: args["url"])?.toString().orEmpty()
+                val target = if (url.isNotBlank()) CookieJar.extractDomain(url).ifBlank { url }
+                else (args["name"] ?: args["serverName"] ?: "*").toString()
+                "$action:$target"
             }
             "terminal" -> action
             "secret_manager" -> {
@@ -1329,6 +1447,8 @@ class ReveilaToolCoordinator(
                 "search", "web_search", "find" -> "Search: ${args["query"] ?: args["q"] ?: "web"}"
                 else -> "Open ${args["url"] ?: action}"
             }
+            "http_client" -> "HTTP Request (${action.uppercase()} ${CookieJar.extractDomain((args["url"] ?: args["endpoint"] ?: "").toString()).ifBlank { "API" }})"
+            "tool_connector" -> "Dynamic Tool Connector ($action)"
             "resumable_download" -> "Download File (${action})"
             "secret_manager" -> "Secret Vault Action ($action)"
             "password_manager" -> "Password Vault Action ($action)"
@@ -1350,6 +1470,13 @@ class ReveilaToolCoordinator(
                 val target = args["target"]?.toString()
                 if (!target.isNullOrBlank()) append(" • Element: $target")
             }
+            "http_client" -> buildString {
+                val m = (args["method"] as? String)?.uppercase()?.ifBlank { action.uppercase() } ?: action.uppercase()
+                append("$m ${args["url"] ?: args["endpoint"] ?: ""}")
+                val body = (args["body"] ?: args["payload"])?.toString()
+                if (!body.isNullOrBlank()) append("\nBody: ${body.take(240)}")
+            }
+            "tool_connector" -> "Action: $action • Name: ${args["name"] ?: args["serverName"] ?: "-"} • URL: ${args["endpointUrl"] ?: args["urlTemplate"] ?: "-"}"
             "resumable_download" -> buildString {
                 append("Action: $action")
                 val url = args["url"]?.toString()
@@ -1363,6 +1490,7 @@ class ReveilaToolCoordinator(
     }
 
     private fun buildSchemaForTool(toolName: String): Map<String, Any?> {
+        customToolSchemas[toolName]?.let { return it }
         val props: Map<String, Any?> = when (toolName) {
             "virtual_browser" -> mapOf(
                 "action" to mapOf("type" to "string"),
@@ -1423,6 +1551,69 @@ class ReveilaToolCoordinator(
                 "requiresApproval" to mapOf("type" to "boolean"),
                 "replyChannel" to mapOf("type" to "string"),
                 "replyTarget" to mapOf("type" to "string")
+            )
+            "parallel_tasks" -> mapOf(
+                "action" to mapOf("type" to "string"),
+                "batchId" to mapOf("type" to "string"),
+                "goal" to mapOf("type" to "string"),
+                "title" to mapOf("type" to "string"),
+                "aggregationPrompt" to mapOf("type" to "string"),
+                "tasks" to mapOf(
+                    "type" to "array",
+                    "items" to mapOf(
+                        "type" to "object",
+                        "properties" to mapOf(
+                            "title" to mapOf("type" to "string"),
+                            "prompt" to mapOf("type" to "string"),
+                            "intent" to mapOf("type" to "string"),
+                            "executionTarget" to mapOf("type" to "string"),
+                            "requiresApproval" to mapOf("type" to "boolean"),
+                            "executionMode" to mapOf("type" to "string"),
+                            "steps" to mapOf("type" to "array")
+                        ),
+                        "required" to listOf("title", "prompt")
+                    )
+                ),
+                "replyChannel" to mapOf("type" to "string"),
+                "replyTarget" to mapOf("type" to "string")
+            )
+            "http_client" -> mapOf(
+                "action" to mapOf("type" to "string"),
+                "method" to mapOf("type" to "string"),
+                "url" to mapOf("type" to "string"),
+                "headers" to mapOf("type" to "object"),
+                "queryParams" to mapOf("type" to "object"),
+                "body" to mapOf("type" to "object"),
+                "contentType" to mapOf("type" to "string"),
+                "timeoutSeconds" to mapOf("type" to "integer")
+            )
+            "data_analyzer" -> mapOf(
+                "action" to mapOf("type" to "string"),
+                "filePath" to mapOf("type" to "string"),
+                "content" to mapOf("type" to "string"),
+                "format" to mapOf("type" to "string"),
+                "filters" to mapOf("type" to "array"),
+                "columns" to mapOf("type" to "array"),
+                "sortBy" to mapOf("type" to "string"),
+                "sortOrder" to mapOf("type" to "string"),
+                "limit" to mapOf("type" to "integer"),
+                "groupBy" to mapOf("type" to "string"),
+                "metrics" to mapOf("type" to "array"),
+                "filename" to mapOf("type" to "string"),
+                "outputFormat" to mapOf("type" to "string")
+            )
+            "tool_connector" -> mapOf(
+                "action" to mapOf("type" to "string"),
+                "name" to mapOf("type" to "string"),
+                "serverName" to mapOf("type" to "string"),
+                "description" to mapOf("type" to "string"),
+                "method" to mapOf("type" to "string"),
+                "urlTemplate" to mapOf("type" to "string"),
+                "endpointUrl" to mapOf("type" to "string"),
+                "headers" to mapOf("type" to "object"),
+                "bodyTemplate" to mapOf("type" to "string"),
+                "parameters" to mapOf("type" to "object"),
+                "toolPrefix" to mapOf("type" to "string")
             )
             "multimodal_specialist" -> mapOf(
                 "action" to mapOf("type" to "string"),

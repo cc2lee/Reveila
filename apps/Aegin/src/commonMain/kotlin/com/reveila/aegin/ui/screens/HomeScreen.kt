@@ -2498,6 +2498,41 @@ fun HomeScreen(
                 }
             }
 
+            if (!isThinking && messages.isNotEmpty() && messages.lastOrNull()?.sender != "context_reset") {
+                item(key = "inline_reset_context_action") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(theme.card.copy(alpha = 0.88f))
+                                .border(1.dp, theme.glassBorder, CircleShape)
+                                .clickable { resetActiveSpaceContext() }
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "↺",
+                                color = theme.cyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = "Reset Context",
+                                color = theme.subText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "chat_bottom_anchor") {
                 Spacer(modifier = Modifier.height(2.dp))
             }

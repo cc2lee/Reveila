@@ -21,9 +21,13 @@ import com.reveila.system.RolePrincipal
 import com.reveila.system.Subject
 import com.reveila.system.SystemComponent
 import com.reveila.system.UserPrincipal
+import com.reveila.system.concurrency.PlatformLock
 import com.reveila.system.io.PlatformFileSystem
 import com.reveila.system.platform.PlatformSystem
 import com.reveila.tools.ToolActivityHub
+import com.reveila.tools.tasks.ParallelBatchRecord
+import com.reveila.tools.tasks.ParallelSubtaskSpec
+import com.reveila.tools.tasks.ParallelSubtaskState
 import com.reveila.util.TimeFormat
 import com.reveila.util.Uuid
 import com.reveila.util.json.JsonUtil
@@ -69,6 +73,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
     private val runningTaskIds: MutableSet<String> = mutableSetOf()
     private val activeSandboxes: MutableMap<String, TaskExecutionSandbox> = mutableMapOf()
     private val taskNotifications: MutableList<Map<String, Any?>> = mutableListOf()
+    private val parallelBatchLock = PlatformLock()
+    private val parallelBatches: MutableMap<String, ParallelBatchRecord> = linkedMapOf()
+    private val subtaskToBatchId: MutableMap<String, String> = mutableMapOf()
     private val fallbackTraceHashes: MutableMap<String, String> = mutableMapOf()
     private var lastFallbackTimestamp: Long = 0L
     private var globalEmergencyStopped: Boolean = false
@@ -214,6 +221,22 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             fs.createDirectories(tasksDir)
         }
         return tasksDir
+    }
+
+    private fun resolveTaskBatchesDir(): String {
+        val fs = PlatformFileSystem()
+        val systemHome = resolveSystemHome()
+        val batchesDir = fs.resolve(systemHome, "task-batches")
+        if (!fs.exists(batchesDir)) {
+            fs.createDirectories(batchesDir)
+        }
+        return batchesDir
+    }
+
+    private fun isParallelSubtaskDef(taskDef: Map<String, Any?>): Boolean {
+        val type = (taskDef["taskType"] as? String)?.trim().orEmpty()
+        val batchId = (taskDef["batchId"] as? String)?.trim().orEmpty()
+        return type.equals("PARALLEL_SUBTASK", ignoreCase = true) || batchId.isNotEmpty()
     }
 
     private fun ensureDefaultTasksDirectory() {
@@ -482,12 +505,14 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             actorType = "AGENT"
         )
         fs.writeText(filePath, JsonUtil.toPrettyJsonString(taskDef), append = false)
-        emitTaskNotification(
-            taskId = taskId,
-            title = title,
-            status = "RUNNING",
-            summary = "Started in isolated sandbox [$sandboxId]."
-        )
+        if (!isParallelSubtaskDef(taskDef)) {
+            emitTaskNotification(
+                taskId = taskId,
+                title = title,
+                status = "RUNNING",
+                summary = "Started in isolated sandbox [$sandboxId]."
+            )
+        }
 
         val job = taskWorkerScope.launch {
             executeInsideSandbox(filePath, taskDef, sandbox)
@@ -508,6 +533,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val taskIntent = (initialTaskDef["intent"] as? String) ?: "auto"
         val executionTarget = TaskCapabilityRouter.normalizeExecutionTarget(initialTaskDef["executionTarget"] as? String)
         val prompt = (initialTaskDef["prompt"] as? String) ?: ""
+        val isParallelSubtask = isParallelSubtaskDef(initialTaskDef)
 
         try {
             // Stage 0: Declarative / Hybrid Step Execution (Zero-LLM deterministic path for DECLARATIVE tasks;
@@ -558,12 +584,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
 
                 recordAuditLog("TASK_CAPABILITY_CONFLICT", "Task [$taskId] ($title) halted: $conflictMsg")
-                emitTaskNotification(
-                    taskId = taskId,
-                    title = title,
-                    status = "FAILED",
-                    summary = conflictMsg
-                )
+                if (isParallelSubtask) {
+                    notifyParallelSubtaskTerminal(
+                        taskId = taskId,
+                        terminalStatus = ParallelSubtaskState.STATUS_FAILED,
+                        resultText = "",
+                        errorText = conflictMsg
+                    )
+                } else {
+                    emitTaskNotification(
+                        taskId = taskId,
+                        title = title,
+                        status = "FAILED",
+                        summary = conflictMsg
+                    )
+                }
                 return
             }
 
@@ -576,7 +611,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 stepLabel = "Stage 1/3 • Preprocessor [${assessment.routingStage}] -> ${assessment.toCompactBadge()}",
                 isGlobalSuspended = { resolveOrchestration()?.isSuspended() == true }
             )
-            delay(1400)
+            if (!isParallelSubtask) {
+                delay(1400)
+            }
 
             // Stage 2: Reference Documents retrieval
             sandbox.checkExecutionGate(
@@ -590,7 +627,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             } catch (_: Exception) {
                 null
             }
-            delay(1400)
+            if (!isParallelSubtask) {
+                delay(1400)
+            }
 
             // Stage 3: Check Governance LLM & Worker LLM capability against assessment.taskCategory
             // - When Worker/Governance LLM is "Auto", automatically selects best LLM using local-first rule.
@@ -613,12 +652,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 latestDef["lastResult"] = "⚠️ $alertMsg"
                 fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
                 recordAuditLog("TASK_LLM_INCOMPATIBLE", "Task [$taskId] ($title): $alertMsg")
-                emitTaskNotification(
-                    taskId = taskId,
-                    title = title,
-                    status = "FAILED",
-                    summary = "⚠️ $alertMsg"
-                )
+                if (isParallelSubtask) {
+                    notifyParallelSubtaskTerminal(
+                        taskId = taskId,
+                        terminalStatus = ParallelSubtaskState.STATUS_FAILED,
+                        resultText = "",
+                        errorText = alertMsg
+                    )
+                } else {
+                    emitTaskNotification(
+                        taskId = taskId,
+                        title = title,
+                        status = "FAILED",
+                        summary = "⚠️ $alertMsg"
+                    )
+                }
                 return
             }
 
@@ -675,12 +723,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 latestDef["lastResult"] = "⚠️ $alertMsg"
                 fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
                 recordAuditLog("TASK_LLM_INCOMPATIBLE", "Task [$taskId] ($title): $alertMsg")
-                emitTaskNotification(
-                    taskId = taskId,
-                    title = title,
-                    status = "FAILED",
-                    summary = "⚠️ $alertMsg"
-                )
+                if (isParallelSubtask) {
+                    notifyParallelSubtaskTerminal(
+                        taskId = taskId,
+                        terminalStatus = ParallelSubtaskState.STATUS_FAILED,
+                        resultText = "",
+                        errorText = alertMsg
+                    )
+                } else {
+                    emitTaskNotification(
+                        taskId = taskId,
+                        title = title,
+                        status = "FAILED",
+                        summary = "⚠️ $alertMsg"
+                    )
+                }
                 return
             }
 
@@ -888,13 +945,22 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     actorType = "AGENT"
                 )
                 fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
-                emitTaskNotification(
-                    taskId = taskId,
-                    title = title,
-                    status = "COMPLETED",
-                    summary = answerText.take(1200),
-                    toolAttachment = capturedToolAttachment
-                )
+                if (isParallelSubtask) {
+                    notifyParallelSubtaskTerminal(
+                        taskId = taskId,
+                        terminalStatus = ParallelSubtaskState.STATUS_COMPLETED,
+                        resultText = answerText,
+                        toolAttachment = capturedToolAttachment
+                    )
+                } else {
+                    emitTaskNotification(
+                        taskId = taskId,
+                        title = title,
+                        status = "COMPLETED",
+                        summary = answerText.take(1200),
+                        toolAttachment = capturedToolAttachment
+                    )
+                }
             }
         } catch (ce: CancellationException) {
             sandbox.killExecution()
@@ -907,6 +973,14 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 latestDef["lastResult"] = "Task execution terminated by user."
                 fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
             } catch (_: Exception) {
+            }
+            if (isParallelSubtask) {
+                notifyParallelSubtaskTerminal(
+                    taskId = taskId,
+                    terminalStatus = ParallelSubtaskState.STATUS_KILLED,
+                    resultText = "",
+                    errorText = "Task execution terminated."
+                )
             }
         } catch (e: Exception) {
             sandbox.markFailed("Error: ${e.message}")
@@ -940,12 +1014,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     actorType = "AGENT"
                 )
             }
-            emitTaskNotification(
-                taskId = taskId,
-                title = title,
-                status = "FAILED",
-                summary = "Execution failed: ${e.message ?: "Unknown error"}"
-            )
+            if (isParallelSubtask) {
+                notifyParallelSubtaskTerminal(
+                    taskId = taskId,
+                    terminalStatus = ParallelSubtaskState.STATUS_FAILED,
+                    resultText = "",
+                    errorText = e.message ?: "Unknown error"
+                )
+            } else {
+                emitTaskNotification(
+                    taskId = taskId,
+                    title = title,
+                    status = "FAILED",
+                    summary = "Execution failed: ${e.message ?: "Unknown error"}"
+                )
+            }
         } finally {
             runningTaskIds.remove(taskId)
             activeSandboxes.remove(taskId, sandbox)
@@ -1319,6 +1402,422 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         }
     }
 
+    // =========================================================================
+    // Parallel Task Fan-Out / Fan-In Orchestration & Result Aggregation
+    // =========================================================================
+
+    /**
+     * Fans out a complex or long-running user request into multiple concurrent one-shot Reveila
+     * tasks (`PARALLEL_SUBTASK`), starts them immediately in isolated sandboxes on [taskWorkerScope],
+     * and returns immediately (non-blocking). Once all sub-tasks reach a terminal state, their results
+     * are automatically aggregated and delivered back to the user as a single composed notification/message.
+     */
+    @JvmOverloads
+    open fun dispatchParallelBatch(
+        goal: String,
+        subtasks: List<ParallelSubtaskSpec>,
+        aggregationPrompt: String = "",
+        actorId: String = "",
+        replyChannel: String = "",
+        replyTarget: String = "",
+        tenantId: String = "",
+        userId: String = ""
+    ): String {
+        if (subtasks.isEmpty()) {
+            return JsonUtil.toJsonString(mapOf("error" to "At least one subtask is required."))
+        }
+        val now = PlatformSystem.currentTimeMillis()
+        val batchId = "batch-${Uuid.randomUuid().take(8)}"
+        val resolvedGoal = goal.trim().ifBlank { "Parallel Task Batch (${subtasks.size} tasks)" }
+        val initiator = resolveActorId(actorId)
+        val traceId = TraceContextHolder.getContext()?.traceId?.takeIf { it.isNotBlank() } ?: Uuid.randomUuid()
+
+        val fs = PlatformFileSystem()
+        val subtaskStates = mutableListOf<ParallelSubtaskState>()
+        val createdTaskIds = mutableListOf<String>()
+
+        for (spec in subtasks) {
+            val createdJson = createTaskWithIntent(
+                title = spec.title,
+                intent = spec.intent.ifBlank { "auto" },
+                prompt = spec.prompt,
+                frequency = "once",
+                scheduleTime = "",
+                requiresApproval = spec.requiresApproval,
+                executionTarget = spec.executionTarget.ifBlank { "auto" },
+                actorId = initiator,
+                taskType = "PARALLEL_SUBTASK",
+                scheduledAtMs = 0L,
+                replyChannel = replyChannel,
+                replyTarget = replyTarget,
+                tenantId = tenantId,
+                userId = userId
+            )
+            val createdMap = JsonUtil.parseJsonStringToMap(createdJson).toMutableMap()
+            val taskId = createdMap["taskId"]?.toString().orEmpty()
+            if (taskId.isEmpty()) continue
+
+            if (spec.steps.isNotEmpty()) {
+                val mode = spec.executionMode.ifBlank { "DECLARATIVE" }
+                attachDeclarativeSteps(taskId, mode, spec.steps)
+            }
+
+            // Stamp batch metadata onto the persisted task file so all lifecycle hooks recognize it
+            findTaskFile(taskId)?.let { (filePath, persistedDef) ->
+                persistedDef["batchId"] = batchId
+                persistedDef["parentGoal"] = resolvedGoal
+                persistedDef["taskType"] = "PARALLEL_SUBTASK"
+                fs.writeText(filePath, JsonUtil.toPrettyJsonString(persistedDef), append = false)
+            }
+
+            val initialStatus = (createdMap["status"] as? String)?.uppercase()
+                ?.takeIf { it == ParallelSubtaskState.STATUS_WAITING_APPROVAL }
+                ?: ParallelSubtaskState.STATUS_RUNNING
+
+            subtaskStates.add(
+                ParallelSubtaskState(
+                    taskId = taskId,
+                    title = (createdMap["title"] as? String).orEmpty().ifBlank { spec.title },
+                    prompt = spec.prompt,
+                    status = initialStatus,
+                    startedAtMs = now
+                )
+            )
+            createdTaskIds.add(taskId)
+        }
+
+        val batch = ParallelBatchRecord(
+            batchId = batchId,
+            goal = resolvedGoal,
+            aggregationPrompt = aggregationPrompt.trim(),
+            status = ParallelBatchRecord.STATUS_RUNNING,
+            subtasks = subtaskStates,
+            createdAtMs = now,
+            actorId = initiator,
+            tenantId = tenantId.trim(),
+            userId = userId.trim(),
+            replyChannel = replyChannel.trim(),
+            replyTarget = replyTarget.trim(),
+            traceId = traceId
+        )
+
+        parallelBatchLock.withLock {
+            parallelBatches[batchId] = batch
+            for (taskId in createdTaskIds) {
+                subtaskToBatchId[taskId] = batchId
+            }
+        }
+        persistParallelBatch(batch)
+        recordAuditLog(
+            "PARALLEL_BATCH_DISPATCHED",
+            "Dispatched parallel batch [$batchId] ($resolvedGoal) with ${createdTaskIds.size} sub-tasks: ${createdTaskIds.joinToString(", ")}"
+        )
+
+        // Immediately launch all sub-tasks concurrently in isolated sandboxes
+        for (taskId in createdTaskIds) {
+            val runResJson = runTaskNow(taskId)
+            val runRes = try {
+                JsonUtil.parseJsonStringToMap(runResJson)
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            val liveStatus = (runRes["status"] as? String)?.uppercase().orEmpty()
+            if (liveStatus == ParallelSubtaskState.STATUS_WAITING_APPROVAL) {
+                parallelBatchLock.withLock {
+                    batch.subtasks.firstOrNull { it.taskId == taskId }?.status = ParallelSubtaskState.STATUS_WAITING_APPROVAL
+                }
+            }
+        }
+
+        val snapshot = parallelBatchLock.withLock {
+            batch.toMap(includeFullResults = false)
+        }
+        return JsonUtil.toJsonString(snapshot)
+    }
+
+    open fun getParallelBatchStatusJson(batchId: String): String {
+        val cleanId = batchId.trim()
+        if (cleanId.isEmpty()) {
+            return JsonUtil.toJsonString(mapOf("error" to "batchId is required."))
+        }
+        val inMemory = parallelBatchLock.withLock {
+            parallelBatches[cleanId]?.toMap(includeFullResults = true)
+        }
+        if (inMemory != null) {
+            return JsonUtil.toJsonString(inMemory)
+        }
+        val fs = PlatformFileSystem()
+        val path = fs.resolve(resolveTaskBatchesDir(), "$cleanId.json")
+        if (fs.exists(path)) {
+            return try {
+                fs.readText(path)
+            } catch (e: Exception) {
+                JsonUtil.toJsonString(mapOf("error" to "Failed to read parallel batch '$cleanId': ${e.message}"))
+            }
+        }
+        return JsonUtil.toJsonString(mapOf("error" to "Parallel batch not found: $cleanId"))
+    }
+
+    @JvmOverloads
+    open fun listParallelBatchesJson(tenantId: String = "", userId: String = ""): String {
+        val byId = linkedMapOf<String, Map<String, Any?>>()
+        val fs = PlatformFileSystem()
+        val batchesDir = resolveTaskBatchesDir()
+        for (rel in fs.listRelativePaths(batchesDir, "json")) {
+            try {
+                val parsed = JsonUtil.parseJsonStringToMap(fs.readText(fs.resolve(batchesDir, rel)))
+                val id = parsed["batchId"]?.toString().orEmpty()
+                if (id.isNotEmpty()) {
+                    byId[id] = parsed
+                }
+            } catch (_: Exception) {
+            }
+        }
+        parallelBatchLock.withLock {
+            for ((id, batch) in parallelBatches) {
+                byId[id] = batch.toMap(includeFullResults = false)
+            }
+        }
+        val cleanTenant = tenantId.trim()
+        val cleanUser = userId.trim()
+        val filtered = byId.values
+            .filter { b ->
+                if (cleanTenant.isEmpty() && cleanUser.isEmpty()) {
+                    true
+                } else {
+                    val bTenant = b["tenantId"]?.toString()?.trim().orEmpty()
+                    val bUser = b["userId"]?.toString()?.trim().orEmpty()
+                    (cleanTenant.isEmpty() || bTenant.isEmpty() || bTenant == cleanTenant) &&
+                        (cleanUser.isEmpty() || bUser.isEmpty() || bUser == cleanUser)
+                }
+            }
+            .sortedByDescending { (it["createdAtMs"] as? Number)?.toLong() ?: 0L }
+
+        return JsonUtil.toJsonString(
+            linkedMapOf(
+                "count" to filtered.size,
+                "batches" to filtered
+            )
+        )
+    }
+
+    open fun cancelParallelBatch(batchId: String): String {
+        val cleanId = batchId.trim()
+        val foundPair: Pair<ParallelBatchRecord, List<String>>? = parallelBatchLock.withLock {
+            val found = parallelBatches[cleanId]
+            if (found == null) {
+                null
+            } else {
+                found.status = ParallelBatchRecord.STATUS_KILLED
+                found.completedAtMs = PlatformSystem.currentTimeMillis()
+                val ids = found.subtasks.filter { !it.isTerminal() }.map { it.taskId }
+                for (st in found.subtasks) {
+                    if (!st.isTerminal()) {
+                        st.status = ParallelSubtaskState.STATUS_KILLED
+                        st.error = "Cancelled as part of parallel batch [$cleanId]."
+                        st.completedAtMs = found.completedAtMs
+                    }
+                }
+                found to ids
+            }
+        }
+        if (foundPair == null) {
+            return JsonUtil.toJsonString(mapOf("error" to "Parallel batch not found: $cleanId"))
+        }
+        val (batch, taskIdsToKill) = foundPair
+
+        for (taskId in taskIdsToKill) {
+            runCatching { killTask(taskId) }
+        }
+        persistParallelBatch(batch)
+        recordAuditLog("PARALLEL_BATCH_CANCELLED", "Cancelled parallel batch [$cleanId] (${batch.goal}).")
+        emitTaskNotification(
+            taskId = batch.batchId,
+            title = batch.goal,
+            status = "KILLED",
+            summary = "Parallel batch cancelled by user (${taskIdsToKill.size} active sub-tasks terminated)."
+        )
+        val snapshot = parallelBatchLock.withLock { batch.toMap(includeFullResults = false) }
+        return JsonUtil.toJsonString(snapshot)
+    }
+
+    private fun persistParallelBatch(batch: ParallelBatchRecord) {
+        try {
+            val fs = PlatformFileSystem()
+            val path = fs.resolve(resolveTaskBatchesDir(), "${batch.batchId}.json")
+            val json = parallelBatchLock.withLock {
+                JsonUtil.toPrettyJsonString(batch.toMap(includeFullResults = true))
+            }
+            fs.writeText(path, json, append = false)
+        } catch (e: Exception) {
+            logger.warning("Failed to persist parallel batch [${batch.batchId}]: ${e.message}")
+        }
+    }
+
+    private fun notifyParallelSubtaskTerminal(
+        taskId: String,
+        terminalStatus: String,
+        resultText: String,
+        errorText: String = "",
+        toolAttachment: Map<String, Any?>? = null
+    ) {
+        var batchToPersist: ParallelBatchRecord? = null
+        val batchToAggregate: ParallelBatchRecord? = parallelBatchLock.withLock {
+            val batchId = subtaskToBatchId[taskId]
+            val batch = if (batchId != null) parallelBatches[batchId] else null
+            val st = batch?.subtasks?.firstOrNull { it.taskId == taskId }
+            if (batch == null || st == null) {
+                null
+            } else {
+                if (!st.isTerminal()) {
+                    st.status = terminalStatus
+                    st.result = resultText
+                    st.error = errorText
+                    st.toolAttachment = toolAttachment
+                    st.completedAtMs = PlatformSystem.currentTimeMillis()
+                }
+                batchToPersist = batch
+                if (batch.status == ParallelBatchRecord.STATUS_RUNNING && batch.allTerminal()) {
+                    batch.status = ParallelBatchRecord.STATUS_AGGREGATING
+                    batch
+                } else {
+                    null
+                }
+            }
+        }
+
+        if (batchToAggregate == null) {
+            batchToPersist?.let { persistParallelBatch(it) }
+            return
+        }
+
+        persistParallelBatch(batchToAggregate)
+        taskWorkerScope.launch {
+            aggregateAndDeliverParallelBatch(batchToAggregate)
+        }
+    }
+
+    private fun aggregateAndDeliverParallelBatch(batch: ParallelBatchRecord) {
+        try {
+            val subtasksSnapshot = parallelBatchLock.withLock {
+                batch.subtasks.map { it.copy() }
+            }
+            val completedCount = subtasksSnapshot.count { it.status == ParallelSubtaskState.STATUS_COMPLETED }
+            val failedCount = subtasksSnapshot.count { it.status == ParallelSubtaskState.STATUS_FAILED }
+            val killedCount = subtasksSnapshot.count { it.status == ParallelSubtaskState.STATUS_KILLED }
+
+            val finalBatchStatus = when {
+                killedCount == subtasksSnapshot.size -> ParallelBatchRecord.STATUS_KILLED
+                completedCount == 0 -> ParallelBatchRecord.STATUS_FAILED
+                failedCount > 0 || killedCount > 0 -> ParallelBatchRecord.STATUS_PARTIAL_FAILURE
+                else -> ParallelBatchRecord.STATUS_COMPLETED
+            }
+
+            val composedResponse = composeParallelBatchResponse(batch, subtasksSnapshot)
+            val primaryAttachment = subtasksSnapshot.firstNotNullOfOrNull { it.toolAttachment }
+
+            parallelBatchLock.withLock {
+                batch.status = finalBatchStatus
+                batch.aggregatedResult = composedResponse
+                batch.completedAtMs = PlatformSystem.currentTimeMillis()
+            }
+            persistParallelBatch(batch)
+
+            val notificationStatus = when (finalBatchStatus) {
+                ParallelBatchRecord.STATUS_KILLED -> "KILLED"
+                ParallelBatchRecord.STATUS_FAILED -> "FAILED"
+                else -> "COMPLETED"
+            }
+            recordAuditLog(
+                "PARALLEL_BATCH_$finalBatchStatus",
+                "Parallel batch [${batch.batchId}] (${batch.goal}) finished: $completedCount/${subtasksSnapshot.size} completed, $failedCount failed, $killedCount killed."
+            )
+            emitTaskNotification(
+                taskId = batch.batchId,
+                title = batch.goal,
+                status = notificationStatus,
+                summary = composedResponse.take(8000),
+                toolAttachment = primaryAttachment
+            )
+        } catch (e: Exception) {
+            logger.warning("Failed to aggregate parallel batch [${batch.batchId}]: ${e.message}")
+            parallelBatchLock.withLock {
+                batch.status = ParallelBatchRecord.STATUS_FAILED
+                batch.aggregatedResult = "Aggregation failed: ${e.message ?: "Unknown error"}"
+                batch.completedAtMs = PlatformSystem.currentTimeMillis()
+            }
+            persistParallelBatch(batch)
+            emitTaskNotification(
+                taskId = batch.batchId,
+                title = batch.goal,
+                status = "FAILED",
+                summary = "Parallel batch aggregation failed: ${e.message ?: "Unknown error"}"
+            )
+        }
+    }
+
+    private fun composeParallelBatchResponse(
+        batch: ParallelBatchRecord,
+        subtasks: List<ParallelSubtaskState>
+    ): String {
+        val rawResultsBlock = buildString {
+            subtasks.forEachIndexed { idx, st ->
+                appendLine("### ${idx + 1}. ${st.title} (${st.status})")
+                if (st.result.isNotBlank()) {
+                    appendLine(st.result.trim())
+                } else if (st.error.isNotBlank()) {
+                    appendLine("Error: ${st.error.trim()}")
+                } else {
+                    appendLine("(No output)")
+                }
+                appendLine()
+            }
+        }.trim()
+
+        val fabric = resolveFabric()
+        val hasLlmProvider = resolveLlmFactory()?.let { f ->
+            f.getProvider("On-Device Model") != null || !f.getConfiguredCloudProvider().isNullOrBlank()
+        } == true
+
+        if (fabric != null && hasLlmProvider) {
+            val synthesisPrompt = buildString {
+                appendLine("You are composing the final user-facing response for a completed parallel task batch.")
+                appendLine("Overall Goal: ${batch.goal}")
+                if (batch.aggregationPrompt.isNotBlank()) {
+                    appendLine("Aggregation Instructions: ${batch.aggregationPrompt}")
+                }
+                appendLine()
+                appendLine("Sub-task Results:")
+                appendLine(rawResultsBlock)
+                appendLine()
+                appendLine(
+                    "Synthesize these parallel results into one clear, cohesive, well-structured answer for the user. " +
+                        "Include key findings, file/image references if any, and clearly note if any sub-task failed."
+                )
+            }
+            try {
+                val resp = fabric.askAgent(synthesisPrompt, "batch-${batch.batchId}", null)
+                val synthesized = fabric.interpretAiResponse(resp).trim()
+                if (synthesized.isNotBlank() &&
+                    !synthesized.contains("Failed to get response from LLM") &&
+                    !synthesized.contains("LLM Invocation Failure") &&
+                    !synthesized.contains("No LLM provider")
+                ) {
+                    return synthesized
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // Deterministic structured fallback when no LLM provider is configured or synthesis fails
+        val completed = subtasks.count { it.status == ParallelSubtaskState.STATUS_COMPLETED }
+        return buildString {
+            appendLine("**${batch.goal}** ($completed/${subtasks.size} parallel tasks completed)")
+            appendLine()
+            append(rawResultsBlock)
+        }.trim()
+    }
+
     private fun executeReminderDirect(
         filePath: String,
         taskDef: MutableMap<String, Any?>,
@@ -1550,9 +2049,15 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         latestDef["lastStepsExecuted"] = result.stepsExecuted
         latestDef["lastLlmStepsExecuted"] = result.llmStepsExecuted
 
+        val isParallelSubtask = isParallelSubtaskDef(latestDef)
+        val freq = (latestDef["frequency"] as? String)?.lowercase() ?: "daily"
         if (result.ok) {
             sandbox.markCompleted(result.output)
-            latestDef["status"] = "ACTIVE"
+            latestDef["status"] = if (freq == "once") "COMPLETED" else "ACTIVE"
+            if (freq == "once") {
+                latestDef["enabled"] = false
+                latestDef["nextRunAtMs"] = 0L
+            }
             latestDef["currentStep"] = if (result.shortCircuited) "Short-circuited" else "Completed (${result.stepsExecuted} steps)"
             latestDef["lastResult"] = result.output
             fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
@@ -1560,19 +2065,38 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 "TASK_DECLARATIVE_COMPLETED",
                 "Task [$taskId] ($title) completed in ${mode.name} mode (steps=${result.stepsExecuted}, llmSteps=${result.llmStepsExecuted})."
             )
-            if (!result.shortCircuited) {
+            if (isParallelSubtask) {
+                notifyParallelSubtaskTerminal(
+                    taskId = taskId,
+                    terminalStatus = ParallelSubtaskState.STATUS_COMPLETED,
+                    resultText = result.output
+                )
+            } else if (!result.shortCircuited) {
                 emitTaskNotification(taskId = taskId, title = title, status = "SUCCESS", summary = result.output)
             }
         } else {
             val errMsg = result.error ?: "Declarative execution failed."
             sandbox.markFailed(errMsg)
-            latestDef["status"] = "ACTIVE"
+            latestDef["status"] = if (freq == "once") "FAILED" else "ACTIVE"
+            if (freq == "once") {
+                latestDef["enabled"] = false
+                latestDef["nextRunAtMs"] = 0L
+            }
             latestDef["currentStep"] = errMsg
             latestDef["lastResult"] = "⚠️ $errMsg"
             fs.writeText(filePath, JsonUtil.toPrettyJsonString(latestDef), append = false)
             recordAuditLog("TASK_DECLARATIVE_FAILED", "Task [$taskId] ($title): $errMsg")
             reportErrorToSelfHealing("DECLARATIVE_TASK", taskId, errMsg)
-            emitTaskNotification(taskId = taskId, title = title, status = "FAILED", summary = errMsg)
+            if (isParallelSubtask) {
+                notifyParallelSubtaskTerminal(
+                    taskId = taskId,
+                    terminalStatus = ParallelSubtaskState.STATUS_FAILED,
+                    resultText = "",
+                    errorText = errMsg
+                )
+            } else {
+                emitTaskNotification(taskId = taskId, title = title, status = "FAILED", summary = errMsg)
+            }
         }
     }
 
@@ -1660,6 +2184,14 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             actorType = "USER"
         )
         fs.writeText(filePath, JsonUtil.toPrettyJsonString(existing), append = false)
+        if (isParallelSubtaskDef(existing)) {
+            notifyParallelSubtaskTerminal(
+                taskId = taskId,
+                terminalStatus = ParallelSubtaskState.STATUS_KILLED,
+                resultText = "",
+                errorText = "Execution rejected by user [$rejector]."
+            )
+        }
         return JsonUtil.toJsonString(existing)
     }
 
@@ -1687,12 +2219,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         fs.writeText(filePath, JsonUtil.toPrettyJsonString(existing), append = false)
 
         recordAuditLog("TASK_KILLED", "Kill Switch engaged for task [$taskId] (sandbox=${liveSandbox?.sandboxId ?: "none"}).")
-        emitTaskNotification(
-            taskId = taskId,
-            title = title,
-            status = "KILLED",
-            summary = "Task terminated by user${if (liveSandbox != null) " in sandbox [${liveSandbox.sandboxId}]" else ""}."
-        )
+        if (isParallelSubtaskDef(existing)) {
+            notifyParallelSubtaskTerminal(
+                taskId = taskId,
+                terminalStatus = ParallelSubtaskState.STATUS_KILLED,
+                resultText = "",
+                errorText = "Halted by per-task Kill Switch."
+            )
+        } else {
+            emitTaskNotification(
+                taskId = taskId,
+                title = title,
+                status = "KILLED",
+                summary = "Task terminated by user${if (liveSandbox != null) " in sandbox [${liveSandbox.sandboxId}]" else ""}."
+            )
+        }
         return JsonUtil.toJsonString(existing)
     }
 
@@ -2008,6 +2549,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
     }
 
     open fun isEnterpriseEdition(): Boolean = getAppEdition() == "enterprise"
+
+    /**
+     * Returns the dynamic build/system version configured in reveila.properties.
+     */
+    open fun getBuildVersion(): String {
+        val props = context?.properties
+        val explicitBuild = props?.getProperty("system.build.version")?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: props?.getProperty("build.version")?.trim()?.takeIf { it.isNotBlank() }
+            ?: props?.getProperty("app.version")?.trim()?.takeIf { it.isNotBlank() }
+        if (explicitBuild != null) return explicitBuild
+        val sysVersion = props?.getProperty(com.reveila.system.Constants.SYSTEM_VERSION)?.trim()
+        if (!sysVersion.isNullOrBlank()) return sysVersion
+        return com.reveila.system.Constants.DEFAULT_SYSTEM_VERSION
+    }
 
     private fun resolveChannelsConfigPath(): String {
         val fs = PlatformFileSystem()

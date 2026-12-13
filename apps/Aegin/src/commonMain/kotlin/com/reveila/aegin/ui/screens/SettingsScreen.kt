@@ -2242,6 +2242,32 @@ fun SettingsScreen(
             if (currentTab == "Help") {
                 val clipboard = LocalClipboardManager.current
                 var copiedEmail by remember { mutableStateOf(false) }
+                var buildVersion by remember { mutableStateOf("") }
+                LaunchedEffect(Unit) {
+                    buildVersion = AeginBridge.getBuildVersion()
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.warning.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "AI Disclaimer",
+                        color = theme.warning,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Aegin relies on Large Language Models (LLMs) for reasoning, summarization, and action decisions, so the quality and reliability of outcomes depend directly on the capabilities of the LLM you configure. While AI is powerful, it can still make mistakes — always apply your own judgment and verify any result that does not make sense. If you notice unexpected behavior such as hallucinations, fabricated facts, or stubborn tool-calling loops, try upgrading or switching to a more capable LLM (or using Reset Context to start fresh) before contacting support.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2251,12 +2277,35 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "Help & Support",
-                        color = theme.text,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Help & Support",
+                            color = theme.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (buildVersion.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(theme.cardAlt)
+                                    .border(1.dp, theme.border, CircleShape)
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "Build v$buildVersion",
+                                    color = theme.subText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = "Need assistance or have feedback? Contact our support team:",
                         color = theme.subText,

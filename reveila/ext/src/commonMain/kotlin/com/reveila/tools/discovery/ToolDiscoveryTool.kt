@@ -130,9 +130,9 @@ class ToolDiscoveryTool(
             ranked.isNotEmpty() ->
                 "Hydrated ${ranked.size} tool(s) into your active session: ${ranked.joinToString(", ") { it.name }}. You can invoke them directly on your next turn."
             selfImproveEnabledProvider() ->
-                "No existing tool matched '$task'. Self-Improving Plugin Forge is enabled: you may call plugin_forge(action='howto') then plugin_forge(action='forge') to create a new plugin for this task."
+                "No existing tool matched '$task'. You may research the API/how-to with virtual_browser, then either register a zero-compile REST/MCP tool via tool_connector(action='register_http_tool' or 'connect_mcp_server'), or call plugin_forge(action='howto') then plugin_forge(action='forge') to create a new Java plugin."
             else ->
-                "No additional tool matched '$task'. Proceed with available tools or inform the user."
+                "No additional tool matched '$task'. You may research the API/how-to with virtual_browser and recommend or register a zero-compile REST/MCP tool via tool_connector, or proceed with generic tools (http_client, data_analyzer, terminal)."
         }
 
         return JsonUtil.toJsonString(linkedMapOf(

@@ -2413,6 +2413,15 @@ object AeginBridge {
         }
     }
 
+    suspend fun getBuildVersion(): String {
+        return try {
+            val raw = invoke("AutonomousAgent", "getBuildVersion", emptyList()).trim()
+            if (raw.isNotBlank() && !raw.equals("null", ignoreCase = true)) raw else "1.0.0"
+        } catch (_: Exception) {
+            "1.0.0"
+        }
+    }
+
     suspend fun getAlertChannels(): List<AlertChannelConfig> {
         return try {
             val raw = invoke("AutonomousAgent", "getChannelsConfigJson", emptyList())

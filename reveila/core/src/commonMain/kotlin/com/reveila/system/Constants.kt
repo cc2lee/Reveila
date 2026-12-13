@@ -163,7 +163,7 @@ object Constants {
     const val AI_TOOLS_CORE_PINNED = "ai.tools.core.pinned"
     const val AI_TOOLS_DISCOVERY_DEFAULT_LIMIT = "ai.tools.discovery.default.limit"
     const val DEFAULT_CORE_PINNED_TOOLS =
-        "knowledge_vault,virtual_browser,manage_instructions,task_scheduler,workflow_plan,user_profile"
+        "knowledge_vault,virtual_browser,http_client,data_analyzer,tool_connector,manage_instructions,manage_tasks,parallel_tasks,workflow_plan,user_profile"
 
     // Self-Healing Runtime (AI Log Watcher & Autonomous Hot-Patch)
     const val AI_SELF_HEAL_ENABLED = "ai.self.heal.enabled"
