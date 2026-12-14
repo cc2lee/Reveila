@@ -357,4 +357,118 @@ class GenericAndDynamicToolsTest {
         assertEquals(true, remRes["ok"])
         assertFalse(reloadedCoordinator.isRegisteredTool("support_search_tickets"))
     }
+
+    @Test
+    fun approvalLevelHighRiskOnlyAndApproveAlwaysTypeReducePopupFatigue() {
+        val dir = freshTestDir("approval-levels")
+        val sm = buildSecretManager(dir)
+        val fakeEngine = FakeHttpEngine { _, _, _, _ ->
+            PlatformHttpResponse(statusCode = 200, body = """{"ok":true}""")
+        }
+        val session = AgentSession(sessionId = "s-approval", parentTraceId = "t-approval")
+
+        // 1. HIGH_RISK_ONLY auto-allows MEDIUM (http POST) but still prompts for CRITICAL (rm -rf)
+        val highRiskCoordinator = ReveilaToolCoordinator(
+            systemHome = dir,
+            secretManagerProvider = { sm },
+            downloadManagerProvider = { null },
+            httpEngineProvider = { fakeEngine },
+            governancePolicyProvider = {
+                com.reveila.safety.GovernancePolicy(
+                    toolApprovalLevel = com.reveila.safety.GovernancePolicy.TOOL_APPROVAL_HIGH_RISK_ONLY
+                )
+            }
+        )
+        val postRaw = highRiskCoordinator.authorizeAndExecute(
+            toolCallObj = mapOf(
+                "name" to "http_client",
+                "arguments" to mapOf("action" to "post", "url" to "https://api.one.test/items", "body" to mapOf("x" to 1))
+            ),
+            session = session,
+            actorId = "alice",
+            preferredProviderName = null
+        )
+        assertEquals(true, JsonUtil.parseJsonStringToMap(postRaw)["ok"])
+
+        val critEx = assertFailsWith<com.reveila.error.SecurityException> {
+            highRiskCoordinator.authorizeAndExecute(
+                toolCallObj = mapOf(
+                    "name" to "terminal",
+                    "arguments" to mapOf("action" to "run_command", "command" to "rm -rf /tmp/demo")
+                ),
+                session = session,
+                actorId = "alice",
+                preferredProviderName = null
+            )
+        }
+        assertTrue(critEx.message.orEmpty().startsWith("APPROVAL_REQUIRED|"))
+
+        // 2. In STRICT mode, checking "Don't prompt me again for this type of action" (APPROVE_ALWAYS_TYPE)
+        //    permits the same action type across other domains without re-prompting.
+        val strictCoordinator = ReveilaToolCoordinator(
+            systemHome = dir,
+            secretManagerProvider = { sm },
+            downloadManagerProvider = { null },
+            httpEngineProvider = { fakeEngine },
+            governancePolicyProvider = {
+                com.reveila.safety.GovernancePolicy(
+                    toolApprovalLevel = com.reveila.safety.GovernancePolicy.TOOL_APPROVAL_STRICT
+                )
+            }
+        )
+        val firstEx = assertFailsWith<com.reveila.error.SecurityException> {
+            strictCoordinator.authorizeAndExecute(
+                toolCallObj = mapOf(
+                    "name" to "http_client",
+                    "arguments" to mapOf("action" to "post", "url" to "https://api.first.test/hook", "body" to mapOf("a" to 1))
+                ),
+                session = session,
+                actorId = "alice",
+                preferredProviderName = null
+            )
+        }
+        val reqId = firstEx.message.orEmpty().split("|")[1]
+        val resolved = strictCoordinator.resolvePendingAuthorization(reqId, decision = "APPROVE_ALWAYS_TYPE")
+        assertTrue(resolved.approved)
+
+        // Second POST to a completely different domain must now auto-succeed without prompting
+        val secondRaw = strictCoordinator.authorizeAndExecute(
+            toolCallObj = mapOf(
+                "name" to "http_client",
+                "arguments" to mapOf("action" to "post", "url" to "https://api.second.test/other", "body" to mapOf("b" to 2))
+            ),
+            session = session,
+            actorId = "alice",
+            preferredProviderName = null
+        )
+        assertEquals(true, JsonUtil.parseJsonStringToMap(secondRaw)["ok"])
+    }
+
+    @Test
+    fun interpretAiResponseStripsLeakedInternalProtocolJsonWhilePreservingUserJson() {
+        val fabric = com.reveila.ai.AgenticFabric()
+        val leaked = """
+            Earth has **1 moon** — the Moon (Luna).
+
+            ```json
+            {
+              "status": "COMPLETED",
+              "reasoning": "Simple factual astronomy question.",
+              "result": "Earth has 1 moon.",
+              "confidence-score": 0.99
+            }
+            ```
+        """.trimIndent()
+        val cleaned = fabric.stripInternalProtocolEnvelopes(leaked)
+        assertEquals("Earth has **1 moon** — the Moon (Luna).", cleaned)
+
+        val userRequestedJson = """
+            Here is the API payload:
+            ```json
+            {"planet": "Earth", "moons": 1}
+            ```
+        """.trimIndent()
+        val preserved = fabric.stripInternalProtocolEnvelopes(userRequestedJson)
+        assertTrue(preserved.contains("\"planet\": \"Earth\""), "Legitimate user JSON must be preserved")
+    }
 }

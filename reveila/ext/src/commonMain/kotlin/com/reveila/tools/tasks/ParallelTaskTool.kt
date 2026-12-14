@@ -42,6 +42,10 @@ class ParallelTaskTool(
             ?: (args["_replyChannel"] as? String)?.trim().orEmpty()
         val replyTarget = (args["replyTarget"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             ?: (args["_replyTarget"] as? String)?.trim().orEmpty()
+        val preferredProvider = (args["preferredProvider"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (args["_preferredProviderName"] as? String)?.trim().orEmpty()
+        val spaceId = (args["spaceId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (args["_authenticatedSpaceId"] as? String)?.trim().orEmpty()
 
         return try {
             when (action) {
@@ -69,7 +73,9 @@ class ParallelTaskTool(
                         replyChannel = replyChannel,
                         replyTarget = replyTarget,
                         tenantId = tenantId,
-                        userId = userId
+                        userId = userId,
+                        preferredProvider = preferredProvider,
+                        spaceId = spaceId
                     )
                     val batchMap = JsonUtil.parseJsonStringToMap(batchJson)
                     val batchId = batchMap["batchId"]?.toString().orEmpty()

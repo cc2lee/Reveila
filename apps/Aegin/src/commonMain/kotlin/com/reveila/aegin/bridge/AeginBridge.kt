@@ -306,7 +306,8 @@ data class GovernancePolicyConfig(
     val auditLogRetentionDays: Int = 365,
     val promptInjectionPatternCount: Int = 0,
     val prohibitedCommandCount: Int = 0,
-    val sensitiveDataPatternCount: Int = 0
+    val sensitiveDataPatternCount: Int = 0,
+    val toolApprovalLevel: String = "STRICT"
 ) {
     fun detectedPreset(): String = when {
         hitlApprovalThreshold <= 0.68 -> "STRICT"
@@ -2578,6 +2579,8 @@ object AeginBridge {
             val injectionCount = root["promptInjectionPatterns"]?.jsonArray?.size ?: 0
             val cmdCount = root["prohibitedSystemCommands"]?.jsonArray?.size ?: 0
             val sensitiveCount = root["sensitiveDataPatterns"]?.jsonArray?.size ?: 0
+            val toolApprovalLevel = (root["toolApprovalLevel"] ?: thresholds?.get("toolApprovalLevel"))
+                ?.jsonPrimitive?.contentOrNull?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: "STRICT"
             GovernancePolicyConfig(
                 policyName = policyName,
                 version = version,
@@ -2588,7 +2591,8 @@ object AeginBridge {
                 auditLogRetentionDays = retention,
                 promptInjectionPatternCount = injectionCount,
                 prohibitedCommandCount = cmdCount,
-                sensitiveDataPatternCount = sensitiveCount
+                sensitiveDataPatternCount = sensitiveCount,
+                toolApprovalLevel = toolApprovalLevel
             )
         } catch (_: Exception) {
             GovernancePolicyConfig()
@@ -2599,6 +2603,7 @@ object AeginBridge {
         val kwJson = config.restrictedKeywords.joinToString(", ") { "\"${escapeJson(it)}\"" }
         return """
             {
+              "toolApprovalLevel": "${escapeJson(config.toolApprovalLevel)}",
               "restrictedKeywords": [$kwJson],
               "thresholds": {
                 "alertThreshold": ${config.alertThreshold},
@@ -2610,6 +2615,31 @@ object AeginBridge {
               }
             }
         """.trimIndent()
+    }
+
+    suspend fun hasAudioInputSpecialist(): Boolean {
+        return try {
+            val raw = invoke("AgenticFabric", "getMultimodalSpecialistsJson", emptyList())
+            val root = json.parseToJsonElement(raw).jsonObject
+            val specialists = root["specialists"]?.jsonObject ?: return false
+            val providerName = specialists["AUDIO_INPUT"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            providerName.isNotEmpty() && !providerName.equals("Not configured", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun transcribeVoiceFile(filePath: String): Pair<Boolean, String> {
+        return try {
+            val raw = invoke("AgenticFabric", "transcribeAudioFileJson", listOf(filePath))
+            val root = json.parseToJsonElement(raw).jsonObject
+            val ok = root["ok"]?.jsonPrimitive?.booleanOrNull == true
+            val text = root["transcript"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val err = root["error"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (ok && text.isNotBlank()) true to text else false to err.ifBlank { "Audio transcription returned empty result." }
+        } catch (e: Exception) {
+            false to (e.message ?: "Audio transcription failed.")
+        }
     }
 
     suspend fun getGovernancePolicy(): GovernancePolicyConfig {

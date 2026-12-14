@@ -73,7 +73,9 @@ data class ParallelBatchRecord(
     val userId: String = "",
     val replyChannel: String = "",
     val replyTarget: String = "",
-    val traceId: String = ""
+    val traceId: String = "",
+    val preferredProvider: String = "",
+    val spaceId: String = "main-space"
 ) {
     fun completedCount(): Int = subtasks.count { it.status == ParallelSubtaskState.STATUS_COMPLETED }
     fun failedCount(): Int = subtasks.count { it.status == ParallelSubtaskState.STATUS_FAILED }

@@ -479,4 +479,59 @@ class SpaceConversationPersistenceTest {
             if (fs.exists(testDir)) fs.delete(testDir, recursive = true)
         }
     }
+
+    @Test
+    fun testToolMessagesNeverErasePriorChatHistoryInCloudSessions() {
+        val testDir = "build/test-data/tool-history-preserve-${PlatformSystem.currentTimeMillis()}"
+        cleanTestDir(testDir)
+        try {
+            val cloudProvider = object : LlmProvider {
+                override fun invoke(request: LlmRequest): LlmResponse =
+                    LlmResponse("Summary: Preserved cloud chat.", "stop", null, null, null)
+
+                override fun isEnabled(): Boolean = true
+                override fun isConfigured(): Boolean = true
+                override fun getName(): String = "DeepSeek"
+                override fun getSupportedIntents(): List<String> = TaskRoutingCategory.entries.map { it.name }
+            }
+
+            val (ctx, sessionManager, orchestration) = buildTestContext(testDir, cloudProvider)
+            val fabric = AgenticFabric().apply {
+                context = ctx
+                start()
+            }
+
+            val session = orchestration.getOrCreateSpaceSession("main-space", "Assistant", "space-main-space")
+            // Seed 4 earlier visible turns + 10 internal TOOL messages (simulating multi-step browser/tool calls)
+            for (i in 1..4) {
+                session.addMessage(LlmRole.USER, "User turn $i", timestamp = 1000L + (i * 100))
+                session.addMessage(LlmRole.TOOL, "{\"status\":\"TOOL CALL\",\"reasoning\":\"step $i\"}", timestamp = 1010L + (i * 100))
+                session.addMessage(LlmRole.TOOL, "Tool [virtual_browser] returned: page $i", timestamp = 1020L + (i * 100))
+                session.addMessage(LlmRole.ASSISTANT, "Assistant reply $i", timestamp = 1030L + (i * 100))
+            }
+            sessionManager.saveSession(session.sessionId, session)
+
+            assertTrue(
+                fabric.commitStreamingTurn(
+                    sessionId = session.sessionId,
+                    userIntent = "User turn 5",
+                    assistantAnswer = "Assistant reply 5",
+                    spaceId = "main-space",
+                    spaceName = "Assistant"
+                )
+            )
+
+            val history = orchestration.getSpaceHistory("main-space", 100)
+            val visibleUsers = history.filter { it["role"] == "USER" }.map { it["content"].toString() }
+            val visibleAssistants = history.filter { it["role"] == "ASSISTANT" }.map { it["content"].toString() }
+
+            assertEquals(5, visibleUsers.size, "All 5 user turns must remain visible in session history, got: $visibleUsers")
+            assertEquals(5, visibleAssistants.size, "All 5 assistant replies must remain visible in session history, got: $visibleAssistants")
+            assertTrue(visibleUsers.first().contains("User turn 1"))
+            assertTrue(visibleAssistants.last().contains("Assistant reply 5"))
+        } finally {
+            val fs = PlatformFileSystem()
+            if (fs.exists(testDir)) fs.delete(testDir, recursive = true)
+        }
+    }
 }

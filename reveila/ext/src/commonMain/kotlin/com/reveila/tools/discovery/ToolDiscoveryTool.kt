@@ -38,8 +38,11 @@ class ToolDiscoveryTool(
             "into your active session so you can invoke them immediately on the next turn."
 
     override fun execute(args: Map<String, Any?>): String {
-        val task = (args["task"] ?: args["taskName"] ?: args["task.name"] ?: args["query"])
-            ?.toString()?.trim().orEmpty()
+        val task = (
+            args["task"] ?: args["taskName"] ?: args["task.name"] ?: args["query"]
+                ?: args["description"] ?: args["prompt"] ?: args["capability"]
+                ?: args["keyword"] ?: args["category"] ?: args["action"]
+            )?.toString()?.trim().orEmpty()
         if (task.isEmpty()) {
             return JsonUtil.toJsonString(mapOf(
                 "ok" to false,

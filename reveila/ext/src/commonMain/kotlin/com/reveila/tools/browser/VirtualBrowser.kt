@@ -671,6 +671,16 @@ open class VirtualBrowser : SystemComponent() {
                     if (historyStack.lastOrNull() != p.url) historyStack.add(p.url)
                 }
             }
+        } else if (resumeControl) {
+            val driver = resolveLiveDriver()
+            val liveSnap = driver?.snapshot()
+            if (liveSnap != null && liveSnap.error == null && liveSnap.url.isNotBlank()) {
+                syncFromLiveSnapshot(liveSnap, "Resumed agent control at ${liveSnap.url}")
+            } else if (currentPage?.url != normalized) {
+                navigate(normalized)
+            } else {
+                currentPage
+            }
         } else if (currentPage?.url != normalized) {
             navigate(normalized)
         } else {

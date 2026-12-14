@@ -312,6 +312,7 @@ fun WaitingForUserBanner(
         var secretValDraft by remember(pending.requestId) { mutableStateOf("") }
         var editedScriptDraft by remember(pending.requestId) { mutableStateOf(pending.commandPreview) }
         var showScriptEditor by remember(pending.requestId) { mutableStateOf(false) }
+        var dontPromptAgainForType by remember(pending.requestId) { mutableStateOf(false) }
 
         Column(
             modifier = Modifier
@@ -472,6 +473,46 @@ fun WaitingForUserBanner(
                 }
             }
 
+            if (pending.credentialType != "USER_INPUT") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !isBusy) { dontPromptAgainForType = !dontPromptAgainForType }
+                        .padding(vertical = 2.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (dontPromptAgainForType) theme.cyan else Color.Transparent)
+                            .border(
+                                1.5.dp,
+                                if (dontPromptAgainForType) theme.cyan else theme.subText,
+                                RoundedCornerShape(4.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (dontPromptAgainForType) {
+                            Text(
+                                text = "✓",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Don't prompt me again for this type of action (${pending.toolName}.${pending.action})",
+                        color = theme.text,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -488,9 +529,14 @@ fun WaitingForUserBanner(
                         .clip(CircleShape)
                         .background(if (!isBusy && canSubmitCreds) theme.success else theme.surfaceElevated)
                         .clickable(enabled = !isBusy && canSubmitCreds) {
+                            val approveDecision = if (dontPromptAgainForType && pending.credentialType != "USER_INPUT") {
+                                "APPROVE_ALWAYS_TYPE"
+                            } else {
+                                "APPROVE_ONCE"
+                            }
                             onAuthorizeDecision(
                                 pending.requestId,
-                                "APPROVE_ONCE",
+                                approveDecision,
                                 usernameDraft,
                                 passwordDraft,
                                 pending.credentialKey,
@@ -504,6 +550,7 @@ fun WaitingForUserBanner(
                         text = when {
                             pending.credentialType == "USER_INPUT" -> "✓ Save & Continue"
                             pending.requiresCredentials -> "✓ Save & Run"
+                            dontPromptAgainForType -> "✓ Approve & Remember"
                             else -> "✓ Approve Once"
                         },
                         color = if (!isBusy && canSubmitCreds) Color.White else theme.subText,

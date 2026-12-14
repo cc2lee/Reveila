@@ -344,7 +344,9 @@ enum class AeginIconType {
     CLOUD,
     FOLDERS_STACK,
     CLUSTER,
-    CLUSTER_LEAD
+    CLUSTER_LEAD,
+    MIC,
+    FILE
 }
 
 /**
@@ -554,6 +556,55 @@ private fun DrawScope.drawAeginVectorIcon(
             AeginIconType.PLUS -> {
                 drawLine(tint, Offset(w * 0.50f, h * 0.20f), Offset(w * 0.50f, h * 0.80f), strokeWidth = sw, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.20f, h * 0.50f), Offset(w * 0.80f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.MIC -> {
+                // Minimalist line-art microphone capsule, U-cradle, stem, and base
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.36f, h * 0.14f),
+                    size = Size(w * 0.28f, h * 0.42f),
+                    cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+                    style = stroke
+                )
+                drawArc(
+                    color = tint,
+                    startAngle = 0f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.23f, h * 0.26f),
+                    size = Size(w * 0.54f, h * 0.42f),
+                    style = stroke
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.50f, h * 0.68f),
+                    end = Offset(w * 0.50f, h * 0.84f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.34f, h * 0.84f),
+                    end = Offset(w * 0.66f, h * 0.84f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            AeginIconType.FILE -> {
+                // Minimalist line-art document icon
+                val p = Path().apply {
+                    moveTo(w * 0.24f, h * 0.14f)
+                    lineTo(w * 0.58f, h * 0.14f)
+                    lineTo(w * 0.78f, h * 0.34f)
+                    lineTo(w * 0.78f, h * 0.86f)
+                    lineTo(w * 0.24f, h * 0.86f)
+                    close()
+                }
+                drawPath(p, color = tint, style = stroke)
+                drawLine(tint, Offset(w * 0.58f, h * 0.14f), Offset(w * 0.58f, h * 0.34f), strokeWidth = sw * 0.9f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.58f, h * 0.34f), Offset(w * 0.78f, h * 0.34f), strokeWidth = sw * 0.9f, cap = StrokeCap.Round)
             }
 
             AeginIconType.THREAD -> {

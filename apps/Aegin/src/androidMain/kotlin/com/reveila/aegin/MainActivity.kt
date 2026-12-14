@@ -1,5 +1,6 @@
 package com.reveila.aegin
 
+import android.Manifest
 import android.content.ComponentCallbacks2
 import android.graphics.Color
 import android.net.Uri
@@ -14,10 +15,12 @@ import androidx.core.view.WindowCompat
 import com.reveila.aegin.bridge.LlamaJniBridge
 import com.reveila.aegin.bridge.PlatformEngineBridge
 import com.reveila.aegin.ui.AeginApp
+import com.reveila.aegin.voice.PlatformVoiceController
 
 class MainActivity : ComponentActivity() {
     private lateinit var folderPickerLauncher: ActivityResultLauncher<Uri?>
     private lateinit var fileImporterLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var audioPermissionLauncher: ActivityResultLauncher<String>
     private var lastAppliedDarkTheme: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,6 +44,14 @@ class MainActivity : ComponentActivity() {
         PlatformEngineBridge.attachFileImporter {
             fileImporterLauncher.launch(arrayOf("*/*"))
         }
+
+        audioPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            PlatformVoiceController.onMicPermissionResult(granted)
+        }
+        PlatformVoiceController.attachAndroidHost(
+            context = applicationContext,
+            permissionRequester = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        )
 
         // Foreground service and Reveila engine startup are launched asynchronously after the
         // first Compose frame renders (via AeginApp -> AeginBridge.startService()) so cold launch

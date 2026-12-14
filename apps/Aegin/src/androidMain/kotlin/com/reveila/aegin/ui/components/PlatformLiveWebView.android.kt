@@ -31,6 +31,10 @@ import com.reveila.aegin.bridge.BrowserLiveState
 import com.reveila.aegin.bridge.PlatformEngineBridge
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.tools.browser.HtmlParser
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 private fun looksLikeFeedUrl(url: String): Boolean {
     val lower = url.lowercase()
@@ -139,31 +143,23 @@ actual fun PlatformLiveWebView(
         } catch (_: Exception) {
         }
         val fallbackUrl = wv.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: state.url
-        val captureJs = "(function(){try{return JSON.stringify({url:window.location.href||'',html:(document.documentElement?document.documentElement.outerHTML:'').slice(0,24000)});}catch(e){return JSON.stringify({url:window.location.href||'',html:''});}})();"
+        val captureJs = "(function(){try{var t=document.title||'';var b=document.body?document.body.outerHTML:'';if(!b&&document.documentElement){b=document.documentElement.outerHTML;}var h='<html><head><title>'+t.replace(/</g,'&lt;')+'</title></head>'+b.slice(0,48000)+'</html>';return JSON.stringify({url:window.location.href||'',html:h});}catch(e){return JSON.stringify({url:window.location.href||'',html:''});}})();"
         wv.evaluateJavascript(captureJs) { resultJson ->
-            val unescaped = if (resultJson != null && resultJson.startsWith("\"") && resultJson.endsWith("\"") && resultJson.length >= 2) {
-                resultJson.substring(1, resultJson.length - 1)
-                    .replace("\\u003C", "<")
-                    .replace("\\u003E", ">")
-                    .replace("\\n", "\n")
-                    .replace("\\r", "\r")
-                    .replace("\\t", "\t")
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
-            } else {
-                ""
-            }
             var capturedUrl = fallbackUrl
             var capturedHtml = ""
-            if (unescaped.startsWith("{")) {
-                val urlMatch = Regex("\"url\":\"([^\"]+)\"").find(unescaped)
-                val parsedUrl = urlMatch?.groupValues?.getOrNull(1)?.replace("\\/", "/")?.trim().orEmpty()
-                if (parsedUrl.startsWith("http://") || parsedUrl.startsWith("https://")) {
-                    capturedUrl = parsedUrl
-                }
-                val htmlIdx = unescaped.indexOf("\"html\":\"")
-                if (htmlIdx >= 0 && unescaped.endsWith("\"}")) {
-                    capturedHtml = unescaped.substring(htmlIdx + 8, unescaped.length - 2)
+            if (!resultJson.isNullOrBlank() && resultJson != "null") {
+                try {
+                    val jsonParser = Json { ignoreUnknownKeys = true }
+                    val innerJsonStr = jsonParser.parseToJsonElement(resultJson).jsonPrimitive.contentOrNull.orEmpty()
+                    if (innerJsonStr.startsWith("{")) {
+                        val obj = jsonParser.parseToJsonElement(innerJsonStr).jsonObject
+                        val parsedUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (parsedUrl.startsWith("http://") || parsedUrl.startsWith("https://")) {
+                            capturedUrl = parsedUrl
+                        }
+                        capturedHtml = obj["html"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    }
+                } catch (_: Exception) {
                 }
             }
             val cookies = try {

@@ -2340,6 +2340,91 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                // Open-Source Software & Model License Disclosures (MIT Compliance)
+                var showMitLicenseText by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.border, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Open-Source Software Notices",
+                            color = theme.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        AeginPillButton(
+                            text = if (showMitLicenseText) "Hide MIT Text" else "View MIT License",
+                            onClick = { showMitLicenseText = !showMitLicenseText },
+                            variant = AeginPillButtonVariant.SURFACE,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Text(
+                        text = "Aegin includes the following open-source libraries and on-device model weights:",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    listOf(
+                        Triple("whisper.cpp", "MIT License • Copyright (c) 2023-2026 The ggml authors", "On-device speech-to-text transcription engine (github.com/ggml-org/whisper.cpp)."),
+                        Triple("OpenAI Whisper Models", "MIT License • Copyright (c) 2022 OpenAI", "On-device voice recognition weights (ggml-tiny.en / ggml-base.en)."),
+                        Triple("llama.cpp & ggml", "MIT License • Copyright (c) 2023-2026 The ggml authors", "On-device GGUF LLM inference engine (github.com/ggml-org/llama.cpp).")
+                    ).forEach { (libName, licenseLine, desc) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = libName,
+                                color = theme.text,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = licenseLine,
+                                color = theme.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = desc,
+                                color = theme.subText,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                    if (showMitLicenseText) {
+                        Text(
+                            text = "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.",
+                            color = theme.subText,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.cardAlt)
+                                .padding(10.dp)
+                        )
+                    }
+                }
             }
         }
             }
@@ -5724,6 +5809,7 @@ private fun GovernancePolicyEditorCard(
     var hitlThreshold by remember(policy) { mutableStateOf(policy.hitlApprovalThreshold) }
     var blockThreshold by remember(policy) { mutableStateOf(policy.blockThreshold) }
     var retentionDays by remember(policy) { mutableStateOf(policy.auditLogRetentionDays) }
+    var toolApprovalLevel by remember(policy) { mutableStateOf(policy.toolApprovalLevel) }
 
     val activePreset = when {
         hitlThreshold <= 0.68 -> "STRICT"
@@ -5784,6 +5870,48 @@ private fun GovernancePolicyEditorCard(
             color = theme.subText,
             fontSize = 10.sp
         )
+
+        // Tool Approval Popup Level
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Tool Approval Popups",
+                color = theme.subText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "STRICT" to "Strict",
+                    "BALANCED" to "Balanced",
+                    "HIGH_RISK_ONLY" to "Dangerous Only",
+                    "AUTONOMOUS" to "Autonomous"
+                ).forEach { (levelKey, label) ->
+                    val selected = toolApprovalLevel.equals(levelKey, ignoreCase = true)
+                    AeginPillButton(
+                        text = label,
+                        enabled = !isEnterprise && !isSaving,
+                        selected = selected,
+                        variant = if (selected) AeginPillButtonVariant.PRIMARY else AeginPillButtonVariant.SURFACE,
+                        onClick = { toolApprovalLevel = levelKey }
+                    )
+                }
+            }
+            val approvalLevelDesc = when (toolApprovalLevel.uppercase()) {
+                "BALANCED" -> "Auto-allows routine API/web/download actions; prompts for shell commands, deletes, and secrets."
+                "HIGH_RISK_ONLY" -> "Prompts only for extremely dangerous or destructive actions (e.g. rm -rf, format, sudo, secret deletion) and missing credentials."
+                "AUTONOMOUS" -> "Auto-approves all tool actions; prompts only when credentials or user input are missing."
+                else -> "Prompts before every non-read-only tool action unless permanently allowed."
+            }
+            Text(
+                text = approvalLevelDesc,
+                color = theme.mutedText,
+                fontSize = 10.sp,
+                lineHeight = 14.sp
+            )
+        }
 
         // Safety sensitivity presets
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -5917,7 +6045,8 @@ private fun GovernancePolicyEditorCard(
                                     alertThreshold = alertThreshold,
                                     hitlApprovalThreshold = hitlThreshold,
                                     blockThreshold = blockThreshold,
-                                    auditLogRetentionDays = retentionDays
+                                    auditLogRetentionDays = retentionDays,
+                                    toolApprovalLevel = toolApprovalLevel
                                 )
                             )
                         }

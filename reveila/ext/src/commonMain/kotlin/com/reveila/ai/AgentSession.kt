@@ -114,7 +114,7 @@ open class AgentSession @JvmOverloads constructor(
 
     var updatedAt: Long = PlatformSystem.currentTimeMillis()
 
-    val chatMemory: ReveilaChatMemory = ReveilaChatMemory(windowSize)
+    val chatMemory: ReveilaChatMemory = ReveilaChatMemory(windowSize.coerceAtLeast(100))
     val context: MutableMap<String, Any?> = mutableMapOf()
 
     init {

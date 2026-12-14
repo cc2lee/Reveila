@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,16 +72,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,6 +124,8 @@ import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 import com.reveila.aegin.ui.theme.LocalAeginTheme
+import com.reveila.aegin.voice.PlatformVoiceController
+import com.reveila.aegin.voice.VoiceCaptureMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
@@ -158,7 +169,17 @@ fun HomeScreen(
     val mascotState by mascotController.state.collectAsState()
 
     var prompt by remember { mutableStateOf("") }
+    var promptSelection by remember { mutableStateOf(TextRange.Zero) }
+    val composerFocusRequester = remember { FocusRequester() }
+    val attachedDraftFiles = remember { mutableStateListOf<Pair<String, String>>() }
     var isThinking by remember { mutableStateOf(false) }
+    LaunchedEffect(prompt) {
+        val clampedStart = promptSelection.start.coerceIn(0, prompt.length)
+        val clampedEnd = promptSelection.end.coerceIn(0, prompt.length)
+        if (clampedStart != promptSelection.start || clampedEnd != promptSelection.end) {
+            promptSelection = TextRange(clampedStart, clampedEnd)
+        }
+    }
     var vaultFolder by remember { mutableStateOf("Documents/Reveila") }
     var vaultStats by remember { mutableStateOf(VaultStats(1, 1, "READY")) }
     var activeSelection by remember { mutableStateOf("NONE") } // "NONE" | "AUTO" | "LOCAL" | "CLOUD"
@@ -203,6 +224,117 @@ fun HomeScreen(
     val inFlightTasks = remember { mutableStateListOf<TaskItem>() }
     val seenTaskEvents = remember { mutableSetOf<String>() }
     var initializedTaskEvents by remember { mutableStateOf(false) }
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var isVoiceTranscribing by remember { mutableStateOf(false) }
+    var pendingAutoSendAfterVoice by remember { mutableStateOf(false) }
+    var voiceStatusBanner by remember { mutableStateOf<String?>(null) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            PlatformVoiceController.cancelListening()
+            PlatformVoiceController.stopSpeaking()
+        }
+    }
+
+    var voiceRmsLevel by remember { mutableStateOf(0f) }
+
+    fun toggleVoiceInput(onAutoSend: (String) -> Unit = {}) {
+        if (isVoiceTranscribing) return
+        if (isVoiceListening) {
+            pendingAutoSendAfterVoice = false
+            isVoiceListening = false
+            voiceRmsLevel = 0f
+            if (PlatformVoiceController.isWhisperLocalAvailable) {
+                isVoiceTranscribing = true
+                voiceStatusBanner = "Transcribing locally with whisper.cpp..."
+            }
+            PlatformVoiceController.stopListening()
+            return
+        }
+        pendingAutoSendAfterVoice = false
+        voiceRmsLevel = 0f
+        voiceStatusBanner = null
+        scope.launch {
+            val useSpecialistAudio = AeginBridge.hasAudioInputSpecialist()
+            val mode = when {
+                useSpecialistAudio -> VoiceCaptureMode.AUDIO_RECORD_WAV
+                PlatformVoiceController.isWhisperLocalAvailable -> VoiceCaptureMode.WHISPER_LOCAL_PCM
+                else -> VoiceCaptureMode.OS_SPEECH_RECOGNIZER
+            }
+            val prefixBeforeVoice = prompt.trim()
+            isVoiceListening = true
+            voiceStatusBanner = when (mode) {
+                VoiceCaptureMode.AUDIO_RECORD_WAV -> "Listening (Audio Specialist)... tap Mic to transcribe"
+                VoiceCaptureMode.WHISPER_LOCAL_PCM -> "Starting microphone..."
+                VoiceCaptureMode.OS_SPEECH_RECOGNIZER -> "Listening... speak now"
+            }
+            PlatformVoiceController.startListening(
+                mode = mode,
+                onPartial = { partial ->
+                    prompt = if (prefixBeforeVoice.isBlank()) partial else "$prefixBeforeVoice $partial"
+                    mascotController.onUserInputActive(true)
+                },
+                onFinal = { finalText ->
+                    isVoiceListening = false
+                    isVoiceTranscribing = false
+                    voiceRmsLevel = 0f
+                    voiceStatusBanner = null
+                    val combined = if (prefixBeforeVoice.isBlank()) finalText else "$prefixBeforeVoice $finalText"
+                    val shouldAutoSend = pendingAutoSendAfterVoice
+                    pendingAutoSendAfterVoice = false
+                    if (shouldAutoSend && combined.isNotBlank()) {
+                        prompt = ""
+                        promptSelection = TextRange.Zero
+                        onAutoSend(combined)
+                    } else {
+                        prompt = combined
+                        promptSelection = TextRange(prompt.length)
+                        mascotController.onUserInputActive(prompt.isNotBlank())
+                    }
+                },
+                onAudioRecorded = { path ->
+                    isVoiceListening = false
+                    isVoiceTranscribing = true
+                    voiceStatusBanner = "Transcribing audio with punctuation..."
+                    scope.launch {
+                        val (ok, resultText) = AeginBridge.transcribeVoiceFile(path)
+                        isVoiceTranscribing = false
+                        val shouldAutoSend = pendingAutoSendAfterVoice
+                        pendingAutoSendAfterVoice = false
+                        if (ok) {
+                            voiceStatusBanner = null
+                            val combined = if (prefixBeforeVoice.isBlank()) resultText else "$prefixBeforeVoice $resultText"
+                            if (shouldAutoSend && combined.isNotBlank()) {
+                                prompt = ""
+                                promptSelection = TextRange.Zero
+                                onAutoSend(combined)
+                            } else {
+                                prompt = combined
+                                promptSelection = TextRange(prompt.length)
+                                mascotController.onUserInputActive(prompt.isNotBlank())
+                            }
+                        } else {
+                            voiceStatusBanner = resultText
+                        }
+                    }
+                },
+                onError = { err ->
+                    isVoiceListening = false
+                    isVoiceTranscribing = false
+                    voiceRmsLevel = 0f
+                    pendingAutoSendAfterVoice = false
+                    voiceStatusBanner = err
+                },
+                onRmsLevel = { level ->
+                    voiceRmsLevel = level
+                },
+                onStatusUpdate = { statusMsg ->
+                    voiceStatusBanner = statusMsg
+                }
+            )
+        }
+    }
 
     var showSummarizeScopeDialog by remember { mutableStateOf(false) }
     var showCredentialVaultDialog by remember { mutableStateOf(false) }
@@ -2433,6 +2565,40 @@ fun HomeScreen(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
+                                    if (PlatformVoiceController.isTtsSupported) {
+                                        val isThisSpeaking = speakingMessageId == msg.id
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(theme.inputBg)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (isThisSpeaking) theme.cyan.copy(alpha = 0.7f) else theme.glassBorder,
+                                                    shape = CircleShape
+                                                )
+                                                .clickable {
+                                                    if (isThisSpeaking) {
+                                                        PlatformVoiceController.stopSpeaking()
+                                                        speakingMessageId = null
+                                                    } else {
+                                                        speakingMessageId = msg.id
+                                                        PlatformVoiceController.speak(msg.text) {
+                                                            if (speakingMessageId == msg.id) {
+                                                                speakingMessageId = null
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isThisSpeaking) "⏹ Stop" else "🔊 Listen",
+                                                color = if (isThisSpeaking) theme.cyan else theme.subText,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                     }
@@ -2572,11 +2738,93 @@ fun HomeScreen(
             )
 
             // Floating Pill Composer Bar (extracted to keep HomeScreen DEX register count well below ART limits)
+            if (!voiceStatusBanner.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isVoiceListening) {
+                        val barFactors = listOf(0.45f, 0.8f, 1.0f, 0.75f, 0.5f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.height(16.dp)
+                        ) {
+                            barFactors.forEach { factor ->
+                                val hDp = (4f + (voiceRmsLevel.coerceIn(0f, 1f) * factor * 12f)).dp
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(hDp)
+                                        .clip(CircleShape)
+                                        .background(if (voiceRmsLevel > 0.03f) theme.cyan else theme.danger.copy(alpha = 0.75f))
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = voiceStatusBanner.orEmpty(),
+                        color = if (isVoiceListening) theme.danger else theme.cyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!isVoiceListening && !isVoiceTranscribing) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(theme.cardAlt)
+                                .border(1.dp, theme.glassBorder, CircleShape)
+                                .clickable { voiceStatusBanner = null }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "Dismiss",
+                                color = theme.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            fun commitAndSendDraft(textToSend: String) {
+                val cleanText = textToSend.trim()
+                val attachedList = attachedDraftFiles.toList()
+                if (cleanText.isEmpty() && attachedList.isEmpty()) return
+                val refTokens = attachedList.map { (_, path) ->
+                    val clean = path.trim().removeSuffix("/")
+                    if (clean.contains(" ")) "@\"$clean\"" else "@$clean"
+                }
+                val finalPrompt = when {
+                    refTokens.isEmpty() -> cleanText
+                    cleanText.isEmpty() -> "Analyze ${refTokens.joinToString(" ")}"
+                    else -> "${refTokens.joinToString(" ")}\n$cleanText"
+                }
+                val extraScopes = attachedList.map { it.second }.filter { it.isNotBlank() }
+                attachedDraftFiles.clear()
+                dispatchPrompt(finalPrompt, vaultScopePaths = (pinnedVaultScopePaths + extraScopes).distinct())
+            }
+
             HomeFloatingComposerBar(
                 prompt = prompt,
-                onPromptChange = {
-                    prompt = it
-                    mascotController.onUserInputActive(it.isNotBlank())
+                promptSelection = promptSelection,
+                focusRequester = composerFocusRequester,
+                attachedFiles = attachedDraftFiles.toList(),
+                onRemoveAttachedFile = { pathToRemove ->
+                    attachedDraftFiles.removeAll { it.second == pathToRemove }
+                },
+                onPromptFieldChange = { newText, newSelection ->
+                    prompt = newText
+                    promptSelection = newSelection
+                    if (newText.isNotBlank() && !isVoiceListening && !isVoiceTranscribing) {
+                        voiceStatusBanner = null
+                    }
+                    mascotController.onUserInputActive(newText.isNotBlank())
                 },
                 onFocusInput = {
                     isStatusExpanded = false
@@ -2589,10 +2837,52 @@ fun HomeScreen(
                 cloudProviderIsSelfHosted = cloudProviderIsSelfHosted,
                 cloudProviderName = cloudProviderName,
                 isThinking = isThinking,
+                isVoiceSupported = PlatformVoiceController.isVoiceInputSupported,
+                isVoiceListening = isVoiceListening,
+                isVoiceTranscribing = isVoiceTranscribing,
+                onToggleVoice = { toggleVoiceInput(onAutoSend = { commitAndSendDraft(it) }) },
                 onToggleQuickMode = { toggleQuickMode() },
                 onOpenAttachVaultRef = { openVaultScopeSelector("ATTACH_REF") },
+                onAttachDeviceFile = {
+                    scope.launch {
+                        val beforeIds = AeginBridge.listKnowledgeFiles().map { it.id }.toSet()
+                        val res = AeginBridge.importFilesToVault()
+                        if (res.importedCount > 0) {
+                            refreshVaultSummary()
+                            val afterFiles = AeginBridge.listKnowledgeFiles()
+                            val newlyAdded = afterFiles.filter { it.id !in beforeIds }
+                            if (newlyAdded.isNotEmpty()) {
+                                newlyAdded.forEach { f ->
+                                    val displayName = f.title.ifBlank { f.relativePath.replace('\\', '/').substringAfterLast('/') }
+                                    val refPath = f.relativePath.ifBlank { displayName }
+                                    if (attachedDraftFiles.none { it.second == refPath }) {
+                                        attachedDraftFiles.add(displayName to refPath)
+                                    }
+                                }
+                            } else if (res.targetPath.isNotBlank()) {
+                                val fallbackName = res.targetPath.replace('\\', '/').substringAfterLast('/')
+                                if (attachedDraftFiles.none { it.second == res.targetPath }) {
+                                    attachedDraftFiles.add(fallbackName to res.targetPath)
+                                }
+                            }
+                            voiceStatusBanner = "Attached ${res.importedCount} file(s) from device."
+                        } else if (res.message.isNotBlank() && !res.message.contains("cancel", ignoreCase = true)) {
+                            voiceStatusBanner = res.message
+                        }
+                    }
+                },
                 onOpenCredentialVault = { showCredentialVaultDialog = true },
-                onSend = { dispatchPrompt(prompt) },
+                onSend = {
+                    if (isVoiceListening) {
+                        pendingAutoSendAfterVoice = true
+                        isVoiceListening = false
+                        isVoiceTranscribing = true
+                        voiceStatusBanner = "Transcribing & sending..."
+                        PlatformVoiceController.stopListening()
+                    } else {
+                        commitAndSendDraft(prompt)
+                    }
+                },
                 onStop = { cancelActivePrompt() }
             )
 
@@ -3626,16 +3916,16 @@ fun HomeScreen(
             showSummarizeScopeDialog = false
             when (vaultScopeDialogMode) {
                 "ATTACH_REF" -> {
-                    val refs = scopePaths
+                    scopePaths
                         .filter { it.isNotBlank() && it != "__ROOT__" }
-                        .map { p ->
+                        .forEachIndexed { idx, p ->
                             val clean = p.trim().removeSuffix("/")
-                            if (clean.contains(" ")) "@\"$clean\"" else "@$clean"
+                            val label = scopeLabels.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                                ?: clean.replace('\\', '/').substringAfterLast('/')
+                            if (attachedDraftFiles.none { it.second == clean }) {
+                                attachedDraftFiles.add(label to clean)
+                            }
                         }
-                    if (refs.isNotEmpty()) {
-                        val refText = refs.joinToString(" ")
-                        prompt = if (prompt.isBlank()) "$refText " else "${prompt.trimEnd()} $refText "
-                    }
                 }
                 "PIN" -> {
                     val isRootOnly = scopePaths.size == 1 && scopePaths.first() == "__ROOT__"
@@ -3911,7 +4201,11 @@ private fun IntelligenceLayerTile(
 @Composable
 private fun HomeFloatingComposerBar(
     prompt: String,
-    onPromptChange: (String) -> Unit,
+    promptSelection: TextRange = TextRange(prompt.length),
+    focusRequester: FocusRequester = remember { FocusRequester() },
+    attachedFiles: List<Pair<String, String>> = emptyList(),
+    onRemoveAttachedFile: (String) -> Unit = {},
+    onPromptFieldChange: (String, TextRange) -> Unit,
     onFocusInput: () -> Unit,
     isAutoMode: Boolean,
     isLocalMode: Boolean,
@@ -3920,7 +4214,12 @@ private fun HomeFloatingComposerBar(
     cloudProviderIsSelfHosted: Boolean = false,
     cloudProviderName: String,
     isThinking: Boolean,
+    isVoiceSupported: Boolean = false,
+    isVoiceListening: Boolean = false,
+    isVoiceTranscribing: Boolean = false,
+    onToggleVoice: () -> Unit = {},
     onToggleQuickMode: () -> Unit,
+    onAttachDeviceFile: () -> Unit = {},
     onOpenAttachVaultRef: () -> Unit = {},
     onOpenCredentialVault: () -> Unit,
     onSend: () -> Unit,
@@ -3928,85 +4227,92 @@ private fun HomeFloatingComposerBar(
 ) {
     val theme = LocalAeginColors.current
     val resolvedTheme = LocalAeginTheme.current
+    var showAttachMenu by remember { mutableStateOf(false) }
 
-    Row(
+    val isActive = prompt.isNotBlank() || attachedFiles.isNotEmpty() || isVoiceListening
+    val composerShape = RoundedCornerShape(24.dp)
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
+            .clip(composerShape)
             .background(theme.card)
             .border(
                 width = 1.dp,
-                color = if (prompt.isNotBlank()) {
+                color = if (isActive) {
                     if (isLocalMode) theme.primary.copy(alpha = 0.6f) else theme.cyan.copy(alpha = 0.6f)
                 } else {
                     theme.glassBorder
                 },
-                shape = RoundedCornerShape(28.dp)
+                shape = composerShape
             )
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        val composerActionModifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(theme.cardAlt)
-            .border(1.dp, theme.glassBorder, CircleShape)
-
-        // Quick Mode Toggle Badge inside composer
-        Box(
-            modifier = composerActionModifier.clickable(onClick = onToggleQuickMode),
-            contentAlignment = Alignment.Center
-        ) {
-            val modeIcon = when {
-                isAutoMode -> AeginIconType.BOLT
-                isLocalMode -> AeginIconType.DEVICE
-                isCloudMode && cloudProviderIsSelfHosted -> AeginIconType.SELF_HOSTED
-                isCloudMode -> AeginIconType.CLOUD
-                else -> AeginIconType.SETTINGS
+        // Attached files chips row (shown when one or more device/vault files are attached)
+        if (attachedFiles.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                attachedFiles.forEach { (label, path) ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(theme.cardAlt)
+                            .border(1.dp, theme.cyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.FILE,
+                            tint = theme.cyan,
+                            size = 13.dp,
+                            strokeWidth = 1.6.dp
+                        )
+                        Text(
+                            text = label,
+                            color = theme.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 160.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .clickable { onRemoveAttachedFile(path) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "×",
+                                color = theme.subText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
-            AeginVectorIcon(
-                type = modeIcon,
-                tint = theme.text,
-                size = 16.dp,
-                strokeWidth = 1.8.dp
-            )
         }
 
-        Spacer(modifier = Modifier.width(6.dp))
-
-        // Quick "+" button to select and insert @file / @folder Vault reference
-        Box(
-            modifier = composerActionModifier.clickable(enabled = !isThinking, onClick = onOpenAttachVaultRef),
-            contentAlignment = Alignment.Center
-        ) {
-            AeginVectorIcon(
-                type = AeginIconType.PLUS,
-                tint = if (isThinking) theme.subText.copy(alpha = 0.45f) else theme.text,
-                size = 16.dp,
-                strokeWidth = 1.9.dp
-            )
-        }
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        // Zero-Trust Password Vault Credential Input Button
-        Box(
-            modifier = composerActionModifier.clickable(onClick = onOpenCredentialVault),
-            contentAlignment = Alignment.Center
-        ) {
-            AeginVectorIcon(
-                type = AeginIconType.KEY,
-                tint = theme.text,
-                size = 16.dp,
-                strokeWidth = 1.8.dp
-            )
-        }
-
+        // Unified expanding multi-line input field (grows naturally from 1 to 6 lines)
+        val clampedSelection = TextRange(
+            promptSelection.start.coerceIn(0, prompt.length),
+            promptSelection.end.coerceIn(0, prompt.length)
+        )
         OutlinedTextField(
-            value = prompt,
-            onValueChange = onPromptChange,
+            value = TextFieldValue(text = prompt, selection = clampedSelection),
+            onValueChange = { tfv -> onPromptFieldChange(tfv.text, tfv.selection) },
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
                 .onFocusChanged {
                     if (it.isFocused) onFocusInput()
                 },
@@ -4025,9 +4331,10 @@ private fun HomeFloatingComposerBar(
                     overflow = TextOverflow.Ellipsis
                 )
             },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { onSend() }),
+            singleLine = false,
+            minLines = 1,
+            maxLines = 6,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = theme.text,
                 unfocusedTextColor = theme.text,
@@ -4038,42 +4345,238 @@ private fun HomeFloatingComposerBar(
             )
         )
 
-        val canSend = prompt.isNotBlank() && !isThinking
-        Box(
+        // Bottom toolbar row: mode/attach/key on left, line-art mic & send on right
+        Row(
             modifier = Modifier
-                .size(40.dp)
+                .fillMaxWidth()
+                .padding(top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            val composerActionModifier = Modifier
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(
-                    when {
-                        isThinking -> Brush.linearGradient(listOf(theme.danger, theme.danger.copy(alpha = 0.85f)))
-                        canSend -> if (isLocalMode) resolvedTheme.pillButton.primaryEnabledBrush else theme.cloudGradient
-                        else -> Brush.linearGradient(
-                            listOf(
-                                theme.surfaceElevated,
-                                theme.surfaceElevated
-                            )
+                .background(theme.cardAlt)
+                .border(1.dp, theme.glassBorder, CircleShape)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Quick Mode Toggle Badge
+                Box(
+                    modifier = composerActionModifier.clickable(onClick = onToggleQuickMode),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val modeIcon = when {
+                        isAutoMode -> AeginIconType.BOLT
+                        isLocalMode -> AeginIconType.DEVICE
+                        isCloudMode && cloudProviderIsSelfHosted -> AeginIconType.SELF_HOSTED
+                        isCloudMode -> AeginIconType.CLOUD
+                        else -> AeginIconType.SETTINGS
+                    }
+                    AeginVectorIcon(
+                        type = modeIcon,
+                        tint = theme.text,
+                        size = 15.dp,
+                        strokeWidth = 1.7.dp
+                    )
+                }
+
+                // Universal "+" attach menu: Device File (any type) or Knowledge Vault reference
+                Box {
+                    Box(
+                        modifier = composerActionModifier.clickable(enabled = !isThinking) {
+                            showAttachMenu = true
+                        },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.PLUS,
+                            tint = if (isThinking) theme.subText.copy(alpha = 0.45f) else theme.text,
+                            size = 15.dp,
+                            strokeWidth = 1.8.dp
                         )
                     }
-                )
-                .clickable(
-                    enabled = isThinking || canSend,
-                    onClick = { if (isThinking) onStop() else onSend() }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isThinking) {
+
+                    DropdownMenu(
+                        expanded = showAttachMenu,
+                        onDismissRequest = { showAttachMenu = false },
+                        modifier = Modifier.background(theme.surfaceElevated)
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AeginVectorIcon(
+                                        type = AeginIconType.FILE,
+                                        tint = theme.cyan,
+                                        size = 16.dp,
+                                        strokeWidth = 1.7.dp
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Attach File from Device",
+                                            color = theme.text,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Image, PDF, Audio, CSV, Docs…",
+                                            color = theme.subText,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                showAttachMenu = false
+                                onAttachDeviceFile()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AeginVectorIcon(
+                                        type = AeginIconType.VAULT,
+                                        tint = theme.primary,
+                                        size = 16.dp,
+                                        strokeWidth = 1.7.dp
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Reference from Knowledge Vault",
+                                            color = theme.text,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Pick existing Vault files or folders",
+                                            color = theme.subText,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                showAttachMenu = false
+                                onOpenAttachVaultRef()
+                            }
+                        )
+                    }
+                }
+
+                // Zero-Trust Password Vault Credential Input Button
+                Box(
+                    modifier = composerActionModifier.clickable(onClick = onOpenCredentialVault),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AeginVectorIcon(
+                        type = AeginIconType.KEY,
+                        tint = theme.text,
+                        size = 15.dp,
+                        strokeWidth = 1.7.dp
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isVoiceSupported && !isThinking) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isVoiceListening -> theme.danger
+                                    isVoiceTranscribing -> theme.cyan.copy(alpha = 0.25f)
+                                    else -> theme.cardAlt
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                if (isVoiceListening) theme.danger else theme.glassBorder,
+                                CircleShape
+                            )
+                            .clickable(enabled = !isVoiceTranscribing, onClick = onToggleVoice),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            isVoiceListening -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color.White)
+                                )
+                            }
+                            isVoiceTranscribing -> {
+                                Text(
+                                    text = "…",
+                                    color = theme.text,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            else -> {
+                                AeginVectorIcon(
+                                    type = AeginIconType.MIC,
+                                    tint = theme.text,
+                                    size = 15.dp,
+                                    strokeWidth = 1.7.dp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val canSend = (prompt.isNotBlank() || attachedFiles.isNotEmpty() || isVoiceListening) &&
+                    !isThinking && !isVoiceTranscribing
                 Box(
                     modifier = Modifier
-                        .size(12.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color.White)
-                )
-            } else {
-                AeginVectorIcon(
-                    type = AeginIconType.SEND,
-                    tint = if (canSend) resolvedTheme.pillButton.primaryEnabledText else theme.subText,
-                    size = 18.dp
-                )
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isThinking -> Brush.linearGradient(listOf(theme.danger, theme.danger.copy(alpha = 0.85f)))
+                                canSend -> if (isLocalMode) resolvedTheme.pillButton.primaryEnabledBrush else theme.cloudGradient
+                                else -> Brush.linearGradient(
+                                    listOf(
+                                        theme.surfaceElevated,
+                                        theme.surfaceElevated
+                                    )
+                                )
+                            }
+                        )
+                        .clickable(
+                            enabled = isThinking || canSend,
+                            onClick = { if (isThinking) onStop() else onSend() }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isThinking) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(RoundedCornerShape(2.5.dp))
+                                .background(Color.White)
+                        )
+                    } else {
+                        AeginVectorIcon(
+                            type = AeginIconType.SEND,
+                            tint = if (canSend) resolvedTheme.pillButton.primaryEnabledText else theme.subText,
+                            size = 16.dp
+                        )
+                    }
+                }
             }
         }
     }

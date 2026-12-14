@@ -444,6 +444,20 @@ object HtmlParser {
             return true to TakeoverReason.CAPTCHA_DETECTED
         }
 
+        val blockPagePhrases = listOf(
+            "request blocked",
+            "sorry, you have been blocked",
+            "you have been blocked",
+            "access denied",
+            "additional verification required",
+            "enable javascript and cookies to continue"
+        )
+        if ((isShortOrInterstitial || isChallengeHttpStatus) &&
+            blockPagePhrases.any { lowerContent.contains(it) || lowerTitle.contains(it) }
+        ) {
+            return true to TakeoverReason.CAPTCHA_DETECTED
+        }
+
         // Widget markers in script-stripped HTML ONLY count as a blocking challenge when the page
         // is actually an interstitial/short gate or returned a bot-block HTTP status (403/429/503/202).
         // Normal rich pages (e.g. weather.com) embed invisible reCAPTCHA/Turnstile scripts or footers

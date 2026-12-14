@@ -670,8 +670,23 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 return
             }
 
-            val workerSelection = when (executionTarget) {
-                "local" -> {
+            val explicitPreferredProvider = (initialTaskDef["preferredProvider"] as? String)?.trim().orEmpty()
+            val workerSelection = when {
+                explicitPreferredProvider.isNotEmpty() -> {
+                    val p = factory?.getProvider(explicitPreferredProvider)
+                    if (p != null) {
+                        LlmProviderFactory.ProviderSelectionResult(
+                            provider = p,
+                            providerName = p.getName(),
+                            isAutoMode = false,
+                            isCapable = true,
+                            intentCategory = assessment.taskCategory
+                        )
+                    } else {
+                        factory?.resolveWorkerProviderForIntent(assessment.taskCategory)
+                    }
+                }
+                executionTarget == "local" -> {
                     val p = factory?.getProvider("On-Device Model")
                     LlmProviderFactory.ProviderSelectionResult(
                         provider = p,
@@ -681,7 +696,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                         intentCategory = assessment.taskCategory
                     )
                 }
-                "cloud" -> {
+                executionTarget == "cloud" -> {
                     val configuredCloud = factory?.getConfiguredCloudProvider()
                     val p = configuredCloud?.let { factory.getProvider(it) }
                     if (p == null) {
@@ -1255,7 +1270,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         replyChannel: String = "",
         replyTarget: String = "",
         tenantId: String = "",
-        userId: String = ""
+        userId: String = "",
+        preferredProvider: String = "",
+        spaceId: String = ""
     ): String {
         val fs = PlatformFileSystem()
         val tasksDir = resolveTasksDir()
@@ -1421,7 +1438,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         replyChannel: String = "",
         replyTarget: String = "",
         tenantId: String = "",
-        userId: String = ""
+        userId: String = "",
+        preferredProvider: String = "",
+        spaceId: String = ""
     ): String {
         if (subtasks.isEmpty()) {
             return JsonUtil.toJsonString(mapOf("error" to "At least one subtask is required."))
@@ -1467,6 +1486,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 persistedDef["batchId"] = batchId
                 persistedDef["parentGoal"] = resolvedGoal
                 persistedDef["taskType"] = "PARALLEL_SUBTASK"
+                if (preferredProvider.isNotBlank()) {
+                    persistedDef["preferredProvider"] = preferredProvider.trim()
+                }
                 fs.writeText(filePath, JsonUtil.toPrettyJsonString(persistedDef), append = false)
             }
 
@@ -1498,7 +1520,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             userId = userId.trim(),
             replyChannel = replyChannel.trim(),
             replyTarget = replyTarget.trim(),
-            traceId = traceId
+            traceId = traceId,
+            preferredProvider = preferredProvider.trim(),
+            spaceId = spaceId.trim().ifBlank { AgentSession.DEFAULT_SPACE_ID }
         )
 
         parallelBatchLock.withLock {
@@ -1714,7 +1738,12 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             }
 
             val composedResponse = composeParallelBatchResponse(batch, subtasksSnapshot)
-            val primaryAttachment = subtasksSnapshot.firstNotNullOfOrNull { it.toolAttachment }
+            val primaryAttachment = subtasksSnapshot
+                .mapNotNull { it.toolAttachment }
+                .firstOrNull { att ->
+                    val toolName = att["tool"]?.toString().orEmpty()
+                    subtasksSnapshot.size == 1 || !toolName.equals("virtual_browser", ignoreCase = true)
+                }
 
             parallelBatchLock.withLock {
                 batch.status = finalBatchStatus
@@ -1732,6 +1761,34 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 "PARALLEL_BATCH_$finalBatchStatus",
                 "Parallel batch [${batch.batchId}] (${batch.goal}) finished: $completedCount/${subtasksSnapshot.size} completed, $failedCount failed, $killedCount killed."
             )
+            // Persist the composed final response into the originating chat space session so
+            // space history rehydration and follow-up turns preserve the aggregated answer.
+            try {
+                val targetSpaceId = batch.spaceId.ifBlank { AgentSession.DEFAULT_SPACE_ID }
+                val orch = resolveOrchestration()
+                val sessionMgr = try {
+                    val p = context?.getProxy("AgentSessionManager")
+                    (p?.getInstance() as? AgentSessionManager) ?: p as? AgentSessionManager
+                } catch (_: Exception) {
+                    null
+                }
+                val originSession = orch?.getOrCreateSpaceSession(
+                    spaceId = targetSpaceId,
+                    spaceName = AgentSession.displayNameForSpace(targetSpaceId, null)
+                )
+                if (originSession != null) {
+                    val persistedText = buildString {
+                        val icon = if (notificationStatus == "COMPLETED") "✅" else "❌"
+                        appendLine("$icon Parallel Tasks Completed: ${batch.goal}")
+                        appendLine()
+                        append(composedResponse.take(8000))
+                    }.trim()
+                    originSession.addMessage(ReveilaMessage.assistant(persistedText, spaceId = targetSpaceId))
+                    sessionMgr?.saveSession(originSession.sessionId, originSession)
+                }
+            } catch (e: Exception) {
+                logger.warning("Could not persist aggregated batch [${batch.batchId}] into chat space: ${e.message}")
+            }
             emitTaskNotification(
                 taskId = batch.batchId,
                 title = batch.goal,
@@ -1796,12 +1853,19 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 )
             }
             try {
-                val resp = fabric.askAgent(synthesisPrompt, "batch-${batch.batchId}", null)
-                val synthesized = fabric.interpretAiResponse(resp).trim()
+                val resp = fabric.askAgent(
+                    synthesisPrompt,
+                    AgentSession.TASKS_SPACE_ID,
+                    batch.preferredProvider.ifBlank { null }
+                )
+                val synthesized = (resp["answer"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (resp["response"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: runCatching { fabric.interpretAiResponse(resp).trim() }.getOrDefault("")
                 if (synthesized.isNotBlank() &&
                     !synthesized.contains("Failed to get response from LLM") &&
                     !synthesized.contains("LLM Invocation Failure") &&
-                    !synthesized.contains("No LLM provider")
+                    !synthesized.contains("No LLM provider") &&
+                    !synthesized.contains("IllegalStateException")
                 ) {
                     return synthesized
                 }
@@ -3556,6 +3620,11 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             existing["thresholds"] = existingThresholds
             existing["alertThreshold"] = alertVal
 
+            val incomingToolApproval = incoming["toolApprovalLevel"]?.toString()
+            if (!incomingToolApproval.isNullOrBlank()) {
+                existing["toolApprovalLevel"] = com.reveila.safety.GovernancePolicy.normalizeToolApprovalLevel(incomingToolApproval)
+            }
+
             // Update audit log retention days
             val incomingRetention = incoming["dataRetention"] as? Map<*, *>
             val retentionDays = (incomingRetention?.get("auditLogRetentionDays") ?: incoming["auditLogRetentionDays"])
@@ -3612,6 +3681,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             linkedMapOf(
                 "policyName" to def.policyName,
                 "version" to def.version,
+                "toolApprovalLevel" to def.toolApprovalLevel,
                 "restrictedKeywords" to def.restrictedKeywords,
                 "alertThreshold" to def.alertThreshold,
                 "promptInjectionPatterns" to def.promptInjectionPatterns,

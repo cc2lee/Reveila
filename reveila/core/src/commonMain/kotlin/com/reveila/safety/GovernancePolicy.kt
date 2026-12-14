@@ -32,7 +32,8 @@ data class GovernancePolicy(
     val overwatchGateEnabled: Boolean = true,
     val oversightTokenRequired: Boolean = true,
     val killSwitchActive: Boolean = false,
-    val allowedOverwatchRoles: List<String> = listOf("ciso", "security-admin", "overwatch-operator")
+    val allowedOverwatchRoles: List<String> = listOf("ciso", "security-admin", "overwatch-operator"),
+    val toolApprovalLevel: String = TOOL_APPROVAL_STRICT
 ) {
 
     data class PromptEvaluation(
@@ -328,6 +329,8 @@ data class GovernancePolicy(
             val killSwitch = overwatch?.get("killSwitchActive") as? Boolean ?: false
             val overwatchRoles = (overwatch?.get("allowedRoles") as? List<*>)?.mapNotNull { it?.toString() }
                 ?: listOf("ciso", "security-admin", "overwatch-operator")
+            val rawToolApproval = (map["toolApprovalLevel"] ?: thresholds?.get("toolApprovalLevel"))?.toString()
+            val toolApprovalLevel = normalizeToolApprovalLevel(rawToolApproval)
 
             return GovernancePolicy(
                 policyName = policyName,
@@ -351,8 +354,21 @@ data class GovernancePolicy(
                 overwatchGateEnabled = overwatchEnabled,
                 oversightTokenRequired = reqOversightToken,
                 killSwitchActive = killSwitch,
-                allowedOverwatchRoles = overwatchRoles
+                allowedOverwatchRoles = overwatchRoles,
+                toolApprovalLevel = toolApprovalLevel
             )
+        }
+
+        const val TOOL_APPROVAL_STRICT = "STRICT"
+        const val TOOL_APPROVAL_BALANCED = "BALANCED"
+        const val TOOL_APPROVAL_HIGH_RISK_ONLY = "HIGH_RISK_ONLY"
+        const val TOOL_APPROVAL_AUTONOMOUS = "AUTONOMOUS"
+
+        fun normalizeToolApprovalLevel(raw: String?): String = when (raw?.trim()?.uppercase()) {
+            TOOL_APPROVAL_BALANCED -> TOOL_APPROVAL_BALANCED
+            TOOL_APPROVAL_HIGH_RISK_ONLY, "DANGEROUS_ONLY", "CRITICAL_ONLY" -> TOOL_APPROVAL_HIGH_RISK_ONLY
+            TOOL_APPROVAL_AUTONOMOUS, "NONE", "AUTO" -> TOOL_APPROVAL_AUTONOMOUS
+            else -> TOOL_APPROVAL_STRICT
         }
     }
 }

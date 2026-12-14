@@ -81,3 +81,50 @@ target_link_libraries(llama_jni PRIVATE
     android
     log
 )
+
+# 4. Optional on-device whisper.cpp JNI bridge (shares ggml target from llama.cpp)
+set(DEFAULT_WHISPER_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../whisper.cpp")
+if(NOT EXISTS "${DEFAULT_WHISPER_CPP_DIR}/include/whisper.h")
+    if(EXISTS "C:/IDE/Projects/whisper.cpp/include/whisper.h")
+        set(DEFAULT_WHISPER_CPP_DIR "C:/IDE/Projects/whisper.cpp")
+    elseif(EXISTS "C:/DEV/whisper.cpp/include/whisper.h")
+        set(DEFAULT_WHISPER_CPP_DIR "C:/DEV/whisper.cpp")
+    endif()
+endif()
+set(WHISPER_CPP_DIR "${DEFAULT_WHISPER_CPP_DIR}" CACHE PATH "Path to local whisper.cpp repository" FORCE)
+file(TO_CMAKE_PATH "${WHISPER_CPP_DIR}" WHISPER_CPP_DIR)
+
+if(EXISTS "${WHISPER_CPP_DIR}/src/whisper.cpp")
+    message(STATUS "Building whisper_jni from ${WHISPER_CPP_DIR}")
+    set(WHISPER_SOURCES
+        whisper_jni.cpp
+        "${WHISPER_CPP_DIR}/src/whisper.cpp"
+    )
+    if(EXISTS "${WHISPER_CPP_DIR}/src/aneforge/whisper-aneforge.cpp")
+        list(APPEND WHISPER_SOURCES "${WHISPER_CPP_DIR}/src/aneforge/whisper-aneforge.cpp")
+    endif()
+
+    add_library(whisper_jni SHARED ${WHISPER_SOURCES})
+    target_include_directories(whisper_jni PRIVATE
+        "${WHISPER_CPP_DIR}/include"
+        "${WHISPER_CPP_DIR}/src"
+        "${LLAMA_CPP_DIR}/ggml/include"
+    )
+    target_compile_definitions(whisper_jni PRIVATE
+        WHISPER_VERSION="1.7.4"
+    )
+    target_compile_options(whisper_jni PRIVATE
+        -O3
+        -fvisibility=hidden
+    )
+    target_link_options(whisper_jni PRIVATE
+        "-Wl,-z,max-page-size=16384"
+    )
+    target_link_libraries(whisper_jni PRIVATE
+        ggml
+        android
+        log
+    )
+else()
+    message(STATUS "whisper.cpp not found at ${WHISPER_CPP_DIR}; skipping whisper_jni build.")
+endif()

@@ -1,6 +1,7 @@
 package com.reveila.ai
 
 import com.reveila.error.SecurityException
+import com.reveila.safety.GovernancePolicy
 import com.reveila.safety.MetadataRegistry
 import com.reveila.safety.SecretManager
 import com.reveila.safety.SecurityPerimeter
@@ -63,7 +64,8 @@ class ReveilaToolCoordinator(
     private val discoveryDefaultLimitProvider: () -> Int = { 5 },
     private val tenantIdProvider: () -> String = { AgentInstruction.DEFAULT_TENANT_ID },
     private val auditLogger: (action: String, details: String) -> Unit = { _, _ -> },
-    private val httpEngineProvider: () -> PlatformHttpEngine = { PlatformHttpEngine() }
+    private val httpEngineProvider: () -> PlatformHttpEngine = { PlatformHttpEngine() },
+    private val governancePolicyProvider: () -> GovernancePolicy = { GovernancePolicy.defaultPolicy() }
 ) {
     data class PendingToolExecution(
         val view: PendingToolAuthorizationView,
@@ -101,6 +103,7 @@ class ReveilaToolCoordinator(
     private var pausedBrowserContinuation: PausedBrowserContinuation? = null
     private var activeSessionContext: Pair<String, String> = "main-space" to "default-session"
     private var activeIdentityContext: Pair<String, String> = tenantIdProvider() to "local-user"
+    private var activePreferredProviderName: String? = null
     private val hydratedToolsBySession = mutableMapOf<String, MutableSet<String>>()
     private val customToolSchemas = mutableMapOf<String, Map<String, Any?>>()
 
@@ -154,6 +157,12 @@ class ReveilaToolCoordinator(
     fun hasPausedBrowserContinuation(): Boolean = lock.withLock {
         pausedBrowserContinuation != null
     }
+
+    fun getActiveSessionContext(): Pair<String, String> = activeSessionContext
+
+    fun getActiveIdentityContext(): Pair<String, String> = activeIdentityContext
+
+    fun getActivePreferredProviderName(): String? = activePreferredProviderName
 
     val passwordManager: PasswordManager = PasswordManager.createDefault(systemHome)
     val virtualBrowser: VirtualBrowser = VirtualBrowser().apply {
@@ -417,6 +426,7 @@ class ReveilaToolCoordinator(
             "generate_image", "create_image", "analyze_media", "analyze_image", "transcribe_audio", "analyze_video", "text_to_speech", "media_specialist" -> "multimodal_specialist"
             "plan", "workflow", "checklist", "multi_step", "workflow_checklist" -> "workflow_plan"
             "profile", "ask_user", "prompt_user", "user_info", "form_memory" -> "user_profile"
+            "discover_tools", "find_tools", "tool_discovery", "search_tools" -> "get_tools_for"
             else -> clean
         }
     }
@@ -714,6 +724,9 @@ class ReveilaToolCoordinator(
             session.get("_reply_target")?.toString()?.takeIf { it.isNotBlank() }?.let {
                 args["_replyTarget"] = it
             }
+            preferredProviderName?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                args["_preferredProviderName"] = it
+            }
         }
         val action = (args["action"] as? String)?.lowercase()?.trim() ?: inferDefaultAction(toolName, args)
 
@@ -731,14 +744,24 @@ class ReveilaToolCoordinator(
         }
 
         val scope = computeScope(toolName, action, args)
+        val typeScope = "$action:*"
         val readOnly = isReadOnlyAction(toolName, action)
+        val riskLevel = computeToolRiskLevel(toolName, action, args)
         val sm = secretManagerProvider()
         val traceId = session.parentTraceId ?: TraceContextHolder.getTraceId() ?: Uuid.randomUuid()
         activeSessionContext = session.spaceId to session.sessionId
         activeIdentityContext = tenantIdProvider() to actorId.ifBlank { "local-user" }
+        if (!preferredProviderName.isNullOrBlank()) {
+            activePreferredProviderName = preferredProviderName
+        }
 
         val credInfo = inspectMissingCredentials(toolName, action, args, sm)
-        val hasGrant = readOnly || (sm?.hasToolPermission(toolName, scope) == true)
+        val policyAutoAllowed = isAutoAllowedByApprovalLevel(riskLevel, governancePolicyProvider().toolApprovalLevel)
+        val hasGrant = readOnly ||
+            policyAutoAllowed ||
+            (sm?.hasToolPermission(toolName, scope) == true) ||
+            (sm?.hasToolPermission(toolName, typeScope) == true) ||
+            (sm?.hasToolPermission(toolName, "*") == true)
 
         if (requireInteractiveAuth && (!hasGrant || credInfo.missing)) {
             val requestId = "auth-${Uuid.randomUuid().take(10)}"
@@ -785,7 +808,7 @@ class ReveilaToolCoordinator(
                 title = title,
                 reason = reason,
                 commandPreview = preview,
-                riskLevel = if (toolName == "terminal" || action == "delete") "HIGH" else "MEDIUM",
+                riskLevel = riskLevel,
                 requiresCredentials = credInfo.missing,
                 credentialType = credInfo.type,
                 credentialDomain = credInfo.domain,
@@ -866,7 +889,14 @@ class ReveilaToolCoordinator(
         }
 
         val sm = secretManagerProvider()
-        if (normDecision == "APPROVE_ALWAYS" || normDecision == "ALWAYS") {
+        if (normDecision == "APPROVE_ALWAYS_TYPE") {
+            sm?.grantToolPermission(
+                toolName = pending.view.toolName,
+                scope = "${pending.view.action}:*",
+                persistent = true,
+                grantedBy = approverId
+            )
+        } else if (normDecision == "APPROVE_ALWAYS" || normDecision == "ALWAYS") {
             sm?.grantToolPermission(
                 toolName = pending.view.toolName,
                 scope = pending.view.scope,
@@ -1369,6 +1399,7 @@ class ReveilaToolCoordinator(
         "multimodal_specialist" -> true
         "workflow_plan" -> true
         "user_profile" -> true
+        "get_tools_for" -> true
         "http_client" -> action in setOf("get", "head")
         "tool_connector" -> action in setOf("list", "show", "all")
         "virtual_browser" -> action in setOf(
@@ -1382,6 +1413,40 @@ class ReveilaToolCoordinator(
         "secret_manager" -> action in setOf("list", "all", "has", "check", "exists", "list_permissions", "permissions")
         "password_manager" -> action in setOf("list", "all", "get", "find")
         else -> false
+    }
+
+    internal fun computeToolRiskLevel(toolName: String, action: String, args: Map<String, Any?>): String {
+        if (isReadOnlyAction(toolName, action)) return "LOW"
+        if (toolName == "terminal") {
+            val rawCmd = ((args["script"] ?: args["command"])?.toString() ?: "").lowercase()
+            val destructivePatterns = listOf(
+                "rm -rf", "rm -fr", "rmdir /s", "del /s", "del /f", "format ", "mkfs",
+                "shutdown", "reboot", "sudo ", "reg delete", "drop table", "drop database",
+                "kill -9", "remove-item", "clear-disk", "chmod 777", "dd if="
+            )
+            return if (destructivePatterns.any { rawCmd.contains(it) }) "CRITICAL" else "HIGH"
+        }
+        if (action in setOf("delete", "remove", "uninstall", "purge", "wipe") &&
+            toolName in setOf("secret_manager", "password_manager", "tool_connector")
+        ) {
+            return "CRITICAL"
+        }
+        if (toolName in setOf("secret_manager", "password_manager") ||
+            (toolName == "http_client" && action == "delete")
+        ) {
+            return "HIGH"
+        }
+        return "MEDIUM"
+    }
+
+    private fun isAutoAllowedByApprovalLevel(riskLevel: String, rawApprovalLevel: String): Boolean {
+        val level = GovernancePolicy.normalizeToolApprovalLevel(rawApprovalLevel)
+        return when (level) {
+            GovernancePolicy.TOOL_APPROVAL_AUTONOMOUS -> true
+            GovernancePolicy.TOOL_APPROVAL_HIGH_RISK_ONLY -> riskLevel != "CRITICAL"
+            GovernancePolicy.TOOL_APPROVAL_BALANCED -> riskLevel == "LOW" || riskLevel == "MEDIUM"
+            else -> riskLevel == "LOW"
+        }
     }
 
     private fun computeScope(toolName: String, action: String, args: Map<String, Any?>): String {
@@ -1615,6 +1680,11 @@ class ReveilaToolCoordinator(
                 "parameters" to mapOf("type" to "object"),
                 "toolPrefix" to mapOf("type" to "string")
             )
+            "get_tools_for" -> mapOf(
+                "task" to mapOf("type" to "string", "description" to "Short description of the capability or task you need a tool for (e.g. 'generate image', 'analyze csv')"),
+                "category" to mapOf("type" to "string"),
+                "limit" to mapOf("type" to "integer")
+            )
             "multimodal_specialist" -> mapOf(
                 "action" to mapOf("type" to "string"),
                 "capability" to mapOf("type" to "string"),
@@ -1633,10 +1703,14 @@ class ReveilaToolCoordinator(
                 "category" to mapOf("type" to "string")
             )
         }
+        val requiredFields = when (toolName) {
+            "get_tools_for" -> listOf("task")
+            else -> listOf("action")
+        }
         return mapOf(
             "type" to "object",
             "properties" to props,
-            "required" to listOf("action")
+            "required" to requiredFields
         )
     }
 }

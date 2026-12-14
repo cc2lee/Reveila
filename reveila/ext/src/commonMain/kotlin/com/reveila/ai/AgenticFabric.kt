@@ -226,7 +226,8 @@ open class AgenticFabric : SystemComponent() {
                     ?.toIntOrNull()?.coerceIn(1, 15) ?: 5
             },
             tenantIdProvider = { resolveTenantId() },
-            auditLogger = { action, details -> recordAuditLog(action, details) }
+            auditLogger = { action, details -> recordAuditLog(action, details) },
+            governancePolicyProvider = { governancePolicy }
         )
         coordinator.loadPersistedDynamicTools()
         coordinator.registerManifests(metadataRegistry)
@@ -244,6 +245,44 @@ open class AgenticFabric : SystemComponent() {
             llmFactoryProvider = { llmFactory },
             auditLogger = { action, details -> recordAuditLog(action, details) }
         ).also { multimodalOrchestrator = it }
+    }
+
+    open fun getMultimodalSpecialistsJson(): String {
+        return JsonUtil.toJsonString(
+            mapOf("specialists" to getMultimodalOrchestrator().describeConfiguredSpecialists())
+        )
+    }
+
+    open fun transcribeAudioFileJson(filePath: String): String {
+        val cleanPath = filePath.trim()
+        if (cleanPath.isEmpty()) {
+            return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "Audio file path is required."))
+        }
+        val mime = when {
+            cleanPath.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
+            cleanPath.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
+            cleanPath.endsWith(".ogg", ignoreCase = true) -> "audio/ogg"
+            else -> "audio/wav"
+        }
+        val attachment = MediaAttachment(
+            modality = MediaModality.AUDIO,
+            mimeType = mime,
+            filePath = cleanPath,
+            fileName = cleanPath.replace('\\', '/').substringAfterLast('/')
+        )
+        val res = getMultimodalOrchestrator().invokeSpecialist(
+            capability = ModelCapability.AUDIO_INPUT,
+            prompt = "Transcribe this spoken message verbatim with proper capitalization and punctuation. Return only the transcript.",
+            attachments = listOf(attachment)
+        )
+        return JsonUtil.toJsonString(
+            linkedMapOf(
+                "ok" to res.ok,
+                "provider" to res.providerName,
+                "transcript" to res.textOutput.trim(),
+                "error" to (res.error ?: "")
+            )
+        )
     }
 
     /**
@@ -464,9 +503,11 @@ open class AgenticFabric : SystemComponent() {
 
         val pinnedRaw = props?.getProperty(Constants.AI_TOOLS_CORE_PINNED, Constants.DEFAULT_CORE_PINNED_TOOLS)
             ?: Constants.DEFAULT_CORE_PINNED_TOOLS
-        val allowedNames = pinnedRaw.split(',')
+        val combinedPinned = "$pinnedRaw,${Constants.DEFAULT_CORE_PINNED_TOOLS}"
+        val allowedNames = combinedPinned.split(',')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+            .map { name -> toolCoordinator?.normalizeToolName(name) ?: name }
             .toMutableSet()
 
         allowedNames.add(com.reveila.tools.discovery.ToolDiscoveryTool.TOOL_NAME)
@@ -726,13 +767,13 @@ open class AgenticFabric : SystemComponent() {
                 )
             }
         }
+        val rawWorker = unwrapProvider(workerSel?.provider ?: llmFactory?.getActiveProvider())
         if (session != null) {
-            enforceSlidingWindow(session)
+            enforceSlidingWindow(session, preferredProviderName = workerSel?.provider?.getName())
         }
 
         val ragSnippets = searchKnowledgeVault(cleanIntent)
         val activeSpaceName = session?.spaceName?.takeIf { it.isNotBlank() } ?: AgentSession.DEFAULT_SPACE_NAME
-        val rawWorker = unwrapProvider(workerSel?.provider ?: llmFactory?.getActiveProvider())
         val activeModel = (rawWorker as? BaseLlmProvider)?.model
             ?.takeIf { it.isNotBlank() }
             ?: context?.properties?.getProperty("ai.llm.model.name")?.takeIf { it.isNotBlank() }
@@ -923,7 +964,66 @@ open class AgenticFabric : SystemComponent() {
             prettyAnswer = "${e::class.simpleName ?: "Exception"}$errMsg\n\nOriginal AI response: $jsonResponse"
         }
 
-        return stripRawBrowserSnapshot(prettyAnswer)
+        return stripInternalProtocolEnvelopes(stripRawBrowserSnapshot(prettyAnswer))
+    }
+
+    internal fun stripInternalProtocolEnvelopes(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return trimmed
+
+        var fallbackResultFromEnvelope: String? = null
+
+        fun extractEnvelopeResultIfInternal(jsonCandidate: String): Pair<Boolean, String?> {
+            val clean = jsonCandidate.trim()
+            if (!clean.startsWith("{") || !clean.endsWith("}")) return false to null
+            val parsed = runCatching { JsonUtil.parseJsonStringToMap(clean) }.getOrNull() ?: return false to null
+            val hasStatus = parsed["status"]?.toString()?.uppercase() in setOf(
+                "COMPLETED", "TOOL CALL", "TOOL_CALL", "ESCALATE", "FAILED", "INSUFFICIENT CONTEXT", "INSUFFICIENT_CONTEXT"
+            )
+            val hasProtocolMeta = parsed.containsKey("reasoning") ||
+                parsed.containsKey("confidence-score") ||
+                parsed.containsKey("confidence_score") ||
+                parsed.containsKey("tool_calls")
+            if (!hasStatus || !hasProtocolMeta) return false to null
+            val extracted = parsed["result"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                ?: parsed["reasoning"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+            return true to extracted
+        }
+
+        // 1. If the entire response is a bare internal protocol JSON object, unwrap its result directly
+        val (wholeIsEnv, wholeExtracted) = extractEnvelopeResultIfInternal(trimmed)
+        if (wholeIsEnv && !wholeExtracted.isNullOrBlank()) {
+            return stripInternalProtocolEnvelopes(wholeExtracted)
+        }
+
+        // 2. Strip any fenced ```json ... ``` or ``` ... ``` blocks that are internal Reveila protocol envelopes
+        val fencedRegex = Regex("```(?:json)?\\s*(\\{[\\s\\S]*?\\})\\s*```", RegexOption.IGNORE_CASE)
+        var cleaned = fencedRegex.replace(trimmed) { match ->
+            val (isEnv, extracted) = extractEnvelopeResultIfInternal(match.groupValues[1])
+            if (isEnv) {
+                if (fallbackResultFromEnvelope.isNullOrBlank() && !extracted.isNullOrBlank()) {
+                    fallbackResultFromEnvelope = extracted
+                }
+                ""
+            } else {
+                match.value
+            }
+        }.trim()
+
+        // 3. Strip a trailing bare internal protocol JSON object appended after prose
+        val lastBraceStart = cleaned.lastIndexOf("\n{")
+        if (lastBraceStart >= 0 && cleaned.endsWith("}")) {
+            val tail = cleaned.substring(lastBraceStart).trim()
+            val (isEnv, extracted) = extractEnvelopeResultIfInternal(tail)
+            if (isEnv) {
+                if (fallbackResultFromEnvelope.isNullOrBlank() && !extracted.isNullOrBlank()) {
+                    fallbackResultFromEnvelope = extracted
+                }
+                cleaned = cleaned.substring(0, lastBraceStart).trim()
+            }
+        }
+
+        return cleaned.ifBlank { fallbackResultFromEnvelope?.trim().orEmpty() }.ifBlank { trimmed }
     }
 
     private fun stripRawBrowserSnapshot(text: String): String {
@@ -1279,8 +1379,9 @@ open class AgenticFabric : SystemComponent() {
         var intentBuffer = initialIntentBuffer
         val browserUpdatedBefore = ToolActivityHub.getSnapshot().browser.updatedAtMs
         var browserUsedInLoop = false
+        var nonBrowserToolsUsedInLoop = false
         // 3. The Robust Agentic AI Loop
-        enforceSlidingWindow(session)
+        enforceSlidingWindow(session, effectivePreferredProvider)
         // If this is a brand-new user message (not a resume from HITL/browser takeover),
         // clear any stale unfinished workflow from a previous abandoned turn so its old goal
         // never bleeds into the new request.
@@ -1465,7 +1566,7 @@ open class AgenticFabric : SystemComponent() {
                 flightRecorder?.recordStep(dummyPlugin, "task_completed", jsonResponse.filterValues { it != null }.mapValues { it.value as Any })
                 val browserSnap = ToolActivityHub.getSnapshot().browser
                 val enrichedResponse = jsonResponse.toMutableMap()
-                if ((browserUsedInLoop || browserSnap.updatedAtMs > browserUpdatedBefore) && browserSnap.url.isNotBlank()) {
+                if (!nonBrowserToolsUsedInLoop && (browserUsedInLoop || browserSnap.updatedAtMs > browserUpdatedBefore) && browserSnap.url.isNotBlank()) {
                     val isSynthesizedFeed = browserSnap.rawHtml.contains("<!-- reveila-feed-html -->", ignoreCase = true)
                     val attachmentMap = mapOf(
                         "tool" to "virtual_browser",
@@ -1479,25 +1580,25 @@ open class AgenticFabric : SystemComponent() {
                     enrichedResponse["toolAttachment"] = attachmentMap
                     attachToolMetadataToLastAssistantMessage(session, enrichedResponse, attachmentMap)
                 }
-                enforceSlidingWindow(session)
+                enforceSlidingWindow(session, effectivePreferredProvider)
                 sessionManager?.saveSession(session.sessionId, session)
                 return enrichedResponse
             } else if (status.equals(Constants.AI_STATUS_INSUFFICIENT_CONTEXT, ignoreCase = true)) {
                 recordAuditLog("INSUFFICIENT_CONTEXT", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "insufficient_context", mapOf("reason" to reasoning))
-                enforceSlidingWindow(session)
+                enforceSlidingWindow(session, effectivePreferredProvider)
                 sessionManager?.saveSession(session.sessionId, session)
                 return jsonResponse
             } else if (status.equals(Constants.AI_STATUS_ESCALATE, ignoreCase = true)) {
                 recordAuditLog("ESCALATED", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "escalated_hitl", mapOf("reason" to reasoning))
-                enforceSlidingWindow(session)
+                enforceSlidingWindow(session, effectivePreferredProvider)
                 sessionManager?.saveSession(session.sessionId, session)
                 return jsonResponse
             } else if (status.equals(Constants.AI_STATUS_FAILED, ignoreCase = true)) {
                 recordAuditLog("TASK_FAILED", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "task_failed", mapOf("reason" to reasoning))
-                enforceSlidingWindow(session)
+                enforceSlidingWindow(session, effectivePreferredProvider)
                 sessionManager?.saveSession(session.sessionId, session)
                 return jsonResponse
             } else if (status.equals(Constants.AI_STATUS_TOOL_CALL, ignoreCase = true)) {
@@ -1538,12 +1639,21 @@ open class AgenticFabric : SystemComponent() {
                                     ?: singleToolCall["plugin"]?.toString()
                                     ?: singleToolCall["method"]?.toString()
                                     ?: "tool"
+                                val normToolName = toolCoordinator?.normalizeToolName(label) ?: label.lowercase()
+                                if (normToolName !in setOf("virtual_browser", "workflow_plan", "get_tools_for")) {
+                                    nonBrowserToolsUsedInLoop = true
+                                }
                                 toolResults.append("\n- Tool: ").append(label)
                                     .append("\n  Result: ").append(result)
                             }
                         } else if (toolCallObj is Map<*, *>) {
                             @Suppress("UNCHECKED_CAST")
                             val singleToolCall = toolCallObj as Map<String, Any?>
+                            val singleLabel = toolCoordinator?.extractToolName(singleToolCall).orEmpty()
+                            val normSingleTool = toolCoordinator?.normalizeToolName(singleLabel) ?: singleLabel.lowercase()
+                            if (normSingleTool.isNotBlank() && normSingleTool !in setOf("virtual_browser", "workflow_plan", "get_tools_for")) {
+                                nonBrowserToolsUsedInLoop = true
+                            }
                             ToolActivityHub.updateInferenceStep(
                                 active = true,
                                 turnIndex = turn,
@@ -1962,12 +2072,29 @@ open class AgenticFabric : SystemComponent() {
     ): String {
         val coordinator = toolCoordinator
             ?: return JsonUtil.toJsonString(mapOf("resumed" to false, "answer" to ""))
-        val continuation = coordinator.consumePausedBrowserContinuation()
-            ?: return JsonUtil.toJsonString(mapOf("resumed" to false, "answer" to ""))
+        val paused = coordinator.consumePausedBrowserContinuation()
+        val (fallbackSpaceId, fallbackSessionId) = coordinator.getActiveSessionContext()
+        val (_, fallbackActorId) = coordinator.getActiveIdentityContext()
+        val browserSnap = ToolActivityHub.getSnapshot().browser
+
+        val continuation = paused ?: run {
+            if (browserSnap.url.isBlank()) {
+                return JsonUtil.toJsonString(mapOf("resumed" to false, "answer" to ""))
+            }
+            ReveilaToolCoordinator.PausedBrowserContinuation(
+                sessionId = fallbackSessionId,
+                spaceId = fallbackSpaceId,
+                actorId = fallbackActorId,
+                preferredProviderName = coordinator.getActivePreferredProviderName(),
+                traceId = Uuid.randomUuid(),
+                originalReasoning = "User manually took over the Live Browser, navigated/verified the page, and returned control to continue the current request.",
+                pausedAtUrl = browserSnap.url
+            )
+        }
 
         val session = orchestrationService?.getOrCreateSpaceSession(
             spaceId = continuation.spaceId,
-            spaceName = continuation.spaceId,
+            spaceName = AgentSession.displayNameForSpace(continuation.spaceId, null),
             preferredSessionId = continuation.sessionId
         ) ?: return JsonUtil.toJsonString(mapOf("resumed" to false, "answer" to ""))
 
@@ -1977,7 +2104,6 @@ open class AgenticFabric : SystemComponent() {
             note = "User returned control from Live Browser"
         )?.let { ToolActivityHub.updateWorkflowRun(it) }
 
-        val browserSnap = ToolActivityHub.getSnapshot().browser
         val pageSummary = buildString {
             append("The user has completed manual interaction in the Live Browser and returned control to you.\n")
             if (userNote.isNotBlank()) append("User note: $userNote\n")
@@ -2088,20 +2214,51 @@ open class AgenticFabric : SystemComponent() {
      * for the session's active Space when message limit is exceeded, replacing raw
      * pre-window turns in the database with the latest summary + recent turns.
      */
-    private fun enforceSlidingWindow(session: AgentSession) {
-        val worker = llmFactory?.getActiveProvider()
-        val isOnDevice = worker?.getName()?.contains("On-Device", ignoreCase = true) == true
-        val maxMsgs = if (isOnDevice) 6 else (orchestrationService?.getMaxMessages() ?: 20)
+    private fun isVisibleConversationTurn(msg: ReveilaMessage): Boolean {
+        if (msg.role != LlmRole.USER && msg.role != LlmRole.ASSISTANT) return false
+        val body = msg.content.trim()
+        if (body.startsWith("The AI has requested to call tools") ||
+            body.startsWith("Authorized tool execution finished with results:")
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private fun enforceSlidingWindow(
+        session: AgentSession,
+        preferredProviderName: String? = null
+    ) {
+        val preferredWorker = preferredProviderName
+            ?.takeIf { it.isNotBlank() }
+            ?.let { llmFactory?.getProvider(it) }
+        val worker = preferredWorker ?: llmFactory?.getActiveProvider()
+        val effectiveName = preferredProviderName?.takeIf { it.isNotBlank() } ?: worker?.getName().orEmpty()
+        val isOnDevice = effectiveName.contains("On-Device", ignoreCase = true)
+        val maxMsgs = if (isOnDevice) {
+            6
+        } else {
+            (orchestrationService?.getMaxMessages() ?: 50).coerceAtLeast(30)
+        }
         val spaceId = session.spaceId
         val messages = session.messagesForSpace(spaceId)
-        val conversationTurns = messages.filterNot {
-            AgentSession.isConversationSummaryMessage(it.role, it.content)
-        }
+        val visibleTurns = messages.filter { isVisibleConversationTurn(it) }
 
-        if (conversationTurns.size > maxMsgs) {
-            val keepCount = (maxMsgs / 2).coerceIn(2, 6)
-            val toSummarize = conversationTurns.dropLast(keepCount)
-            val recentTurns = conversationTurns.takeLast(keepCount)
+        if (visibleTurns.size > maxMsgs) {
+            val baseKeepCount = if (isOnDevice) {
+                (maxMsgs / 2).coerceIn(2, 6)
+            } else {
+                (maxMsgs / 2).coerceIn(12, 24)
+            }
+            var keepCount = baseKeepCount.coerceAtMost(visibleTurns.size)
+            if (!isOnDevice && keepCount < visibleTurns.size &&
+                visibleTurns[visibleTurns.size - keepCount].role == LlmRole.ASSISTANT &&
+                visibleTurns[visibleTurns.size - keepCount - 1].role == LlmRole.USER
+            ) {
+                keepCount += 1
+            }
+            val toSummarize = visibleTurns.dropLast(keepCount)
+            val recentTurns = visibleTurns.takeLast(keepCount)
             val priorSummary = messages.lastOrNull {
                 AgentSession.isConversationSummaryMessage(it.role, it.content)
             }?.let { AgentSession.extractConversationSummaryBody(it.content) }

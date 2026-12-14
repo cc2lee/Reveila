@@ -122,13 +122,20 @@ fun AeginRobotDogMascot(
     val theme = com.reveila.aegin.ui.theme.LocalAeginColors.current
     val isCorporateLogo = com.reveila.aegin.ui.theme.LocalAeginTheme.current.isCorporateLogoMascot
     val useVectorCompanion = !isCorporateLogo && !isEnterpriseEdition && state.species != AeginCompanionSpecies.CLASSIC_DOG
+    val videoClipKey = when {
+        isCorporateLogo || isEnterpriseEdition || useVectorCompanion || isCompactBadge -> null
+        state.isBusy -> "working"
+        phase == AeginMascotPhase.LISTENING_USER -> "listening"
+        phase == AeginMascotPhase.HAPPY_SUCCESS -> "happy"
+        else -> "idle"
+    }
     // Keep corporate logos steady; progressive mipmap pre-filtering + FilterQuality.Medium keeps
     // 3D raster mascots silky-smooth with zero moving-pixel shimmer on all DPIs.
-    val disableBitmapMotion = isCorporateLogo
-    val innerIconPadding = if (useVectorCompanion) {
-        (size.value * 0.06f).dp.coerceAtLeast(2.dp)
-    } else {
-        (size.value * 0.04f).dp.coerceAtLeast(1.5.dp)
+    val disableBitmapMotion = isCorporateLogo || videoClipKey != null
+    val innerIconPadding = when {
+        videoClipKey != null -> 0.dp
+        useVectorCompanion -> (size.value * 0.06f).dp.coerceAtLeast(2.dp)
+        else -> (size.value * 0.04f).dp.coerceAtLeast(1.5.dp)
     }
 
     // 2. Continuous activity loops — ONLY run while actively working (non-IDLE / non-OFFLINE).
@@ -399,11 +406,11 @@ fun AeginRobotDogMascot(
         else -> 0f
     }
 
-    val isFloating3dDog = floatingPopOut && !useVectorCompanion && !isCorporateLogo
-    val containerModifier = if (isFloating3dDog) {
-        modifier.size(size)
-    } else {
-        modifier
+    val isFloating3dDog = floatingPopOut && !useVectorCompanion && !isCorporateLogo && videoClipKey == null
+    val containerModifier = when {
+        isFloating3dDog -> modifier.size(size)
+        videoClipKey != null -> modifier.size(size)
+        else -> modifier
             .size(size)
             .clip(CircleShape)
             .background(theme.card)
@@ -427,6 +434,33 @@ fun AeginRobotDogMascot(
             val bobSpread = 1f + verticalBob * 0.08f
             val shadowShiftX = if (disableBitmapMotion) 0f else translationXPx * 0.42f
             val shadowShiftY = if (disableBitmapMotion) 0f else translationYPx * 0.20f
+
+            // 0. Slim, theme-adaptive ambient glow behind the circular 3D video mascot
+            if (videoClipKey != null) {
+                val glowCenter = Offset(w * 0.50f, h * 0.50f)
+                val glowRadius = w * 0.56f
+                val glowTint = if (theme.isDark) earGlowColor else Color(0xFF0284C7)
+                val glowPeak = when {
+                    state.isBusy && theme.isDark -> 0.40f
+                    state.isBusy -> 0.44f
+                    theme.isDark -> 0.22f
+                    else -> 0.28f
+                }
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to glowTint.copy(alpha = glowPeak),
+                            0.74f to glowTint.copy(alpha = glowPeak * 0.78f),
+                            0.88f to glowTint.copy(alpha = glowPeak * 0.32f),
+                            1.00f to Color.Transparent
+                        ),
+                        center = glowCenter,
+                        radius = glowRadius
+                    ),
+                    radius = glowRadius,
+                    center = glowCenter
+                )
+            }
 
             // 1. Subtle atmospheric backdrop (light theme mist only; dark theme stays clean without an oval patch)
             if (!isCorporateLogo && !theme.isDark) {
@@ -708,11 +742,12 @@ fun AeginRobotDogMascot(
                     label = "MonitorGazeCrossfade"
                 )
 
-                Crossfade(
-                    targetState = activePoseKey,
-                    animationSpec = tween(durationMillis = 220),
-                    label = "RobotDogPoseCrossfade"
-                ) { poseKey ->
+                val fallbackPngContent: @Composable () -> Unit = {
+                    Crossfade(
+                        targetState = activePoseKey,
+                        animationSpec = tween(durationMillis = 220),
+                        label = "RobotDogPoseCrossfade"
+                    ) { poseKey ->
                     if (poseKey == "typing") {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val side = minOf(this.size.width, this.size.height)
@@ -921,6 +956,25 @@ fun AeginRobotDogMascot(
                             )
                         }
                     }
+                    }
+                }
+
+                if (videoClipKey != null) {
+                    Crossfade(
+                        targetState = videoClipKey,
+                        animationSpec = tween(durationMillis = 280),
+                        label = "RobotDogVideoCrossfade"
+                    ) { targetClip ->
+                        PlatformMascotVideoLoop(
+                            clipKey = targetClip,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape),
+                            fallback = fallbackPngContent
+                        )
+                    }
+                } else {
+                    fallbackPngContent()
                 }
             }
         }

@@ -81,8 +81,16 @@ class AndroidLiveBrowserDriver(
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            settings.userAgentString =
-                "Mozilla/5.0 (Linux; Android 14; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            val nativeUa = try {
+                WebSettings.getDefaultUserAgent(appContext)
+                    .replace("; wv)", ")")
+                    .replace("Version/4.0 ", "")
+            } catch (_: Exception) {
+                settings.userAgentString
+            }
+            if (!nativeUa.isNullOrBlank()) {
+                settings.userAgentString = nativeUa
+            }
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(this, true)
