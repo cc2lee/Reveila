@@ -1309,19 +1309,24 @@ object AeginBridge {
         var current = text
         repeat(2) {
             val unfenced = stripJsonCodeFence(current)
-            if (!unfenced.startsWith("{") || !unfenced.endsWith("}")) return current
-            val parsed = try {
-                val obj = parsePossiblyNestedObject(json.parseToJsonElement(unfenced))
-                val hasProtocolKey = obj.containsKey("status") || obj.containsKey("confidence-score") || obj.containsKey("reasoning")
-                if (hasProtocolKey) {
-                    obj["result"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
-                        ?: obj["answer"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
-                } else {
+            if (!unfenced.startsWith("{")) return current
+            val parsed = if (unfenced.endsWith("}")) {
+                try {
+                    val obj = parsePossiblyNestedObject(json.parseToJsonElement(unfenced))
+                    val hasProtocolKey = obj.containsKey("status") || obj.containsKey("confidence-score") || obj.containsKey("reasoning")
+                    if (hasProtocolKey) {
+                        obj["result"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                            ?: obj["answer"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
                     null
                 }
-            } catch (_: Exception) {
+            } else {
                 null
-            }
+            } ?: extractMalformedProtocolEnvelopeResult(unfenced)
+
             if (parsed != null) {
                 current = parsed
             } else {
@@ -1329,6 +1334,64 @@ object AeginBridge {
             }
         }
         return current
+    }
+
+    /**
+     * Resilient fallback extractor when an LLM emits an internal Reveila protocol JSON envelope
+     * containing unescaped quotes (e.g. `"school assembly headlines"` inside `"result"`) or truncation
+     * that causes strict JSON parsing to fail.
+     */
+    internal fun extractMalformedProtocolEnvelopeResult(raw: String): String? {
+        val clean = raw.trim()
+        if (!clean.startsWith("{")) return null
+        val hasStatus = Regex("\"status\"\\s*:\\s*\"(?:COMPLETED|TOOL[ _]CALL|ESCALATE|FAILED|INSUFFICIENT[ _]CONTEXT)\"", RegexOption.IGNORE_CASE)
+            .containsMatchIn(clean)
+        val hasMeta = Regex("\"(?:reasoning|confidence[-_]score|tool[_-]calls?)\"\\s*:", RegexOption.IGNORE_CASE)
+            .containsMatchIn(clean)
+        if (!hasStatus || !hasMeta) return null
+
+        val startMatch = Regex("\"(?:result|answer)\"\\s*:\\s*\"", RegexOption.IGNORE_CASE).find(clean)
+            ?: Regex("\"reasoning\"\\s*:\\s*\"", RegexOption.IGNORE_CASE).find(clean)
+            ?: return null
+        val contentStart = startMatch.range.last + 1
+        if (contentStart >= clean.length) return null
+
+        val tail = clean.substring(contentStart)
+        val nextKeyMatch = Regex(
+            "\"\\s*,\\s*\"(?:confidence[-_]score|reasoning|status|tool[_-]calls?|toolAttachment|sessionId|errorCode|retryable)\"\\s*:",
+            RegexOption.IGNORE_CASE
+        ).find(tail)
+        val rawValue = when {
+            nextKeyMatch != null -> tail.substring(0, nextKeyMatch.range.first)
+            else -> {
+                val endMatch = Regex("\"\\s*\\}\\s*$").find(tail)
+                if (endMatch != null) tail.substring(0, endMatch.range.first) else tail.trimEnd('"', '}', ' ', '\n', '\r')
+            }
+        }
+        return unescapeJsonFragment(rawValue).trim().takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    private fun unescapeJsonFragment(fragment: String): String {
+        val sb = StringBuilder(fragment.length)
+        var i = 0
+        while (i < fragment.length) {
+            val ch = fragment[i]
+            if (ch == '\\' && i + 1 < fragment.length) {
+                when (val next = fragment[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    '"' -> { sb.append('"'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    '/' -> { sb.append('/'); i += 2 }
+                    else -> { sb.append(ch); sb.append(next); i += 2 }
+                }
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
     }
 
     private fun parseToolAttachment(element: JsonElement?): ChatToolAttachment? {

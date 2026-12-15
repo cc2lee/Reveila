@@ -47,4 +47,17 @@ class AeginBridgeRetryableErrorTest {
         assertTrue(AeginBridge.looksLikeConnectivityError("Request timed out after 60s"))
         assertFalse(AeginBridge.looksLikeConnectivityError("Here is the summary of your documents."))
     }
+
+    @Test
+    fun `parseAgentReplyWithAttachment unwraps malformed protocol envelope with unescaped internal quotes`() {
+        // Exact failure mode: LLM outputs unescaped quotes ("school assembly headlines") inside "result"
+        val malformed = """{"status":"COMPLETED","reasoning":"The search returned Google News RSS results.","result":"Here's a quick scan of headlines:\n\n**US**\n- Crash in north Denver\n\n**Caveat:** This feed skewed toward "school assembly headlines" and local roundups.","confidence-score":0.72}"""
+
+        val parsed = AeginBridge.parseAgentReplyWithAttachment(malformed)
+        assertFalse(parsed.text.startsWith("{"), "Raw JSON envelope must never escape to user")
+        assertFalse(parsed.text.contains("\"confidence-score\""), "Protocol metadata must be stripped")
+        assertTrue(parsed.text.contains("Here's a quick scan of headlines:"))
+        assertTrue(parsed.text.contains("\"school assembly headlines\""))
+        assertTrue(parsed.text.contains("\n\n**US**\n- Crash in north Denver"))
+    }
 }

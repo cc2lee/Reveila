@@ -982,21 +982,62 @@ open class AgenticFabric : SystemComponent() {
 
         var fallbackResultFromEnvelope: String? = null
 
+        fun extractMalformedEnvelopeResult(raw: String): String? {
+            val clean = raw.trim()
+            if (!clean.startsWith("{")) return null
+            val hasStatusKey = Regex("\"status\"\\s*:\\s*\"(?:COMPLETED|TOOL[ _]CALL|ESCALATE|FAILED|INSUFFICIENT[ _]CONTEXT)\"", RegexOption.IGNORE_CASE)
+                .containsMatchIn(clean)
+            val hasMetaKey = Regex("\"(?:reasoning|confidence[-_]score|tool[_-]calls?)\"\\s*:", RegexOption.IGNORE_CASE)
+                .containsMatchIn(clean)
+            if (!hasStatusKey || !hasMetaKey) return null
+
+            val resultStartMatch = Regex("\"result\"\\s*:\\s*\"", RegexOption.IGNORE_CASE).find(clean)
+                ?: Regex("\"reasoning\"\\s*:\\s*\"", RegexOption.IGNORE_CASE).find(clean)
+                ?: return null
+            val contentStart = resultStartMatch.range.last + 1
+            if (contentStart >= clean.length) return null
+
+            val tail = clean.substring(contentStart)
+            // Find the closing quote right before the next sibling protocol key, or the final closing `"}`
+            val nextKeyRegex = Regex(
+                "\"\\s*,\\s*\"(?:confidence[-_]score|reasoning|status|tool[_-]calls?|toolAttachment|sessionId|errorCode|retryable)\"\\s*:",
+                RegexOption.IGNORE_CASE
+            )
+            val nextKeyMatch = nextKeyRegex.find(tail)
+            val rawValue = when {
+                nextKeyMatch != null -> tail.substring(0, nextKeyMatch.range.first)
+                else -> {
+                    val endObjMatch = Regex("\"\\s*\\}\\s*$").find(tail)
+                    if (endObjMatch != null) tail.substring(0, endObjMatch.range.first) else tail.trimEnd('"', '}', ' ', '\n', '\r')
+                }
+            }
+            return unescapeJsonStringFragment(rawValue).trim().takeIf { it.isNotBlank() && it != "null" }
+        }
+
         fun extractEnvelopeResultIfInternal(jsonCandidate: String): Pair<Boolean, String?> {
             val clean = jsonCandidate.trim()
-            if (!clean.startsWith("{") || !clean.endsWith("}")) return false to null
-            val parsed = runCatching { JsonUtil.parseJsonStringToMap(clean) }.getOrNull() ?: return false to null
-            val hasStatus = parsed["status"]?.toString()?.uppercase() in setOf(
-                "COMPLETED", "TOOL CALL", "TOOL_CALL", "ESCALATE", "FAILED", "INSUFFICIENT CONTEXT", "INSUFFICIENT_CONTEXT"
-            )
-            val hasProtocolMeta = parsed.containsKey("reasoning") ||
-                parsed.containsKey("confidence-score") ||
-                parsed.containsKey("confidence_score") ||
-                parsed.containsKey("tool_calls")
-            if (!hasStatus || !hasProtocolMeta) return false to null
-            val extracted = parsed["result"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
-                ?: parsed["reasoning"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
-            return true to extracted
+            if (!clean.startsWith("{")) return false to null
+            val parsed = if (clean.endsWith("}")) {
+                runCatching { JsonUtil.parseJsonStringToMap(clean) }.getOrNull()
+            } else {
+                null
+            }
+            if (parsed != null) {
+                val hasStatus = parsed["status"]?.toString()?.uppercase() in setOf(
+                    "COMPLETED", "TOOL CALL", "TOOL_CALL", "ESCALATE", "FAILED", "INSUFFICIENT CONTEXT", "INSUFFICIENT_CONTEXT"
+                )
+                val hasProtocolMeta = parsed.containsKey("reasoning") ||
+                    parsed.containsKey("confidence-score") ||
+                    parsed.containsKey("confidence_score") ||
+                    parsed.containsKey("tool_calls")
+                if (!hasStatus || !hasProtocolMeta) return false to null
+                val extracted = parsed["result"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: parsed["reasoning"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                return true to extracted
+            }
+            // Fallback for malformed JSON envelopes (e.g. unescaped quotes inside "result" or truncated tail)
+            val salvaged = extractMalformedEnvelopeResult(clean)
+            return if (salvaged != null) true to salvaged else false to null
         }
 
         // 1. If the entire response is a bare internal protocol JSON object, unwrap its result directly
@@ -1033,6 +1074,29 @@ open class AgenticFabric : SystemComponent() {
         }
 
         return cleaned.ifBlank { fallbackResultFromEnvelope?.trim().orEmpty() }.ifBlank { trimmed }
+    }
+
+    private fun unescapeJsonStringFragment(fragment: String): String {
+        val sb = StringBuilder(fragment.length)
+        var i = 0
+        while (i < fragment.length) {
+            val ch = fragment[i]
+            if (ch == '\\' && i + 1 < fragment.length) {
+                when (val next = fragment[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    '"' -> { sb.append('"'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    '/' -> { sb.append('/'); i += 2 }
+                    else -> { sb.append(ch); sb.append(next); i += 2 }
+                }
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
     }
 
     private fun stripRawBrowserSnapshot(text: String): String {
