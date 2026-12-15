@@ -762,6 +762,21 @@ fun HomeScreen(
         return text
     }
 
+    fun normalizeContextResetDividers(list: List<ChatMessage>): List<ChatMessage> {
+        val result = mutableListOf<ChatMessage>()
+        for (msg in list) {
+            if (msg.sender == "context_reset") {
+                // Skip leading reset markers (no prior conversation content above them)
+                // and collapse consecutive duplicate reset markers into one.
+                if (result.isEmpty() || result.last().sender == "context_reset") {
+                    continue
+                }
+            }
+            result.add(msg)
+        }
+        return result
+    }
+
     suspend fun syncSpaceHistoryFromDb(
         spaceKey: String,
         spaceLabel: String,
@@ -825,7 +840,9 @@ fun HomeScreen(
                 }.filterNot { eph ->
                     hydrated.any { it.id == eph.id || (it.sender == eph.sender && it.text == eph.text) }
                 }
-                val mergedHydrated = if (preservedEphemeral.isEmpty()) hydrated else hydrated + preservedEphemeral
+                val mergedHydrated = normalizeContextResetDividers(
+                    if (preservedEphemeral.isEmpty()) hydrated else hydrated + preservedEphemeral
+                )
                 val hasChanged = prev.size != mergedHydrated.size ||
                     prev.lastOrNull()?.id != mergedHydrated.lastOrNull()?.id ||
                     prev.lastOrNull()?.text != mergedHydrated.lastOrNull()?.text
@@ -1019,6 +1036,7 @@ fun HomeScreen(
                 )
             }
             if (promoted != null) {
+                applyTurnStateToMessages(promoted)
                 activeInferenceStepLabel = ""
                 activeProcessNote = "Moved to Background Task • Check Tasks tab for progress"
                 mascotController.onIdle()
@@ -1053,9 +1071,9 @@ fun HomeScreen(
                     modeBadge = "Context Reset"
                 )
                 if (normalizedSpaceId == targetSpaceId) {
-                    messages.add(dividerMsg)
-                    persistCurrentThreadMessages()
-                    if (messages.isNotEmpty()) {
+                    if (messages.isNotEmpty() && messages.lastOrNull()?.sender != "context_reset") {
+                        messages.add(dividerMsg)
+                        persistCurrentThreadMessages()
                         listState.animateScrollToItem(messages.lastIndex)
                     }
                 }

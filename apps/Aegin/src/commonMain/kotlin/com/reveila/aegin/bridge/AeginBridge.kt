@@ -1,8 +1,13 @@
 package com.reveila.aegin.bridge
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -2079,9 +2084,15 @@ object AeginBridge {
         return invoke("AutonomousAgent", "runTaskNow", listOf(taskId))
     }
 
+    private val backgroundTriggerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     /**
      * Promotes an inline chat prompt into a durable Tier 2 background task and triggers immediate execution.
      * Returns the created `taskId` if successful, or null on failure.
+     *
+     * IMPORTANT: Immediate execution (`runTaskNow`) is dispatched asynchronously so promoting an
+     * active LOCAL_GGUF turn never deadlocks waiting for the lane that the caller is about to cancel,
+     * and the UI transitions to "Moved to Background Task" immediately.
      */
     suspend fun promotePromptToBackgroundTask(
         prompt: String,
@@ -2112,19 +2123,23 @@ object AeginBridge {
             return null
         }
         val taskId = extractTaskIdFromResponse(raw) ?: return null
-        try {
-            if (executionTarget == "local") {
-                InferenceLaneScheduler.Default.withLane(
-                    lane = InferenceLane.LOCAL_GGUF,
-                    priority = InferenceLaneScheduler.PRIORITY_BACKGROUND_TASK
-                ) {
+        backgroundTriggerScope.launch {
+            try {
+                if (executionTarget == "local") {
+                    // Allow the active inline turn cancellation to release the LOCAL_GGUF lane first.
+                    delay(150L)
+                    InferenceLaneScheduler.Default.withLane(
+                        lane = InferenceLane.LOCAL_GGUF,
+                        priority = InferenceLaneScheduler.PRIORITY_BACKGROUND_TASK
+                    ) {
+                        runTaskNow(taskId)
+                    }
+                } else {
                     runTaskNow(taskId)
                 }
-            } else {
-                runTaskNow(taskId)
+            } catch (_: Exception) {
+                // Task was created even if immediate trigger failed; caller can still inspect it in TasksScreen.
             }
-        } catch (_: Exception) {
-            // Task was created even if immediate trigger failed; caller can still inspect it in TasksScreen.
         }
         return taskId
     }
