@@ -16,6 +16,7 @@ class VirtualBrowserTool(
         return """
             PRIMARY tool for all web searches, news briefs, headlines, weather, and reading/interacting with web pages in the background. Always prefer this tool over terminal for any online lookup.
             IMPORTANT: When the user explicitly names a website or URL (e.g., "open weather.com and check Toronto"), ALWAYS call `navigate` to that website first rather than substituting a generic `search`.
+            OPEN-SOURCE FIRST & FAST WAF PIVOT: Prefer open, bot-friendly sources (search result snippets, RSS/Atom feeds, public boards like USAJobs, Remotive, Greenhouse, Lever, company career pages, Wikipedia, arXiv, Open-Meteo) over strict bot-walled aggregators (Indeed, LinkedIn, Glassdoor, Zillow, etc.). If a site returns a bot/Cloudflare challenge (`CAPTCHA_DETECTED`) and the user did not explicitly require that exact site, pivot immediately to an open alternative instead of retrying or requesting takeover.
             Commands:
             - search: { "action": "search", "query": "latest technology news", "search_url": "optional custom search URL or template with {query}" } (searches the web and returns result links and snippets)
             - navigate: { "action": "navigate", "url": "https://example.com" }

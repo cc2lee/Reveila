@@ -80,6 +80,8 @@ fun AeginApp(
     mascotController: AeginMascotController = remember { AeginMascotController() },
     themeJsonOverride: String? = null,
     initialPresetId: String? = null,
+    sharedDraftText: String? = null,
+    onConsumedSharedDraft: () -> Unit = {},
     onDarkThemeChanged: (Boolean) -> Unit = {}
 ) {
     var themeCatalog by remember(themeJsonOverride) {
@@ -124,6 +126,12 @@ fun AeginApp(
 
     LaunchedEffect(isDark) {
         onDarkThemeChanged(isDark)
+    }
+
+    LaunchedEffect(sharedDraftText) {
+        if (!sharedDraftText.isNullOrBlank() && currentRoute != AeginRoute.HOME) {
+            currentRoute = AeginRoute.HOME
+        }
     }
 
     // Non-blocking startup activation of the Reveila background engine + first-run readiness check
@@ -330,7 +338,9 @@ fun AeginApp(
                                     activeSpaceName = sname
                                 },
                                 initialPrompt = pendingSpacePrompt,
-                                onConsumedInitialPrompt = { pendingSpacePrompt = null }
+                                onConsumedInitialPrompt = { pendingSpacePrompt = null },
+                                sharedDraftText = sharedDraftText,
+                                onConsumedSharedDraft = onConsumedSharedDraft
                             )
                             AeginRoute.SPACES -> SpacesScreen(
                                 activeSpaceId = activeSpaceId,

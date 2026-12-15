@@ -173,7 +173,9 @@ fun HomeScreen(
     activeSpaceName: String = "Assistant",
     onSelectSpace: (String, String) -> Unit = { _, _ -> },
     initialPrompt: String? = null,
-    onConsumedInitialPrompt: () -> Unit = {}
+    onConsumedInitialPrompt: () -> Unit = {},
+    sharedDraftText: String? = null,
+    onConsumedSharedDraft: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
     val windowSizeClass = LocalAeginWindowSizeClass.current
@@ -1809,6 +1811,18 @@ fun HomeScreen(
         }
         if (!toRun.isNullOrBlank()) {
             dispatchPrompt(toRun)
+        }
+    }
+
+    LaunchedEffect(sharedDraftText) {
+        val incoming = sharedDraftText?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val merged = if (prompt.isBlank()) incoming else "${prompt.trimEnd()}\n\n$incoming"
+        prompt = merged
+        promptSelection = TextRange(merged.length)
+        onConsumedSharedDraft()
+        try {
+            composerFocusRequester.requestFocus()
+        } catch (_: Exception) {
         }
     }
 

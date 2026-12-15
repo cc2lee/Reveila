@@ -23,6 +23,24 @@ open class VirtualBrowser : SystemComponent() {
         const val DEFAULT_BING_SEARCH_TEMPLATE = "https://www.bing.com/search?q={query}"
 
         /**
+         * Domains known to enforce strict Cloudflare/WAF or embedded-WebView blocking where
+         * automated browsing and even embedded WebView takeover frequently fail. When a
+         * CAPTCHA/bot challenge hits one of these hosts and the user did not explicitly require
+         * that exact site, the agent should pivot immediately to open/structured alternatives.
+         */
+        val STRICT_WAF_DOMAINS: Set<String> = setOf(
+            "indeed.com",
+            "linkedin.com",
+            "glassdoor.com",
+            "ziprecruiter.com",
+            "monster.com",
+            "zillow.com",
+            "realtor.com",
+            "redfin.com",
+            "ticketmaster.com"
+        )
+
+        /**
          * Optional platform-wide live WebView driver provider (e.g. Android WebView JS bridge)
          * registered by the host app at startup so all VirtualBrowser instances automatically
          * execute JavaScript and interact with modern SPA pages.
@@ -525,7 +543,19 @@ open class VirtualBrowser : SystemComponent() {
 
         if (page.isSecurityChallenge) {
             sb.appendLine("⚠️ SECURITY CHALLENGE DETECTED: ${page.detectedChallengeType?.name}")
-            sb.appendLine("Action required: Agent must request user takeover to solve challenge.")
+            if (page.detectedChallengeType == TakeoverReason.CAPTCHA_DETECTED) {
+                val host = CookieJar.extractDomain(page.url).lowercase()
+                val isStrictWafHost = STRICT_WAF_DOMAINS.any { host == it || host.endsWith(".$it") }
+                if (isStrictWafHost) {
+                    sb.appendLine("FAST-PIVOT GUIDANCE: '$host' enforces strict anti-bot/WebView blocking and often blocks even after manual takeover.")
+                } else {
+                    sb.appendLine("FAST-PIVOT GUIDANCE: This site returned a bot/WAF challenge.")
+                }
+                sb.appendLine("- If the user did NOT explicitly require this exact website (e.g. general job search, news, weather, prices, research): DO NOT retry this domain and DO NOT call request_takeover. Pivot immediately to open/structured sources (search snippets, RSS/Atom feeds, public job boards like USAJobs/Remotive/Greenhouse/Lever/company career pages, Wikipedia, Open-Meteo, etc.).")
+                sb.appendLine("- Only call request_takeover if the user explicitly asked to access or sign into this specific website. If embedded browser access remains blocked, advise the user they can open it in their device's Chrome/Edge browser and use Share -> Aegin.")
+            } else {
+                sb.appendLine("Action required: Agent must request user takeover to solve challenge.")
+            }
         }
 
         sb.appendLine("\n--- INTERACTIVE ELEMENTS ---")

@@ -224,4 +224,23 @@ class VirtualBrowserTest {
         assertTrue(page.elements.any { it.tagName == "a" && it.href == "https://example.com/articles/guardrails" })
         assertTrue(page.contentText.contains("New Sovereign AI Guardrails Released"))
     }
+
+    @Test
+    fun testFastWafPivotGuidanceForStrictDomain() {
+        val browser = VirtualBrowser()
+        val indeedBlocked = HtmlParser.parse(
+            url = "https://www.indeed.com/jobs?q=enterprise+architect",
+            statusCode = 403,
+            rawHtml = "<html><head><title>Just a moment...</title></head><body>Verify you are human</body></html>",
+            headers = emptyMap()
+        )
+        browser.loadPageForTest(indeedBlocked)
+        val snapshot = browser.getPageSnapshotForLlm()
+
+        assertTrue(snapshot.contains("SECURITY CHALLENGE DETECTED: CAPTCHA_DETECTED"))
+        assertTrue(snapshot.contains("FAST-PIVOT GUIDANCE"))
+        assertTrue(snapshot.contains("www.indeed.com"))
+        assertTrue(snapshot.contains("DO NOT retry this domain and DO NOT call request_takeover"))
+        assertTrue(snapshot.contains("Share -> Aegin"))
+    }
 }

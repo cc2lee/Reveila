@@ -2,6 +2,7 @@ package com.reveila.aegin
 
 import android.Manifest
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -11,6 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import com.reveila.aegin.bridge.LlamaJniBridge
 import com.reveila.aegin.bridge.PlatformEngineBridge
@@ -22,6 +26,27 @@ class MainActivity : ComponentActivity() {
     private lateinit var fileImporterLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var audioPermissionLauncher: ActivityResultLauncher<String>
     private var lastAppliedDarkTheme: Boolean = true
+    private var pendingSharedDraft by mutableStateOf<String?>(null)
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            val combined = when {
+                sharedSubject.isNotBlank() && sharedText.isNotBlank() && !sharedText.contains(sharedSubject, ignoreCase = true) ->
+                    "Shared page: $sharedSubject\n$sharedText\n\n"
+                sharedText.isNotBlank() ->
+                    "Shared content:\n$sharedText\n\n"
+                sharedSubject.isNotBlank() ->
+                    "Shared content:\n$sharedSubject\n\n"
+                else -> ""
+            }
+            if (combined.isNotBlank()) {
+                pendingSharedDraft = combined
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -29,6 +54,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        handleShareIntent(intent)
         PlatformEngineBridge.attachContext(applicationContext)
 
         folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
@@ -58,6 +84,8 @@ class MainActivity : ComponentActivity() {
         // never blocks the UI thread or starves SystemUI transitions.
         setContent {
             AeginApp(
+                sharedDraftText = pendingSharedDraft,
+                onConsumedSharedDraft = { pendingSharedDraft = null },
                 onDarkThemeChanged = { dark ->
                     if (dark == lastAppliedDarkTheme) return@AeginApp
                     lastAppliedDarkTheme = dark
@@ -77,6 +105,12 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
     }
 
     override fun onTrimMemory(level: Int) {
