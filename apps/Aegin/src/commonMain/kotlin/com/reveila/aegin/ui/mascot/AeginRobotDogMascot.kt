@@ -90,22 +90,28 @@ fun AeginRobotDogMascot(
 
     // 1. State-driven telemetry color (Cyan -> Emerald -> Electric Blue -> Amber/Red)
     val earGlowColor by transition.animateColor(
-        transitionSpec = { tween(durationMillis = 300) },
+        transitionSpec = { tween(durationMillis = 360) },
         label = "EarGlowColor"
     ) { target ->
         when (target) {
-            AeginMascotPhase.IDLE -> Color(0xFF38BDF8)               // Calm cyan
-            AeginMascotPhase.LISTENING_USER -> Color(0xFF22D3EE)     // Bright cyan
-            AeginMascotPhase.ROUTING_LOCAL -> Color(0xFF10B981)      // Emerald (on-device)
-            AeginMascotPhase.COORDINATING_CLOUD -> Color(0xFF00E5FF) // High-energy cyan-blue
-            AeginMascotPhase.SPEAKING_RESPONSE -> Color(0xFF60A5FA)  // Warm sky cyan
-            AeginMascotPhase.FORGING_PLUGIN -> Color(0xFFF59E0B)     // Warm amber-gold forge
-            AeginMascotPhase.SELF_HEALING -> Color(0xFF10B981)       // Guardian emerald shield
-            AeginMascotPhase.HAPPY_SUCCESS -> Color(0xFF34D399)      // Celebratory mint-emerald
-            AeginMascotPhase.OFFLINE_LOCAL -> Color(0xFF10B981)      // Cozy local emerald
-            AeginMascotPhase.ERROR_ALERT -> Color(0xFFF43F5E)        // Amber-red alert
+            AeginMascotPhase.IDLE -> Color(0xFF4BE8F8)               // Aegi inside-ear luminous aqua
+            AeginMascotPhase.LISTENING_USER -> Color(0xFF5CF4FF)     // Brighter aqua while listening
+            AeginMascotPhase.ROUTING_LOCAL -> Color(0xFF00FFA8)      // Glowing neon mint-emerald (on-device working)
+            AeginMascotPhase.COORDINATING_CLOUD -> Color(0xFF00F0FF) // Glowing electric neon cyan (cloud working)
+            AeginMascotPhase.SPEAKING_RESPONSE -> Color(0xFF00F5D4)  // Glowing neon aqua-mint (streaming)
+            AeginMascotPhase.FORGING_PLUGIN -> Color(0xFFFFBE0B)     // Glowing neon amber-gold forge
+            AeginMascotPhase.SELF_HEALING -> Color(0xFF00FFA8)       // Glowing neon emerald shield
+            AeginMascotPhase.HAPPY_SUCCESS -> Color(0xFF34F5C5)      // Celebratory luminous mint-aqua
+            AeginMascotPhase.OFFLINE_LOCAL -> Color(0xFF4BE8F8)      // Aegi inside-ear luminous aqua
+            AeginMascotPhase.ERROR_ALERT -> Color(0xFFFF3B6B)        // Neon coral-rose alert
         }
     }
+
+    val workingNeonProgress by animateFloatAsState(
+        targetValue = if (state.isBusy) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "WorkingNeonProgress"
+    )
 
     val pawGlowAlpha by transition.animateFloat(
         transitionSpec = { tween(durationMillis = 300) },
@@ -145,6 +151,7 @@ fun AeginRobotDogMascot(
         !disableBitmapMotion
     val showRingSpinner = phase == AeginMascotPhase.COORDINATING_CLOUD ||
         phase == AeginMascotPhase.ROUTING_LOCAL ||
+        phase == AeginMascotPhase.SPEAKING_RESPONSE ||
         phase == AeginMascotPhase.FORGING_PLUGIN ||
         phase == AeginMascotPhase.SELF_HEALING ||
         phase == AeginMascotPhase.ERROR_ALERT
@@ -434,33 +441,6 @@ fun AeginRobotDogMascot(
             val bobSpread = 1f + verticalBob * 0.08f
             val shadowShiftX = if (disableBitmapMotion) 0f else translationXPx * 0.42f
             val shadowShiftY = if (disableBitmapMotion) 0f else translationYPx * 0.20f
-
-            // 0. Slim, theme-adaptive ambient glow behind the circular 3D video mascot
-            if (videoClipKey != null) {
-                val glowCenter = Offset(w * 0.50f, h * 0.50f)
-                val glowRadius = w * 0.56f
-                val glowTint = if (theme.isDark) earGlowColor else Color(0xFF0284C7)
-                val glowPeak = when {
-                    state.isBusy && theme.isDark -> 0.40f
-                    state.isBusy -> 0.44f
-                    theme.isDark -> 0.22f
-                    else -> 0.28f
-                }
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to glowTint.copy(alpha = glowPeak),
-                            0.74f to glowTint.copy(alpha = glowPeak * 0.78f),
-                            0.88f to glowTint.copy(alpha = glowPeak * 0.32f),
-                            1.00f to Color.Transparent
-                        ),
-                        center = glowCenter,
-                        radius = glowRadius
-                    ),
-                    radius = glowRadius,
-                    center = glowCenter
-                )
-            }
 
             // 1. Subtle atmospheric backdrop (light theme mist only; dark theme stays clean without an oval patch)
             if (!isCorporateLogo && !theme.isDark) {
@@ -960,18 +940,82 @@ fun AeginRobotDogMascot(
                 }
 
                 if (videoClipKey != null) {
-                    Crossfade(
-                        targetState = videoClipKey,
-                        animationSpec = tween(durationMillis = 280),
-                        label = "RobotDogVideoCrossfade"
-                    ) { targetClip ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                    ) {
                         PlatformMascotVideoLoop(
-                            clipKey = targetClip,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(CircleShape),
+                            clipKey = videoClipKey,
+                            modifier = Modifier.fillMaxSize(),
                             fallback = fallbackPngContent
                         )
+                        // Calm aqua inner bubble glow when idle/listening; when working, smoothly blends
+                        // into smoky, drifting multi-color (red, electric blue, orange) aurora wisps inside the bubble.
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val r = minOf(this.size.width, this.size.height) * 0.5f
+                            if (r <= 1f) return@Canvas
+                            val c = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+
+                            // 1. Steady inside-ear aqua bubble rim (slightly bolder glass-bubble feel)
+                            val aquaRim = Color(0xFF4BE8F8)
+                            val zeroAqua = aquaRim.copy(alpha = 0f)
+                            val baseRimAlpha = (if (theme.isDark) 0.34f else 0.42f) *
+                                (1f - 0.55f * workingNeonProgress)
+                            if (baseRimAlpha > 0.01f) {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colorStops = arrayOf(
+                                            0.00f to zeroAqua,
+                                            0.74f to zeroAqua,
+                                            0.86f to aquaRim.copy(alpha = baseRimAlpha * 0.38f),
+                                            0.95f to aquaRim.copy(alpha = baseRimAlpha * 0.80f),
+                                            1.00f to aquaRim.copy(alpha = baseRimAlpha)
+                                        ),
+                                        center = c,
+                                        radius = r
+                                    ),
+                                    radius = r,
+                                    center = c
+                                )
+                            }
+
+                            // 2. Luminous smoky drifting multi-color aurora (bright red, electric blue, warm orange)
+                            //    hugging the outer ~18% rim so Aegi stays clearly visible in the center.
+                            if (workingNeonProgress > 0.01f) {
+                                val baseRad = (gearAngle * (PI / 180.0)).toFloat()
+                                val smokeAlpha = (if (theme.isDark) 0.62f else 0.68f) * workingNeonProgress
+                                val wisps = listOf(
+                                    Triple(Color(0xFFFF2E54), baseRad, 0.45f),                    // Bright neon red
+                                    Triple(Color(0xFF1A8CFF), -baseRad * 0.72f + 2.15f, 0.48f),   // Electric neon blue
+                                    Triple(Color(0xFFFF7A00), baseRad * 1.18f + 4.25f, 0.44f)     // Fiery neon orange
+                                )
+                                for ((wispColor, angleRad, radiusFactor) in wisps) {
+                                    val orbitR = r * 1.08f
+                                    val wispCenter = Offset(
+                                        x = c.x + cos(angleRad) * orbitR,
+                                        y = c.y + sin(angleRad) * orbitR
+                                    )
+                                    val wispR = r * radiusFactor
+                                    val zeroWisp = wispColor.copy(alpha = 0f)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colorStops = arrayOf(
+                                                0.00f to wispColor.copy(alpha = smokeAlpha),
+                                                0.45f to wispColor.copy(alpha = smokeAlpha * 0.68f),
+                                                0.72f to wispColor.copy(alpha = smokeAlpha * 0.22f),
+                                                0.90f to wispColor.copy(alpha = smokeAlpha * 0.04f),
+                                                1.00f to zeroWisp
+                                            ),
+                                            center = wispCenter,
+                                            radius = wispR
+                                        ),
+                                        radius = wispR,
+                                        center = wispCenter
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
                     fallbackPngContent()

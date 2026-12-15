@@ -96,11 +96,19 @@ import androidx.compose.ui.unit.sp
 import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.bridge.AeginDisplayMapper
 import com.reveila.aegin.bridge.ChatToolAttachment
+import com.reveila.aegin.bridge.ChatTurnCoordinator
+import com.reveila.aegin.bridge.ChatTurnRequest
+import com.reveila.aegin.bridge.ChatTurnState
+import com.reveila.aegin.bridge.ExecutionTier
 import com.reveila.aegin.bridge.KnowledgeFileItem
 import com.reveila.aegin.bridge.PairedClusterStatus
 import com.reveila.aegin.bridge.SpaceThreadSummary
 import com.reveila.aegin.bridge.TaskItem
 import com.reveila.aegin.bridge.ToolHubSnapshot
+import com.reveila.aegin.bridge.TurnExecutionResult
+import com.reveila.aegin.bridge.TurnExecutor
+import com.reveila.aegin.bridge.TurnProgressSink
+import com.reveila.aegin.bridge.TurnStatus
 import com.reveila.aegin.bridge.VaultStats
 import com.reveila.aegin.ui.PlatformBackHandler
 import com.reveila.aegin.ui.components.ActiveLargeToolWindow
@@ -138,7 +146,11 @@ data class ChatMessage(
     val timestampLabel: String = "Just now",
     val toolAttachment: ChatToolAttachment? = null,
     val isRetryableError: Boolean = false,
-    val retryPrompt: String? = null
+    val retryPrompt: String? = null,
+    val turnId: String? = null,
+    val turnStatus: TurnStatus? = null,
+    val queuePosition: Int = 0,
+    val promotedTaskId: String? = null
 )
 
 private data class QuickChipSpec(
@@ -172,7 +184,21 @@ fun HomeScreen(
     var promptSelection by remember { mutableStateOf(TextRange.Zero) }
     val composerFocusRequester = remember { FocusRequester() }
     val attachedDraftFiles = remember { mutableStateListOf<Pair<String, String>>() }
-    var isThinking by remember { mutableStateOf(false) }
+    val normalizedSpaceId = remember(activeSpaceId) { AeginBridge.normalizeSpaceId(activeSpaceId) }
+    val allTurnsBySpace by ChatTurnCoordinator.Default.turnsBySpace.collectAsState()
+    val spaceTurns = allTurnsBySpace[normalizedSpaceId].orEmpty()
+    val activeTurn = spaceTurns.firstOrNull { it.status.isActive() }
+    val queuedTurnCount = spaceTurns.count { it.status == TurnStatus.QUEUED }
+    val isThinking = activeTurn != null
+    var activeTickNowMs by remember { mutableStateOf(Clock.System.now().toEpochMilliseconds()) }
+    LaunchedEffect(isThinking) {
+        if (isThinking) {
+            while (true) {
+                activeTickNowMs = Clock.System.now().toEpochMilliseconds()
+                delay(1000L)
+            }
+        }
+    }
     LaunchedEffect(prompt) {
         val clampedStart = promptSelection.start.coerceIn(0, prompt.length)
         val clampedEnd = promptSelection.end.coerceIn(0, prompt.length)
@@ -198,8 +224,6 @@ fun HomeScreen(
     var pendingGovernanceConfirmPrompt by remember { mutableStateOf<String?>(null) }
     var pendingGovernanceConfirmScope by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingGovernanceConfirmMessage by remember { mutableStateOf<String?>(null) }
-    var activePromptJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var activeAgentMsgId by remember { mutableStateOf<String?>(null) }
     var isStatusExpanded by remember { mutableStateOf(false) }
     var isMenuExpanded by remember { mutableStateOf(false) }
     var activeProcessNote by remember { mutableStateOf("Idle • Checking configured AI models...") }
@@ -347,7 +371,6 @@ fun HomeScreen(
     var isRefreshingScopeFiles by remember { mutableStateOf(false) }
 
     // Active persisted conversation Space & session key
-    val normalizedSpaceId = remember(activeSpaceId) { AeginBridge.normalizeSpaceId(activeSpaceId) }
     val activeThread = remember(normalizedSpaceId) { "space-$normalizedSpaceId" }
 
     val threadMessagesMap = remember {
@@ -821,29 +844,174 @@ fun HomeScreen(
         }
     }
 
-    fun cancelActivePrompt() {
-        AeginBridge.cancelActiveInference()
-        activePromptJob?.cancel()
-        activePromptJob = null
-        val msgId = activeAgentMsgId
-        activeAgentMsgId = null
-        if (msgId != null) {
-            val idx = messages.indexOfFirst { it.id == msgId }
-            if (idx >= 0) {
-                val existing = messages[idx]
-                val updatedText = if (existing.text.isBlank() || existing.text == "Synthesizing response...") {
-                    "Generation stopped by user."
-                } else {
-                    "${existing.text.trimEnd()}\n\n*(Stopped)*"
-                }
-                messages[idx] = existing.copy(text = updatedText)
-                persistCurrentThreadMessages()
+    fun applyTurnStateToMessages(turn: ChatTurnState) {
+        val userIdx = messages.indexOfFirst { it.id == turn.userMsgId }
+        if (userIdx >= 0) {
+            val existingUser = messages[userIdx]
+            if (existingUser.turnStatus != turn.status || existingUser.queuePosition != turn.queuePosition || existingUser.promotedTaskId != turn.promotedTaskId) {
+                messages[userIdx] = existingUser.copy(
+                    turnId = turn.turnId,
+                    turnStatus = turn.status,
+                    queuePosition = turn.queuePosition,
+                    promotedTaskId = turn.promotedTaskId
+                )
             }
         }
-        isThinking = false
+
+        val agentIdx = messages.indexOfFirst { it.id == turn.agentMsgId }
+        when (turn.status) {
+            TurnStatus.QUEUED -> {
+                // Keep queued user prompt visible without adding an empty assistant placeholder yet.
+            }
+            TurnStatus.ROUTING, TurnStatus.STREAMING -> {
+                val displayText = turn.streamedText.ifBlank { "Synthesizing response..." }
+                val updated = ChatMessage(
+                    id = turn.agentMsgId,
+                    sender = "agent",
+                    text = displayText,
+                    modeBadge = turn.modeBadge,
+                    toolAttachment = turn.toolAttachment ?: if (agentIdx >= 0) messages[agentIdx].toolAttachment else null,
+                    turnId = turn.turnId,
+                    turnStatus = turn.status,
+                    promotedTaskId = turn.promotedTaskId
+                )
+                if (agentIdx >= 0) {
+                    messages[agentIdx] = updated
+                } else if (userIdx >= 0) {
+                    messages.add(userIdx + 1, updated)
+                } else {
+                    messages.add(updated)
+                }
+            }
+            TurnStatus.PROMOTED_TO_TASK -> {
+                val promotedText = "Moved to Background Task. You can continue chatting here while it runs."
+                val updated = ChatMessage(
+                    id = turn.agentMsgId,
+                    sender = "agent",
+                    text = promotedText,
+                    modeBadge = "Background Task",
+                    turnId = turn.turnId,
+                    turnStatus = turn.status,
+                    promotedTaskId = turn.promotedTaskId
+                )
+                if (agentIdx >= 0) {
+                    messages[agentIdx] = updated
+                } else if (userIdx >= 0) {
+                    messages.add(userIdx + 1, updated)
+                } else {
+                    messages.add(updated)
+                }
+                persistCurrentThreadMessages()
+            }
+            TurnStatus.COMPLETED -> {
+                if (turn.governancePromptMessage != null) {
+                    if (agentIdx >= 0) {
+                        messages.removeAt(agentIdx)
+                        persistCurrentThreadMessages()
+                    }
+                    pendingGovernanceConfirmPrompt = turn.rawPrompt
+                    pendingGovernanceConfirmScope = turn.vaultScopePaths
+                    pendingGovernanceConfirmMessage = turn.governancePromptMessage
+                    activeProcessNote = "Awaiting your confirmation..."
+                } else {
+                    val updated = ChatMessage(
+                        id = turn.agentMsgId,
+                        sender = "agent",
+                        text = turn.streamedText,
+                        modeBadge = turn.modeBadge,
+                        toolAttachment = turn.toolAttachment ?: if (agentIdx >= 0) messages[agentIdx].toolAttachment else null,
+                        turnId = turn.turnId,
+                        turnStatus = turn.status
+                    )
+                    if (agentIdx >= 0) {
+                        messages[agentIdx] = updated
+                    } else if (userIdx >= 0) {
+                        messages.add(userIdx + 1, updated)
+                    } else {
+                        messages.add(updated)
+                    }
+                    persistCurrentThreadMessages()
+                }
+            }
+            TurnStatus.FAILED_RETRYABLE -> {
+                val updated = ChatMessage(
+                    id = turn.agentMsgId,
+                    sender = "system",
+                    text = turn.streamedText,
+                    modeBadge = "Connection Error",
+                    isRetryableError = true,
+                    retryPrompt = turn.rawPrompt,
+                    turnId = turn.turnId,
+                    turnStatus = turn.status
+                )
+                if (agentIdx >= 0) {
+                    messages[agentIdx] = updated
+                } else if (userIdx >= 0) {
+                    messages.add(userIdx + 1, updated)
+                } else {
+                    messages.add(updated)
+                }
+                persistCurrentThreadMessages()
+            }
+            TurnStatus.CANCELLED -> {
+                if (agentIdx >= 0) {
+                    val existing = messages[agentIdx]
+                    val updatedText = if (existing.text.isBlank() || existing.text == "Synthesizing response...") {
+                        "Generation stopped by user."
+                    } else if (existing.text.endsWith("*(Stopped)*")) {
+                        existing.text
+                    } else {
+                        "${existing.text.trimEnd()}\n\n*(Stopped)*"
+                    }
+                    messages[agentIdx] = existing.copy(text = updatedText, turnStatus = TurnStatus.CANCELLED)
+                    persistCurrentThreadMessages()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(spaceTurns) {
+        spaceTurns.forEach { applyTurnStateToMessages(it) }
+        val active = spaceTurns.firstOrNull { it.status.isActive() }
+        if (active != null && active.stepLabel.isNotBlank()) {
+            activeInferenceStepLabel = active.stepLabel
+        } else if (active == null) {
+            activeInferenceStepLabel = ""
+        }
+    }
+
+    fun cancelActivePrompt() {
+        scope.launch {
+            ChatTurnCoordinator.Default.cancelActiveTurn(normalizedSpaceId)
+        }
         activeInferenceStepLabel = ""
         activeProcessNote = "Stopped by user."
         mascotController.onIdle()
+    }
+
+    fun cancelQueuedTurn(turnId: String) {
+        scope.launch {
+            ChatTurnCoordinator.Default.cancelTurn(normalizedSpaceId, turnId)
+        }
+    }
+
+    fun promoteTurnToTask(turnId: String) {
+        scope.launch {
+            val promoted = ChatTurnCoordinator.Default.promoteToBackgroundTask(
+                spaceId = normalizedSpaceId,
+                turnId = turnId
+            ) { turn ->
+                AeginBridge.promotePromptToBackgroundTask(
+                    prompt = turn.rawPrompt,
+                    assistantMode = turn.assistantMode
+                )
+            }
+            if (promoted != null) {
+                activeProcessNote = "Moved to Background Task • Check Tasks tab for progress"
+            } else {
+                activeProcessNote = "Could not create background task — continuing inline."
+            }
+        }
     }
 
     fun resetActiveSpaceContext() {
@@ -1087,7 +1255,6 @@ fun HomeScreen(
         if (trimmed.startsWith("/") && !confirmGovernanceOverride) {
             if (tryHandleInAppSlashCommand(trimmed)) return
         }
-        if (isThinking) return
         val wirePrompt = if (confirmGovernanceOverride) {
             "[[AEGIN_GOVERNANCE_CONFIRMED]] $trimmed"
         } else {
@@ -1137,146 +1304,132 @@ fun HomeScreen(
             liveLocalMode -> "On-Device"
             else -> liveCloudProviderName
         }
+        val currentAssistantMode = when {
+            liveAutoMode -> "Auto"
+            liveLocalMode -> "On-Device Model"
+            else -> liveCloudProviderName
+        }
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        val turnId = "turn-$nowMs-${messages.size}"
+        val userMsgId = "$nowMs-u-${messages.size}"
+        val agentMsgId = "${nowMs + 1}-a-${messages.size}"
+        val willQueue = isThinking || queuedTurnCount > 0
+
         if (!confirmGovernanceOverride) {
             val userMsg = ChatMessage(
-                id = Clock.System.now().toEpochMilliseconds().toString(),
+                id = userMsgId,
                 sender = "user",
                 text = trimmed,
-                modeBadge = currentBadge
+                modeBadge = currentBadge,
+                turnId = turnId,
+                turnStatus = if (willQueue) TurnStatus.QUEUED else TurnStatus.ROUTING,
+                queuePosition = if (willQueue) queuedTurnCount + 1 else 0
             )
             messages.add(userMsg)
             persistCurrentThreadMessages()
         }
         prompt = ""
-        isThinking = true
-        if (liveLocalMode || liveAutoMode) {
-            mascotController.onLocalSlmRouting()
-        } else {
-            mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
-        }
-        activeInferenceStepLabel = when {
-            liveAutoMode -> "Routing request..."
-            liveLocalMode -> "Preparing local context..."
-            else -> "Reasoning ($liveCloudProviderName)..."
-        }
-        activeProcessNote = when {
-            liveAutoMode -> "Choosing the best AI for your request..."
-            liveLocalMode -> "Searching your Knowledge Vault & thinking privately..."
-            else -> "Routing prompt via $liveCloudProviderName..."
+        if (!willQueue) {
+            if (liveLocalMode || liveAutoMode) {
+                mascotController.onLocalSlmRouting()
+            } else {
+                mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
+            }
+            activeInferenceStepLabel = when {
+                liveAutoMode -> "Routing request..."
+                liveLocalMode -> "Preparing local context..."
+                else -> "Reasoning ($liveCloudProviderName)..."
+            }
+            activeProcessNote = when {
+                liveAutoMode -> "Choosing the best AI for your request..."
+                liveLocalMode -> "Searching your Knowledge Vault & thinking privately..."
+                else -> "Routing prompt via $liveCloudProviderName..."
+            }
         }
 
-        val currentHistory = messages.toList()
+        val targetSpaceId = normalizedSpaceId
+        val targetSpaceName = activeSpaceName
+        val targetThread = activeThread
+        val pinnedSnapshot = pinnedVaultScopePaths.toList()
+        val lane = ChatTurnCoordinator.resolveLane(currentAssistantMode, liveLocalMode, liveAutoMode)
 
-        activePromptJob = scope.launch {
-            var hadDispatchError = false
-            val agentMsgId = (Clock.System.now().toEpochMilliseconds() + 1).toString()
-            val currentAssistantMode = when {
-                liveAutoMode -> "Auto"
-                liveLocalMode -> "On-Device Model"
-                else -> liveCloudProviderName
-            }
-            val updateBubble: (String, ChatToolAttachment?, Boolean, String?) -> Unit = { newText, attachment, isRetryableErr, retryText ->
-                val idx = messages.indexOfFirst { it.id == agentMsgId }
-                val prevAttachment = if (idx >= 0) messages[idx].toolAttachment else null
-                val updatedMsg = ChatMessage(
-                    id = agentMsgId,
-                    sender = if (isRetryableErr) "system" else "agent",
-                    text = newText,
-                    modeBadge = if (isRetryableErr) "Connection Error" else currentBadge,
-                    toolAttachment = attachment ?: prevAttachment,
-                    isRetryableError = isRetryableErr,
-                    retryPrompt = if (isRetryableErr) retryText else null
-                )
-                if (idx >= 0) {
-                    messages[idx] = updatedMsg
-                } else {
-                    messages.add(updatedMsg)
-                }
-                persistCurrentThreadMessages()
-            }
+        val request = ChatTurnRequest(
+            turnId = turnId,
+            spaceId = targetSpaceId,
+            spaceName = targetSpaceName,
+            sessionId = targetThread,
+            userMsgId = userMsgId,
+            agentMsgId = agentMsgId,
+            rawPrompt = trimmed,
+            wirePrompt = wirePrompt,
+            assistantMode = currentAssistantMode,
+            modeBadge = currentBadge,
+            vaultScopePaths = vaultScopePaths,
+            confirmGovernanceOverride = confirmGovernanceOverride,
+            tier = ExecutionTier.INLINE_TURN,
+            lane = lane
+        )
+
+        val executor = TurnExecutor { turn, sink ->
+            val browserBeforeMs = toolSnapshot.browser.updatedAtMs
+            val atRefPaths = resolveAtReferencesToVaultPaths(turn.rawPrompt)
+            val baseScope = if (turn.vaultScopePaths.isNotEmpty()) turn.vaultScopePaths else pinnedSnapshot
+            val effectiveVaultScope = (baseScope + atRefPaths).distinct()
+            AeginBridge.setVaultSearchScope(effectiveVaultScope)
+            var replyIsRetryable = false
+
             try {
-                val historyBuilder = StringBuilder()
-                val recentMessages = currentHistory.takeLast(9)
-                for (msg in recentMessages) {
-                    if (msg.id.startsWith("init-")) continue
-                    val roleLabel = if (msg.sender == "user") "User" else "Assistant"
-                    historyBuilder.append("$roleLabel: ${msg.text}\n")
-                }
-                historyBuilder.append("Assistant:")
-
-                val contextualPrompt = if (historyBuilder.length > trimmed.length + 25) {
-                    historyBuilder.toString()
-                } else {
-                    trimmed
-                }
-
-                activeAgentMsgId = agentMsgId
-                messages.add(
-                    ChatMessage(
-                        id = agentMsgId,
-                        sender = "agent",
-                        text = "Synthesizing response...",
-                        modeBadge = currentBadge
-                    )
-                )
-                persistCurrentThreadMessages()
-
-                val browserBeforeMs = toolSnapshot.browser.updatedAtMs
-
-                val atRefPaths = resolveAtReferencesToVaultPaths(trimmed)
-                val baseScope = if (vaultScopePaths.isNotEmpty()) vaultScopePaths else pinnedVaultScopePaths
-                val effectiveVaultScope = (baseScope + atRefPaths).distinct()
-                AeginBridge.setVaultSearchScope(effectiveVaultScope)
-                var replyIsRetryable = false
                 val reply = if (liveLocalMode || liveAutoMode) {
                     mascotController.onLocalSlmRouting()
                     val streamedText = StringBuilder()
                     val streamStartMs = Clock.System.now().toEpochMilliseconds()
                     var chunkCount = 0
                     AeginBridge.streamPrompt(
-                        prompt = wirePrompt,
-                        sessionId = activeThread,
+                        prompt = turn.wirePrompt,
+                        sessionId = turn.sessionId,
                         prevSummary = null,
-                        assistantMode = currentAssistantMode,
-                        spaceId = normalizedSpaceId,
-                        spaceName = activeSpaceName
+                        assistantMode = turn.assistantMode,
+                        spaceId = turn.spaceId,
+                        spaceName = turn.spaceName
                     ).collect { piece ->
                         chunkCount++
                         if (chunkCount == 1) {
-                            activeInferenceStepLabel = "Streaming response..."
+                            sink.onStep("Streaming response...")
                         }
                         val elapsedSec = ((Clock.System.now().toEpochMilliseconds() - streamStartMs).coerceAtLeast(100L)) / 1000f
-                        mascotController.onStreamingResponse(tokensPerSecond = chunkCount / elapsedSec)
+                        val tps = chunkCount / elapsedSec
+                        mascotController.onStreamingResponse(tokensPerSecond = tps)
                         streamedText.append(piece)
-                        updateBubble(streamedText.toString(), null, false, null)
+                        sink.onStreamText(streamedText.toString(), tps)
                     }
                     if (streamedText.isNotEmpty()) {
                         val combined = streamedText.toString()
                         replyIsRetryable = AeginBridge.looksLikeConnectivityError(combined)
                         combined
                     } else {
-                        activeInferenceStepLabel = "Reasoning..."
+                        sink.onStep("Reasoning...")
                         mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "AI Model" })
                         val detailed = AeginBridge.askAgentInSpaceDetailed(
-                            prompt = wirePrompt,
-                            spaceId = normalizedSpaceId,
-                            spaceName = activeSpaceName,
-                            sessionId = activeThread,
+                            prompt = turn.wirePrompt,
+                            spaceId = turn.spaceId,
+                            spaceName = turn.spaceName,
+                            sessionId = turn.sessionId,
                             prevSummary = null,
-                            assistantMode = currentAssistantMode
+                            assistantMode = turn.assistantMode
                         )
                         replyIsRetryable = detailed.retryable
                         detailed.text
                     }
                 } else {
                     mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
+                    sink.onStep("Reasoning ($liveCloudProviderName)...")
                     val detailed = AeginBridge.askAgentInSpaceDetailed(
-                        prompt = wirePrompt,
-                        spaceId = normalizedSpaceId,
-                        spaceName = activeSpaceName,
-                        sessionId = activeThread,
+                        prompt = turn.wirePrompt,
+                        spaceId = turn.spaceId,
+                        spaceName = turn.spaceName,
+                        sessionId = turn.sessionId,
                         prevSummary = null,
-                        assistantMode = currentAssistantMode
+                        assistantMode = turn.assistantMode
                     )
                     replyIsRetryable = detailed.retryable
                     detailed.text
@@ -1293,20 +1446,16 @@ fun HomeScreen(
                     effectiveReply.startsWith("Governance Policy Notice") &&
                     effectiveReply.contains("Would you like to continue anyway?", ignoreCase = true)
                 ) {
-                    val idx = messages.indexOfFirst { it.id == agentMsgId }
-                    if (idx >= 0) {
-                        messages.removeAt(idx)
-                        persistCurrentThreadMessages()
-                    }
-                    pendingGovernanceConfirmPrompt = trimmed
-                    pendingGovernanceConfirmScope = vaultScopePaths
-                    pendingGovernanceConfirmMessage = effectiveReply
-                    activeProcessNote = "Awaiting your confirmation..."
+                    TurnExecutionResult(
+                        text = "",
+                        retryable = false,
+                        governanceConfirmationMessage = effectiveReply
+                    )
                 } else if (replyIsRetryable) {
-                    hadDispatchError = true
-                    mascotController.onError("Check connectivity & retry")
-                    updateBubble(effectiveReply, null, true, trimmed)
-                    activeProcessNote = "Connection issue • Check connectivity and retry"
+                    TurnExecutionResult(
+                        text = effectiveReply,
+                        retryable = true
+                    )
                 } else {
                     val postSnap = try {
                         AeginBridge.getToolActivitySnapshot().also { toolSnapshot = it }
@@ -1326,29 +1475,27 @@ fun HomeScreen(
                     } else {
                         null
                     }
-                    updateBubble(effectiveReply, liveBrowserAttachment, false, null)
-                    activeProcessNote = "Ready • ${vaultStats.chunkCount} indexed sections"
+                    TurnExecutionResult(
+                        text = effectiveReply,
+                        toolAttachment = liveBrowserAttachment,
+                        retryable = false
+                    )
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                hadDispatchError = true
-                mascotController.onError("Check connectivity & retry")
                 var fallbackRetryable = true
-                val fallback = if (isLocalMode || isAutoMode) {
+                val fallback = if (liveLocalMode || liveAutoMode) {
                     try {
                         val detailed = AeginBridge.askAgentInSpaceDetailed(
-                            prompt = wirePrompt,
-                            spaceId = normalizedSpaceId,
-                            spaceName = activeSpaceName,
-                            sessionId = activeThread,
+                            prompt = turn.wirePrompt,
+                            spaceId = turn.spaceId,
+                            spaceName = turn.spaceName,
+                            sessionId = turn.sessionId,
                             prevSummary = null,
-                            assistantMode = currentAssistantMode
+                            assistantMode = turn.assistantMode
                         )
                         fallbackRetryable = detailed.retryable || detailed.text.isBlank()
-                        if (!fallbackRetryable) {
-                            hadDispatchError = false
-                        }
                         detailed.text.ifBlank {
                             "No response was received from the AI model. Please check your Internet or Reveila Cluster connectivity and retry."
                         }
@@ -1358,31 +1505,47 @@ fun HomeScreen(
                 } else {
                     "Connection error: ${e.message ?: "LLM request failed or timed out"}. Please check your Internet or Reveila Cluster connectivity and retry."
                 }
-                updateBubble(fallback, null, fallbackRetryable, if (fallbackRetryable) trimmed else null)
-                activeProcessNote = if (fallbackRetryable) "Connection issue • Check connectivity and retry" else "Ready • Fallback handled"
+                TurnExecutionResult(
+                    text = fallback,
+                    retryable = fallbackRetryable
+                )
             } finally {
                 AeginBridge.setVaultSearchScope(emptyList())
-                activePromptJob = null
-                activeAgentMsgId = null
-                isThinking = false
-                activeInferenceStepLabel = ""
-                if (!hadDispatchError) {
-                    mascotController.onHappySuccess()
-                    scope.launch {
-                        delay(1800L)
-                        if (!isThinking && mascotController.state.value.phase == com.reveila.aegin.ui.mascot.AeginMascotPhase.HAPPY_SUCCESS) {
-                            mascotController.onIdle()
-                        }
-                    }
-                }
-                try {
-                    toolSnapshot = AeginBridge.getToolActivitySnapshot()
-                } catch (_: Exception) {
-                }
-                syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName)
-                refreshRecentSpaces()
             }
         }
+
+        ChatTurnCoordinator.Default.enqueue(
+            request = request,
+            executor = executor,
+            onTurnFinished = { finalTurn ->
+                scope.launch {
+                    when (finalTurn.status) {
+                        TurnStatus.COMPLETED -> {
+                            activeProcessNote = "Ready • ${vaultStats.chunkCount} indexed sections"
+                            mascotController.onHappySuccess()
+                            delay(1800L)
+                            if (!isThinking && mascotController.state.value.phase == com.reveila.aegin.ui.mascot.AeginMascotPhase.HAPPY_SUCCESS) {
+                                mascotController.onIdle()
+                            }
+                        }
+                        TurnStatus.FAILED_RETRYABLE -> {
+                            mascotController.onError("Check connectivity & retry")
+                            activeProcessNote = "Connection issue • Check connectivity and retry"
+                        }
+                        TurnStatus.PROMOTED_TO_TASK -> {
+                            activeProcessNote = "Moved to Background Task • Check Tasks tab for progress"
+                        }
+                        else -> {}
+                    }
+                    try {
+                        toolSnapshot = AeginBridge.getToolActivitySnapshot()
+                    } catch (_: Exception) {
+                    }
+                    syncSpaceHistoryFromDb(targetSpaceId, targetSpaceName)
+                    refreshRecentSpaces()
+                }
+            }
+        )
     }
 
     fun refreshKnowledgeScopeList(forceRescan: Boolean) {
@@ -1410,14 +1573,12 @@ fun HomeScreen(
     }
 
     fun openVaultScopeSelector(mode: String = "SUMMARIZE") {
-        if (isThinking) return
         vaultScopeDialogMode = mode
         showSummarizeScopeDialog = true
         refreshKnowledgeScopeList(forceRescan = false)
     }
 
     fun dispatchKnowledgeShortcut(shortcutLabel: String, shortcutPrompt: String) {
-        if (isThinking) return
         if (hasNoActiveModel) {
             dispatchPrompt(shortcutPrompt)
             return
@@ -2387,6 +2548,65 @@ fun HomeScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                             }
+                            if (msg.turnStatus == TurnStatus.QUEUED && msg.turnId != null) {
+                                Row(
+                                    modifier = Modifier.padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(theme.card)
+                                            .border(1.dp, theme.glassBorder, CircleShape)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (msg.queuePosition > 0) "Queued #${msg.queuePosition}" else "Queued",
+                                            color = theme.subText,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(theme.cyan.copy(alpha = 0.14f))
+                                            .border(1.dp, theme.cyan.copy(alpha = 0.45f), CircleShape)
+                                            .clickable { promoteTurnToTask(msg.turnId) }
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "↗ Task",
+                                            color = theme.cyan,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(theme.danger.copy(alpha = 0.14f))
+                                            .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
+                                            .clickable { cancelQueuedTurn(msg.turnId) }
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "×",
+                                            color = theme.danger,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            } else if (msg.turnStatus == TurnStatus.CANCELLED) {
+                                Text(
+                                    text = "Cancelled",
+                                    color = theme.subText,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.padding(top = 3.dp, end = 4.dp)
+                                )
+                            }
                         }
                     }
                 } else {
@@ -2507,6 +2727,14 @@ fun HomeScreen(
                                 }
                             }
 
+                            if (msg.promotedTaskId != null) {
+                                AeginPillButton(
+                                    text = "View Background Task →",
+                                    leadingIcon = AeginIconType.CLOUD,
+                                    onClick = { onNavigateToTasks(null) }
+                                )
+                            }
+
                             if (!msg.id.startsWith("init-") && !isThinking && msg.text.isNotBlank()) {
                                 val clipboardManager = LocalClipboardManager.current
                                 var copiedRecently by remember(msg.id) { mutableStateOf(false) }
@@ -2621,7 +2849,10 @@ fun HomeScreen(
                 }
             }
 
-            if (isThinking) {
+            if (activeTurn != null) {
+                val offerBackground = ChatTurnCoordinator.shouldOfferBackgroundPromotion(activeTurn, activeTickNowMs)
+                val thinkingLabel = activeTurn.stepLabel.takeIf { it.isNotBlank() }
+                    ?: if (isLocalMode) "Thinking privately on your device..." else "Querying $cloudProviderName..."
                 item(key = "thinking_indicator") {
                     Row(
                         modifier = Modifier
@@ -2639,11 +2870,29 @@ fun HomeScreen(
                             color = if (isLocalMode) theme.primary else theme.cyan
                         )
                         Text(
-                            text = if (isLocalMode) "Thinking privately on your device..." else "Querying $cloudProviderName...",
+                            text = if (queuedTurnCount > 0) "$thinkingLabel • $queuedTurnCount queued" else thinkingLabel,
                             color = theme.subText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
+                        if (offerBackground) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(theme.cyan.copy(alpha = 0.16f))
+                                    .border(1.dp, theme.cyan.copy(alpha = 0.55f), CircleShape)
+                                    .clickable { promoteTurnToTask(activeTurn.turnId) }
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "↗ Background",
+                                    color = theme.cyan,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -3650,9 +3899,6 @@ fun HomeScreen(
                 }
                 showNewChatSpaceDialog = false
                 newChatSpaceNameInput = ""
-                activePromptJob?.cancel()
-                activePromptJob = null
-                isThinking = false
                 onSelectSpace(targetSpaceId, cleanedName)
             }
         }
@@ -4489,7 +4735,7 @@ private fun HomeFloatingComposerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (isVoiceSupported && !isThinking) {
+                if (isVoiceSupported) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -4538,15 +4784,16 @@ private fun HomeFloatingComposerBar(
                     }
                 }
 
-                val canSend = (prompt.isNotBlank() || attachedFiles.isNotEmpty() || isVoiceListening) &&
-                    !isThinking && !isVoiceTranscribing
+                val hasDraft = prompt.isNotBlank() || attachedFiles.isNotEmpty() || isVoiceListening
+                val canSend = hasDraft && !isVoiceTranscribing
+                val showStopButton = isThinking && !hasDraft
                 Box(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(
                             when {
-                                isThinking -> Brush.linearGradient(listOf(theme.danger, theme.danger.copy(alpha = 0.85f)))
+                                showStopButton -> Brush.linearGradient(listOf(theme.danger, theme.danger.copy(alpha = 0.85f)))
                                 canSend -> if (isLocalMode) resolvedTheme.pillButton.primaryEnabledBrush else theme.cloudGradient
                                 else -> Brush.linearGradient(
                                     listOf(
@@ -4557,12 +4804,12 @@ private fun HomeFloatingComposerBar(
                             }
                         )
                         .clickable(
-                            enabled = isThinking || canSend,
-                            onClick = { if (isThinking) onStop() else onSend() }
+                            enabled = showStopButton || canSend,
+                            onClick = { if (showStopButton) onStop() else onSend() }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isThinking) {
+                    if (showStopButton) {
                         Box(
                             modifier = Modifier
                                 .size(11.dp)

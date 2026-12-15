@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Minimum OS requirement: Android 9.0 Pie (API 28+), enforced via androidMinSdk=28 in libs.versions.toml.
+         Required for native ImageDecoder animated WebP playback, NNAPI/Vulkan local GGUF inference, and modern scoped storage. -->
+    <uses-sdk android:minSdkVersion="28" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

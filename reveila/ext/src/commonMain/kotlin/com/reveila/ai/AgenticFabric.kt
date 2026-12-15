@@ -626,8 +626,17 @@ open class AgenticFabric : SystemComponent() {
         subject.principals.add(principal)
 
         val modeOverride = assistantMode?.trim()?.takeIf { it.isNotEmpty() }
+        val mayUseLocalModel = modeOverride == null ||
+            modeOverride.equals("Auto", ignoreCase = true) ||
+            modeOverride.equals("On-Device Model", ignoreCase = true)
         val jsonResponse = if (session != null) {
-            processIntent(session, subject, userIntent, preferredProviderName = modeOverride)
+            if (mayUseLocalModel) {
+                LocalInferencePriorityGate.withInteractive {
+                    processIntent(session, subject, userIntent, preferredProviderName = modeOverride)
+                }
+            } else {
+                processIntent(session, subject, userIntent, preferredProviderName = modeOverride)
+            }
         } else {
             buildErrorResponse("OrchestrationService is not available")
         }

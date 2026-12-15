@@ -45,7 +45,7 @@ actual fun PlatformMascotVideoLoop(
     modifier: Modifier,
     fallback: @Composable () -> Unit
 ) {
-    var currentFrame by remember(clipKey) { mutableStateOf<ImageBitmap?>(null) }
+    var currentFrame by remember { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(clipKey) {
         val bytes = withContext(Dispatchers.IO) { DesktopMascotAnimCache.loadBytes(clipKey) }

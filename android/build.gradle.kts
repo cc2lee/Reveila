@@ -26,7 +26,7 @@ android {
     }
 
     defaultConfig {
-        minSdk = 26
+        minSdk = 28
         lint.targetSdk = 35
         buildConfigField("String", "REVEILA_PLATFORM", "\"ANDROID\"")
         buildConfigField("String", "REVEILA_PROPERTIES_URL", "\"\"")

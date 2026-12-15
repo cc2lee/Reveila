@@ -770,7 +770,8 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
 
             sandbox.checkExecutionGate(
                 stepLabel = stage3Label,
-                isGlobalSuspended = { resolveOrchestration()?.isSuspended() == true }
+                isGlobalSuspended = { resolveOrchestration()?.isSuspended() == true },
+                yieldForInteractiveLocal = isSelectedLocal
             )
 
             val fabric = resolveFabric()
@@ -883,7 +884,8 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             // Stage 4: Final gate before committing results
             sandbox.checkExecutionGate(
                 stepLabel = "Finalizing output & persisting to tasks/$taskId.json",
-                isGlobalSuspended = { resolveOrchestration()?.isSuspended() == true }
+                isGlobalSuspended = { resolveOrchestration()?.isSuspended() == true },
+                yieldForInteractiveLocal = isSelectedLocal
             )
 
             val latestDef = try {

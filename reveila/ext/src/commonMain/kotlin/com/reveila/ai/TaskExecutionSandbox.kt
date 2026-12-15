@@ -81,24 +81,34 @@ class TaskExecutionSandbox(
     }
 
     /**
-     * Cooperative suspension and preemptive kill gate checked before and between
-     * task execution stages, vault lookups, and LLM invocations.
+     * Cooperative suspension, interactive-priority yield, and preemptive kill gate checked before
+     * and between task execution stages, vault lookups, and LLM invocations.
      */
     suspend fun checkExecutionGate(
         stepLabel: String,
-        isGlobalSuspended: () -> Boolean = { false }
+        isGlobalSuspended: () -> Boolean = { false },
+        yieldForInteractiveLocal: Boolean = false
     ) {
         val jobActive = currentCoroutineContext()[Job]?.isActive ?: true
         if (state == STATE_KILLED || !jobActive) {
             throw CancellationException("Task [$taskId] killed in sandbox [$sandboxId].")
         }
 
-        while (state == STATE_SUSPENDED || isGlobalSuspended()) {
+        while (state == STATE_SUSPENDED || isGlobalSuspended() ||
+            (yieldForInteractiveLocal && LocalInferencePriorityGate.hasInteractiveDemand())
+        ) {
             val stillActive = currentCoroutineContext()[Job]?.isActive ?: true
             if (state == STATE_KILLED || !stillActive) {
                 throw CancellationException("Task [$taskId] killed while suspended in sandbox [$sandboxId].")
             }
-            delay(250)
+            if (yieldForInteractiveLocal && LocalInferencePriorityGate.hasInteractiveDemand() &&
+                state != STATE_SUSPENDED && !isGlobalSuspended()
+            ) {
+                currentStep = "Yielded to interactive chat — resuming shortly..."
+                LocalInferencePriorityGate.awaitNoInteractiveDemand()
+            } else {
+                delay(250)
+            }
         }
 
         currentStep = stepLabel

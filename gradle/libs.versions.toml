@@ -46,7 +46,7 @@ shadow = "8.3.5"
 
 # Android:
 androidCompileSdk = "35"
-androidMinSdk = "26"
+androidMinSdk = "28"
 androidTargetSdk = "35"
 androidJvmTarget = "17"
 androidGradlePlugin = "8.7.2" # Android Gradle Plugin version

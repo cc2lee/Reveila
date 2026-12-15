@@ -1,22 +1,58 @@
 package com.reveila.aegin.ui.mascot
 
-import android.graphics.SurfaceTexture
-import android.media.MediaPlayer
-import android.net.Uri
-import android.view.Surface
-import android.view.TextureView
+import android.content.Context
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.widget.ImageView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * In-memory cache for Android API 28+ native [AnimatedImageDrawable] animated WebP mascot clips.
+ * Pre-warming all 4 clips (~1.9 MB total) makes state transitions (idle <-> listening <-> working <-> happy)
+ * instantaneous (0ms frame swap) with crisp lossless/high-bitrate detail matching Windows Desktop.
+ */
+private object AndroidMascotWebpCache {
+    private val drawableCache = ConcurrentHashMap<Int, Drawable>()
+
+    fun getOrDecode(context: Context, rawResId: Int): Drawable? {
+        drawableCache[rawResId]?.let { return it }
+        return runCatching {
+            val source = ImageDecoder.createSource(context.resources, rawResId)
+            val drawable = ImageDecoder.decodeDrawable(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            if (drawable is AnimatedImageDrawable) {
+                drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+            }
+            drawableCache.putIfAbsent(rawResId, drawable) ?: drawable
+        }.getOrNull()
+    }
+
+    fun prewarmAll(context: Context) {
+        val pkg = context.packageName
+        for (key in listOf("idle", "listening", "working", "happy")) {
+            val resId = context.resources.getIdentifier("mascot_$key", "raw", pkg)
+            if (resId != 0 && !drawableCache.containsKey(resId)) {
+                getOrDecode(context, resId)
+            }
+        }
+    }
+}
 
 @Composable
 actual fun PlatformMascotVideoLoop(
@@ -25,9 +61,10 @@ actual fun PlatformMascotVideoLoop(
     fallback: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val resName = remember(clipKey) { "mascot_${clipKey.lowercase()}" }
-    val rawResId = remember(resName, context) {
-        context.resources.getIdentifier(resName, "raw", context.packageName)
+    val rawResId = remember(resName, appContext) {
+        appContext.resources.getIdentifier(resName, "raw", appContext.packageName)
     }
 
     if (rawResId == 0) {
@@ -35,91 +72,59 @@ actual fun PlatformMascotVideoLoop(
         return
     }
 
-    var isVideoReady by remember(rawResId) { mutableStateOf(false) }
-    var activePlayer by remember(rawResId) { mutableStateOf<MediaPlayer?>(null) }
+    // Keep the previous drawable visible until the requested clip is ready (0ms flash-free swap).
+    var activeDrawable by remember { mutableStateOf<Drawable?>(null) }
 
-    DisposableEffect(rawResId) {
-        onDispose {
-            runCatching {
-                activePlayer?.stop()
-                activePlayer?.release()
+    LaunchedEffect(rawResId) {
+        val decoded = withContext(Dispatchers.IO) {
+            AndroidMascotWebpCache.getOrDecode(appContext, rawResId)
+        }
+        if (decoded != null) {
+            (activeDrawable as? AnimatedImageDrawable)?.stop()
+            activeDrawable = decoded
+            if (decoded is AnimatedImageDrawable) {
+                decoded.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                decoded.start()
             }
-            activePlayer = null
+        }
+    }
+
+    // Pre-warm remaining clips in the background so future transitions are instant.
+    LaunchedEffect(appContext) {
+        withContext(Dispatchers.IO) {
+            AndroidMascotWebpCache.prewarmAll(appContext)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            (activeDrawable as? AnimatedImageDrawable)?.stop()
         }
     }
 
     Box(modifier = modifier) {
-        // Keep static 3D fallback visible underneath until the first decoded video frame paints (zero black flash)
-        if (!isVideoReady) {
+        if (activeDrawable == null) {
             fallback()
-        }
-
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(if (isVideoReady) 1f else 0f),
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = false
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-                            startLoopingPlayer(
-                                ctx = ctx,
-                                resId = rawResId,
-                                surfaceTexture = surfaceTexture,
-                                onCreated = { mp -> activePlayer = mp },
-                                onFirstFrame = { isVideoReady = true }
-                            )
-                        }
-
-                        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
-
-                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                            runCatching {
-                                activePlayer?.stop()
-                                activePlayer?.release()
-                            }
-                            activePlayer = null
-                            isVideoReady = false
-                            return true
-                        }
-
-                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        adjustViewBounds = false
+                    }
+                },
+                update = { imageView ->
+                    val current = activeDrawable
+                    if (imageView.drawable !== current) {
+                        imageView.setImageDrawable(current)
+                    }
+                    if (current is AnimatedImageDrawable && !current.isRunning) {
+                        current.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                        current.start()
                     }
                 }
-            }
-        )
-    }
-}
-
-private fun startLoopingPlayer(
-    ctx: android.content.Context,
-    resId: Int,
-    surfaceTexture: SurfaceTexture,
-    onCreated: (MediaPlayer) -> Unit,
-    onFirstFrame: () -> Unit
-) {
-    val uri = Uri.parse("android.resource://${ctx.packageName}/$resId")
-    val player = MediaPlayer()
-    onCreated(player)
-    runCatching {
-        player.setDataSource(ctx, uri)
-        player.setSurface(Surface(surfaceTexture))
-        player.isLooping = true
-        player.setVolume(0f, 0f)
-        player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
-        player.setOnInfoListener { _, what, _ ->
-            if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                onFirstFrame()
-            }
-            false
+            )
         }
-        player.setOnPreparedListener { mp ->
-            mp.start()
-            onFirstFrame()
-        }
-        player.prepareAsync()
-    }.onFailure {
-        runCatching { player.release() }
     }
 }

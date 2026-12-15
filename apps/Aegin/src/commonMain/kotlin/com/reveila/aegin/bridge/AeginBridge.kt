@@ -2016,6 +2016,72 @@ object AeginBridge {
         return invoke("AutonomousAgent", "runTaskNow", listOf(taskId))
     }
 
+    /**
+     * Promotes an inline chat prompt into a durable Tier 2 background task and triggers immediate execution.
+     * Returns the created `taskId` if successful, or null on failure.
+     */
+    suspend fun promotePromptToBackgroundTask(
+        prompt: String,
+        assistantMode: String = "Auto"
+    ): String? {
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return null
+        val title = cleaned
+            .replace(Regex("\\s+"), " ")
+            .take(56)
+            .let { if (cleaned.length > 56) "$it…" else it }
+        val executionTarget = when {
+            assistantMode.equals("On-Device Model", ignoreCase = true) -> "local"
+            assistantMode.equals("Auto", ignoreCase = true) -> "auto"
+            else -> "cloud"
+        }
+        val raw = try {
+            createTask(
+                title = title,
+                prompt = cleaned,
+                frequency = "once",
+                scheduleTime = "00:00",
+                requiresApproval = false,
+                intent = "auto",
+                executionTarget = executionTarget
+            )
+        } catch (_: Exception) {
+            return null
+        }
+        val taskId = extractTaskIdFromResponse(raw) ?: return null
+        try {
+            if (executionTarget == "local") {
+                InferenceLaneScheduler.Default.withLane(
+                    lane = InferenceLane.LOCAL_GGUF,
+                    priority = InferenceLaneScheduler.PRIORITY_BACKGROUND_TASK
+                ) {
+                    runTaskNow(taskId)
+                }
+            } else {
+                runTaskNow(taskId)
+            }
+        } catch (_: Exception) {
+            // Task was created even if immediate trigger failed; caller can still inspect it in TasksScreen.
+        }
+        return taskId
+    }
+
+    internal fun extractTaskIdFromResponse(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        try {
+            val el = json.parseToJsonElement(trimmed)
+            if (el is JsonObject) {
+                el["taskId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+                el["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+                el["task"]?.jsonObject?.get("taskId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        } catch (_: Exception) {
+        }
+        val regexMatch = Regex("\"taskId\"\\s*:\\s*\"([^\"]+)\"").find(trimmed)
+        return regexMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+
     suspend fun approveTask(taskId: String): String {
         return invoke("AutonomousAgent", "approveTask", listOf(taskId))
     }

@@ -1529,11 +1529,16 @@ actual object PlatformEngineBridge {
             emit("""{"__session_meta__":true,"sessionId":"$actualSessionId"}""")
 
             val answerBuilder = StringBuilder()
-            LlamaJniBridge.generateStream(formattedPrompt, stopToken, 256).collect { token ->
-                if (token.isNotEmpty()) {
-                    answerBuilder.append(token)
-                    emit(token)
+            com.reveila.ai.LocalInferencePriorityGate.beginInteractive()
+            try {
+                LlamaJniBridge.generateStream(formattedPrompt, stopToken, 256).collect { token ->
+                    if (token.isNotEmpty()) {
+                        answerBuilder.append(token)
+                        emit(token)
+                    }
                 }
+            } finally {
+                com.reveila.ai.LocalInferencePriorityGate.endInteractive()
             }
 
             val finalAnswer = answerBuilder.toString().trim()
