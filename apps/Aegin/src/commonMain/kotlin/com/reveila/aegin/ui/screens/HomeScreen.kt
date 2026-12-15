@@ -80,6 +80,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -2583,25 +2584,41 @@ fun HomeScreen(
                             horizontalAlignment = Alignment.End,
                             modifier = Modifier.widthIn(max = 310.dp)
                         ) {
+                            val userBubbleShape = RoundedCornerShape(
+                                topStart = 22.dp,
+                                topEnd = 22.dp,
+                                bottomStart = 22.dp,
+                                bottomEnd = 6.dp
+                            )
+                            val userBubbleAccent = if (isLocalMode) theme.primary else theme.cyan
+                            val userBubbleBrush = Brush.linearGradient(
+                                colors = if (theme.isDark) {
+                                    listOf(
+                                        lerp(theme.cardAlt, userBubbleAccent, 0.34f),
+                                        lerp(theme.card, userBubbleAccent, 0.24f)
+                                    )
+                                } else {
+                                    listOf(
+                                        lerp(theme.cardAlt, userBubbleAccent, 0.18f),
+                                        lerp(theme.card, userBubbleAccent, 0.12f)
+                                    )
+                                }
+                            )
                             Box(
                                 modifier = Modifier
-                                    .clip(
-                                        RoundedCornerShape(
-                                            topStart = 22.dp,
-                                            topEnd = 22.dp,
-                                            bottomStart = 22.dp,
-                                            bottomEnd = 6.dp
-                                        )
-                                    )
-                                    .background(
-                                        if (isLocalMode) theme.primaryGradient else theme.cloudGradient
+                                    .clip(userBubbleShape)
+                                    .background(userBubbleBrush)
+                                    .border(
+                                        1.dp,
+                                        userBubbleAccent.copy(alpha = if (theme.isDark) 0.42f else 0.34f),
+                                        userBubbleShape
                                     )
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
                                 SelectionContainer {
                                     Text(
                                         text = msg.text,
-                                        color = Color.White,
+                                        color = theme.text,
                                         fontSize = 15.sp,
                                         lineHeight = 21.sp,
                                         fontWeight = FontWeight.Medium
