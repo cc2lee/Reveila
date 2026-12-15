@@ -2386,5 +2386,6 @@ actual object PlatformEngineBridge {
     actual fun cancelActiveInference() {
         runCatching { LlamaJniBridge.cancelGeneration() }
         runCatching { com.reveila.ai.LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+        runCatching { com.reveila.tools.ToolActivityHub.clearInferenceStep() }
     }
 }

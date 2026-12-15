@@ -833,6 +833,7 @@ open class AgenticFabric : SystemComponent() {
         val resetTs = orchestrationService?.resetSpaceContext(target, spaceName)
             ?: sessionManager?.resetSpaceContext(target, spaceName)
             ?: return false
+        ToolActivityHub.clearTransientWindows()
         recordAuditLog(
             "CONTEXT_RESET",
             "User cleared AI context for space [$target] at $resetTs. Prior turns marked Do Not Include In Context (audit logs preserved)."

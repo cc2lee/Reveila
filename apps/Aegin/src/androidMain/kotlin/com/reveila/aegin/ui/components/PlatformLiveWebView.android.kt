@@ -7,6 +7,8 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -223,6 +225,12 @@ actual fun PlatformLiveWebView(
                     settings.loadWithOverviewMode = true
                     settings.builtInZoomControls = !isMiniPreview
                     settings.displayZoomControls = false
+                    try {
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                        }
+                    } catch (_: Throwable) {
+                    }
                     if (isMiniPreview) {
                         setInitialScale(55)
                     }

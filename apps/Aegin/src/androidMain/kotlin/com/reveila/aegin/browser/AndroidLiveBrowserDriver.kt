@@ -11,6 +11,8 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import com.reveila.tools.browser.LiveBrowserDomElement
 import com.reveila.tools.browser.LiveBrowserDomSnapshot
 import com.reveila.tools.browser.LiveBrowserDriver
@@ -90,6 +92,13 @@ class AndroidLiveBrowserDriver(
             }
             if (!nativeUa.isNullOrBlank()) {
                 settings.userAgentString = nativeUa
+            }
+            try {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Unable to clear X-Requested-With allow list: ${e.message}")
             }
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)

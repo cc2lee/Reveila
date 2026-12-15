@@ -163,6 +163,7 @@ kotlin {
                 implementation(libs.androidx.core.ktx)
                 implementation(libs.androidx.activity.compose)
                 implementation(libs.androidx.work.runtime.ktx)
+                implementation(libs.androidx.webkit)
                 implementation(libs.kotlinx.coroutines.android)
                 // Consumes the bytecode-sliced Reveila Core JAR instead of the full capability suite
                 implementation(files(tasks.named("sliceCapabilityJars")))

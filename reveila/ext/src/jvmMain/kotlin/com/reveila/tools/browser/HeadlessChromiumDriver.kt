@@ -365,6 +365,127 @@ class HeadlessChromiumDriver(
         }.getOrNull()
     }
 
+    val viewportWidth: Int get() = 1280
+    val viewportHeight: Int get() = 900
+
+    /**
+     * Ensures the persistent CDP browser is running and displaying [url] (without spawning any
+     * external OS browser window) so the user can interact directly inside Aegin's viewport.
+     */
+    fun ensureInteractiveSessionReady(url: String): ByteArray? {
+        if (!isAvailable()) return lastScreenshotPng
+        return runCatching {
+            ensureConnected()
+            val cur = lastSnapshot?.url.orEmpty()
+            if (url.startsWith("http", ignoreCase = true) && cur.isBlank()) {
+                sendCdp("Page.navigate", mapOf("url" to url), timeoutMs = 8_000L)
+                Thread.sleep(900L)
+            }
+            captureScreenshotPng()
+        }.getOrNull() ?: lastScreenshotPng
+    }
+
+    /**
+     * Dispatches a real left mouse click at CDP viewport coordinates `(x, y)` inside the active tab.
+     */
+    fun dispatchMouseClick(x: Double, y: Double): ByteArray? {
+        if (webSocket == null || process?.isAlive != true) return lastScreenshotPng
+        val cx = x.coerceIn(0.0, viewportWidth.toDouble())
+        val cy = y.coerceIn(0.0, viewportHeight.toDouble())
+        runCatching {
+            sendCdp("Input.dispatchMouseEvent", mapOf("type" to "mouseMoved", "x" to cx, "y" to cy), timeoutMs = 2_000L)
+            sendCdp(
+                "Input.dispatchMouseEvent",
+                mapOf("type" to "mousePressed", "x" to cx, "y" to cy, "button" to "left", "clickCount" to 1),
+                timeoutMs = 2_000L
+            )
+            sendCdp(
+                "Input.dispatchMouseEvent",
+                mapOf("type" to "mouseReleased", "x" to cx, "y" to cy, "button" to "left", "clickCount" to 1),
+                timeoutMs = 2_000L
+            )
+        }
+        Thread.sleep(160L)
+        return captureScreenshotPng()
+    }
+
+    /**
+     * Dispatches a mouse scroll wheel event at CDP viewport coordinates `(x, y)`.
+     */
+    fun dispatchMouseWheel(x: Double, y: Double, deltaX: Double, deltaY: Double): ByteArray? {
+        if (webSocket == null || process?.isAlive != true) return lastScreenshotPng
+        val cx = x.coerceIn(0.0, viewportWidth.toDouble())
+        val cy = y.coerceIn(0.0, viewportHeight.toDouble())
+        runCatching {
+            sendCdp(
+                "Input.dispatchMouseEvent",
+                mapOf(
+                    "type" to "mouseWheel",
+                    "x" to cx,
+                    "y" to cy,
+                    "deltaX" to deltaX,
+                    "deltaY" to deltaY
+                ),
+                timeoutMs = 2_000L
+            )
+        }
+        Thread.sleep(100L)
+        return captureScreenshotPng()
+    }
+
+    /**
+     * Inserts printable text directly into the focused DOM input inside the active CDP tab.
+     */
+    fun dispatchInsertText(text: String): ByteArray? {
+        if (text.isEmpty() || webSocket == null || process?.isAlive != true) return lastScreenshotPng
+        runCatching {
+            sendCdp("Input.insertText", mapOf("text" to text), timeoutMs = 2_000L)
+        }
+        Thread.sleep(90L)
+        return captureScreenshotPng()
+    }
+
+    /**
+     * Dispatches a non-printable control key (Enter, Backspace, Tab, Escape, Arrow keys) to the active CDP tab.
+     */
+    fun dispatchKeyPress(key: String, code: String, windowsVirtualKeyCode: Int): ByteArray? {
+        if (webSocket == null || process?.isAlive != true) return lastScreenshotPng
+        runCatching {
+            val base = mapOf(
+                "key" to key,
+                "code" to code,
+                "windowsVirtualKeyCode" to windowsVirtualKeyCode,
+                "nativeVirtualKeyCode" to windowsVirtualKeyCode
+            )
+            sendCdp("Input.dispatchKeyEvent", base + ("type" to "rawKeyDown"), timeoutMs = 2_000L)
+            sendCdp("Input.dispatchKeyEvent", base + ("type" to "keyUp"), timeoutMs = 2_000L)
+        }
+        Thread.sleep(130L)
+        return captureScreenshotPng()
+    }
+
+    /**
+     * Captures the live URL, cookie header, and rendered HTML from the currently active CDP tab
+     * WITHOUT closing or restarting the browser process — preserving all cookies, localStorage,
+     * and solved verification state seamlessly for Aegin's agent to continue.
+     */
+    @Synchronized
+    fun captureLiveStateForReturn(timeoutMs: Long = 5_000L): Triple<String, String, String> {
+        val snap = runCatching {
+            if (webSocket != null && process?.isAlive == true) {
+                extractSnapshot(lastSnapshot?.url.orEmpty(), timeoutMs = timeoutMs)
+            } else {
+                lastSnapshot
+            }
+        }.getOrNull() ?: lastSnapshot
+        captureScreenshotPng()
+        return Triple(
+            snap?.url.orEmpty(),
+            snap?.cookieHeader.orEmpty(),
+            snap?.rawHtml.orEmpty()
+        )
+    }
+
     @Synchronized
     private fun ensureConnected(): WebSocket {
         val existing = webSocket

@@ -816,13 +816,21 @@ fun HomeScreen(
             }
             if (hydrated.isNotEmpty() && !isThinking) {
                 val prev = threadMessagesMap[spaceKey].orEmpty()
-                val hasChanged = prev.size != hydrated.size ||
-                    prev.lastOrNull()?.id != hydrated.lastOrNull()?.id ||
-                    prev.lastOrNull()?.text != hydrated.lastOrNull()?.text
-                val hasNewMessages = hydrated.size > prev.size ||
-                    (prev.isNotEmpty() && prev.lastOrNull()?.id != hydrated.lastOrNull()?.id)
+                val preservedEphemeral = prev.filter { m ->
+                    m.promotedTaskId != null ||
+                        m.turnStatus == TurnStatus.QUEUED ||
+                        m.turnStatus == TurnStatus.PROMOTED_TO_TASK
+                }.filterNot { eph ->
+                    hydrated.any { it.id == eph.id || (it.sender == eph.sender && it.text == eph.text) }
+                }
+                val mergedHydrated = if (preservedEphemeral.isEmpty()) hydrated else hydrated + preservedEphemeral
+                val hasChanged = prev.size != mergedHydrated.size ||
+                    prev.lastOrNull()?.id != mergedHydrated.lastOrNull()?.id ||
+                    prev.lastOrNull()?.text != mergedHydrated.lastOrNull()?.text
+                val hasNewMessages = mergedHydrated.size > prev.size ||
+                    (prev.isNotEmpty() && prev.lastOrNull()?.id != mergedHydrated.lastOrNull()?.id)
                 if (hasChanged) {
-                    threadMessagesMap[spaceKey] = hydrated
+                    threadMessagesMap[spaceKey] = mergedHydrated
                     syncThreadMessages(spaceKey)
                 }
                 if (spaceKey == normalizedSpaceId && messages.isNotEmpty()) {
@@ -1009,7 +1017,13 @@ fun HomeScreen(
                 )
             }
             if (promoted != null) {
+                activeInferenceStepLabel = ""
                 activeProcessNote = "Moved to Background Task • Check Tasks tab for progress"
+                mascotController.onIdle()
+                try {
+                    toolSnapshot = AeginBridge.getToolActivitySnapshot()
+                } catch (_: Exception) {
+                }
             } else {
                 activeProcessNote = "Could not create background task — continuing inline."
             }
@@ -1025,6 +1039,10 @@ fun HomeScreen(
         scope.launch {
             val ok = AeginBridge.resetSpaceContext(targetSpaceId, targetSpaceName)
             if (ok) {
+                try {
+                    toolSnapshot = AeginBridge.getToolActivitySnapshot()
+                } catch (_: Exception) {
+                }
                 val nowMs = Clock.System.now().toEpochMilliseconds()
                 val dividerMsg = ChatMessage(
                     id = "ctx-reset-$targetSpaceId-$nowMs",

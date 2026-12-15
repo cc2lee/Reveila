@@ -438,6 +438,24 @@ object ToolActivityHub {
         updateWorkflowRun(null)
     }
 
+    /**
+     * Dismisses transient live browser/terminal/workflow/inference UI cards (e.g., on Context Reset)
+     * so stale tool cards from prior conversations never reappear below the Context Reset divider.
+     */
+    fun clearTransientWindows() {
+        lock.withLock {
+            publishLocked(
+                currentSnapshot.copy(
+                    browser = BrowserLiveActivity(),
+                    terminal = TerminalLiveActivity(),
+                    inference = InferenceStepActivity(),
+                    workflow = WorkflowLiveActivity(),
+                    pendingAuthorization = null
+                )
+            )
+        }
+    }
+
     private fun publishLocked(next: ToolActivitySnapshot) {
         val waiting = next.pendingAuthorization != null ||
             next.browser.waitingForUser ||
