@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -2540,13 +2541,15 @@ fun HomeScreen(
                                     )
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
-                                Text(
-                                    text = msg.text,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    lineHeight = 21.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = msg.text,
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        lineHeight = 21.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                             if (msg.turnStatus == TurnStatus.QUEUED && msg.turnId != null) {
                                 Row(

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -293,11 +295,12 @@ fun FormattedChatText(
     val theme = LocalAeginColors.current
     val blocks = remember(text) { parseChatBlocks(text) }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        blocks.forEach { block ->
+    SelectionContainer(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            blocks.forEach { block ->
             when (block) {
                 is ChatBlock.Heading -> {
                     val size = when (block.level) {
@@ -329,13 +332,15 @@ fun FormattedChatText(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top
                     ) {
-                        Text(
-                            text = block.marker,
-                            color = theme.cyan,
-                            fontSize = fontSize,
-                            lineHeight = lineHeight,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        DisableSelection {
+                            Text(
+                                text = block.marker,
+                                color = theme.cyan,
+                                fontSize = fontSize,
+                                lineHeight = lineHeight,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                         Text(
                             text = formatted,
                             color = baseColor,
@@ -390,6 +395,7 @@ fun FormattedChatText(
                     )
                 }
             }
+        }
         }
     }
 }
