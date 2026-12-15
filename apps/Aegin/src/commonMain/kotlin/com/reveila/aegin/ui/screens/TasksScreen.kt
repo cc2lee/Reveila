@@ -59,6 +59,7 @@ import com.reveila.aegin.bridge.AeginDisplayMapper
 import com.reveila.aegin.bridge.AuditLogItem
 import com.reveila.aegin.bridge.TaskItem
 import com.reveila.aegin.ui.PlatformBackHandler
+import com.reveila.aegin.ui.theme.AeginIconLabel
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
@@ -1298,13 +1299,14 @@ fun TasksScreen(
                                 .padding(horizontal = 18.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "⚡ Save & Run",
-                                color = theme.cyan,
-                                fontWeight = FontWeight.ExtraBold,
+                            AeginIconLabel(
+                                icon = AeginIconType.BOLT,
+                                text = "Save & Run",
+                                tint = theme.cyan,
+                                iconSize = 13.dp,
                                 fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.ExtraBold,
+                                spacing = 5.dp
                             )
                         }
                     }
@@ -1451,11 +1453,14 @@ private fun TaskControlCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "🌐 Source:",
-                    color = theme.cyan,
+                AeginIconLabel(
+                    icon = AeginIconType.GLOBE,
+                    text = "Source:",
+                    tint = theme.cyan,
+                    iconSize = 11.dp,
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    spacing = 4.dp
                 )
                 Text(
                     text = task.sourceUrl,
@@ -1608,11 +1613,14 @@ private fun TaskControlCard(
                         .clickable(enabled = !isBusy) { onPauseOrResume() }
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
-                    Text(
-                        text = if (isRunningInSandbox) "⏸ Pause" else "▶ Resume",
-                        color = if (isRunningInSandbox) theme.warning else theme.success,
+                    AeginIconLabel(
+                        icon = if (isRunningInSandbox) AeginIconType.PAUSE else AeginIconType.PLAY,
+                        text = if (isRunningInSandbox) "Pause" else "Resume",
+                        tint = if (isRunningInSandbox) theme.warning else theme.success,
+                        iconSize = 11.dp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 11.sp
+                        spacing = 5.dp
                     )
                 }
 
@@ -1624,11 +1632,14 @@ private fun TaskControlCard(
                         .clickable(enabled = !isBusy) { onKill() }
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
-                    Text(
-                        text = "⏹ Stop",
-                        color = theme.danger,
+                    AeginIconLabel(
+                        icon = AeginIconType.STOP,
+                        text = "Stop",
+                        tint = theme.danger,
+                        iconSize = 11.dp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 11.sp
+                        spacing = 5.dp
                     )
                 }
             } else {

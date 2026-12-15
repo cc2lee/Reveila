@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.reveila.aegin.bridge.AeginBridge
+import com.reveila.aegin.ui.theme.AeginIconLabel
+import com.reveila.aegin.ui.theme.AeginIconType
+import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.launch
 
@@ -154,9 +157,12 @@ fun CredentialVaultInputDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "🔐 Save Credential To Password Vault",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.LOCK,
+                        text = "Save Credential To Password Vault",
+                        tint = theme.primary,
+                        textColor = theme.text,
+                        iconSize = 16.dp,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -197,11 +203,14 @@ fun CredentialVaultInputDialog(
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "🔑 Username & Password",
-                        color = if (loginSelected) theme.primary else theme.subText,
+                    AeginIconLabel(
+                        icon = AeginIconType.KEY,
+                        text = "Username & Password",
+                        tint = if (loginSelected) theme.primary else theme.subText,
+                        iconSize = 13.dp,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        spacing = 5.dp
                     )
                 }
 
@@ -220,11 +229,14 @@ fun CredentialVaultInputDialog(
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "⚡ API Key / Token",
-                        color = if (apiSelected) theme.cyan else theme.subText,
+                    AeginIconLabel(
+                        icon = AeginIconType.BOLT,
+                        text = "API Key / Token",
+                        tint = if (apiSelected) theme.cyan else theme.subText,
+                        iconSize = 13.dp,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        spacing = 5.dp
                     )
                 }
             }
@@ -297,12 +309,24 @@ fun CredentialVaultInputDialog(
                     .border(1.dp, theme.success.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
                     .padding(10.dp)
             ) {
-                Text(
-                    text = "🛡️ Stored encrypted in Reveila Password & Secret Vault. Autonomous agents receive only a masked reference (SEC:...) and inject credentials blindly at runtime.",
-                    color = theme.text,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    AeginVectorIcon(
+                        type = AeginIconType.SHIELD,
+                        tint = theme.success,
+                        size = 15.dp,
+                        strokeWidth = 1.6.dp
+                    )
+                    Text(
+                        text = "Stored encrypted in Reveila Password & Secret Vault. Autonomous agents receive only a masked reference (SEC:...) and inject credentials blindly at runtime.",
+                        color = theme.text,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             if (statusMessage.isNotBlank()) {

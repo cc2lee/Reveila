@@ -126,6 +126,7 @@ import com.reveila.aegin.ui.components.WaitingForUserBanner
 import com.reveila.aegin.ui.mascot.AeginMascotMode
 import com.reveila.aegin.ui.mascot.AeginRobotDogMascot
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
+import com.reveila.aegin.ui.theme.AeginIconLabel
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginOrbAvatar
 import com.reveila.aegin.ui.theme.AeginPillButton
@@ -2300,11 +2301,14 @@ fun HomeScreen(
                                     }
                                     .padding(horizontal = 9.dp, vertical = 4.dp)
                             ) {
-                                Text(
-                                    text = if (isRunning) "⏸ Pause" else "▶ Resume",
-                                    color = if (isRunning) theme.warning else theme.success,
+                                AeginIconLabel(
+                                    icon = if (isRunning) AeginIconType.PAUSE else AeginIconType.PLAY,
+                                    text = if (isRunning) "Pause" else "Resume",
+                                    tint = if (isRunning) theme.warning else theme.success,
+                                    iconSize = 11.dp,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontWeight = FontWeight.ExtraBold,
+                                    spacing = 4.dp
                                 )
                             }
 
@@ -2325,11 +2329,14 @@ fun HomeScreen(
                                     }
                                     .padding(horizontal = 9.dp, vertical = 4.dp)
                             ) {
-                                Text(
-                                    text = "⏹ Stop",
-                                    color = theme.danger,
+                                AeginIconLabel(
+                                    icon = AeginIconType.STOP,
+                                    text = "Stop",
+                                    tint = theme.danger,
+                                    iconSize = 11.dp,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
+                                    fontWeight = FontWeight.ExtraBold,
+                                    spacing = 4.dp
                                 )
                             }
                         }
@@ -2789,11 +2796,15 @@ fun HomeScreen(
                                             }
                                             .padding(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
-                                        Text(
-                                            text = if (copiedRecently) "Copied ✓" else "Copy",
-                                            color = if (copiedRecently) theme.success else theme.subText,
+                                        AeginIconLabel(
+                                            icon = if (copiedRecently) AeginIconType.CHECK else AeginIconType.COPY,
+                                            text = if (copiedRecently) "Copied" else "Copy",
+                                            tint = if (copiedRecently) theme.success else theme.subText,
+                                            iconSize = 12.dp,
+                                            strokeWidth = 1.5.dp,
                                             fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            spacing = 5.dp
                                         )
                                     }
                                     if (PlatformVoiceController.isTtsSupported) {
@@ -2822,12 +2833,24 @@ fun HomeScreen(
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
-                                            Text(
-                                                text = if (isThisSpeaking) "⏹ Stop" else "🔊 Listen",
-                                                color = if (isThisSpeaking) theme.cyan else theme.subText,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
+                                            val listenTint = if (isThisSpeaking) theme.cyan else theme.subText
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                AeginVectorIcon(
+                                                    type = if (isThisSpeaking) AeginIconType.STOP else AeginIconType.SPEAKER,
+                                                    tint = listenTint,
+                                                    size = 12.dp,
+                                                    strokeWidth = 1.5.dp
+                                                )
+                                                Text(
+                                                    text = if (isThisSpeaking) "Stop" else "Listen",
+                                                    color = listenTint,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -4153,9 +4176,9 @@ fun HomeScreen(
         },
         confirmButtonLabel = when (vaultScopeDialogMode) {
             "ATTACH_REF" -> "+ Insert @Ref"
-            "ANALYZE" -> "🔗 Analyze"
-            "PIN" -> "✓ Apply Filter"
-            else -> "✦ Summarize"
+            "ANALYZE" -> "Analyze"
+            "PIN" -> "Apply Filter"
+            else -> "Summarize"
         },
         initialSelectedScopePaths = if (vaultScopeDialogMode == "PIN") pinnedVaultScopePaths else emptyList(),
         onRefresh = { refreshKnowledgeScopeList(forceRescan = true) },

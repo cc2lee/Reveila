@@ -36,6 +36,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.reveila.aegin.bridge.AeginBridge
+import com.reveila.aegin.ui.theme.AeginIconLabel
+import com.reveila.aegin.ui.theme.AeginIconType
+import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.launch
 
@@ -140,11 +143,14 @@ fun VaultFolderPickerDialog(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "📂 Documents",
-                        color = if (isDocsRoot) theme.primary else theme.subText,
+                    AeginIconLabel(
+                        icon = AeginIconType.VAULT,
+                        text = "Documents",
+                        tint = if (isDocsRoot) theme.primary else theme.subText,
+                        iconSize = 13.dp,
                         fontSize = 12.sp,
-                        fontWeight = if (isDocsRoot) FontWeight.Bold else FontWeight.Normal
+                        fontWeight = if (isDocsRoot) FontWeight.Bold else FontWeight.Normal,
+                        spacing = 5.dp
                     )
                 }
 
@@ -162,11 +168,14 @@ fun VaultFolderPickerDialog(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "📥 Download",
-                        color = if (isDownloadRoot) theme.primary else theme.subText,
+                    AeginIconLabel(
+                        icon = AeginIconType.DOWNLOAD,
+                        text = "Download",
+                        tint = if (isDownloadRoot) theme.primary else theme.subText,
+                        iconSize = 13.dp,
                         fontSize = 12.sp,
-                        fontWeight = if (isDownloadRoot) FontWeight.Bold else FontWeight.Normal
+                        fontWeight = if (isDownloadRoot) FontWeight.Bold else FontWeight.Normal,
+                        spacing = 5.dp
                     )
                 }
 
@@ -187,11 +196,14 @@ fun VaultFolderPickerDialog(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "🔍 Browse OS",
-                        color = theme.accent,
+                    AeginIconLabel(
+                        icon = AeginIconType.SEARCH,
+                        text = "Browse OS",
+                        tint = theme.accent,
+                        iconSize = 13.dp,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        spacing = 5.dp
                     )
                 }
             }
@@ -233,7 +245,15 @@ fun VaultFolderPickerDialog(
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        Text("⬆️ Up", color = theme.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        AeginIconLabel(
+                            icon = AeginIconType.ARROW_UP,
+                            text = "Up",
+                            tint = theme.text,
+                            iconSize = 12.dp,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            spacing = 4.dp
+                        )
                     }
                 }
             }
@@ -301,7 +321,12 @@ fun VaultFolderPickerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("📁", fontSize = 14.sp)
+                                AeginVectorIcon(
+                                    type = AeginIconType.VAULT,
+                                    tint = if (isRowSelected) theme.primary else theme.subText,
+                                    size = 14.dp,
+                                    strokeWidth = 1.6.dp
+                                )
                                 Text(
                                     text = folderName,
                                     color = if (isRowSelected) theme.primary else theme.text,

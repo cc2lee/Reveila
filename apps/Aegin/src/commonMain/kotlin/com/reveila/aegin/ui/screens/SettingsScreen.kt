@@ -75,6 +75,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import com.reveila.aegin.ui.PlatformBackHandler
 import com.reveila.aegin.ui.components.VaultFolderPickerDialog
 import com.reveila.aegin.ui.theme.AeginBrandPreset
+import com.reveila.aegin.ui.theme.AeginIconLabel
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginPillButton
 import com.reveila.aegin.ui.theme.AeginPillButtonVariant
@@ -1153,9 +1154,12 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "📁 Knowledge Vault",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.VAULT,
+                        text = "Knowledge Vault",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1349,13 +1353,14 @@ fun SettingsScreen(
                                     color = theme.cyan
                                 )
                             } else {
-                                Text(
-                                    text = "➕ Import Files",
-                                    color = theme.cyan,
-                                    fontWeight = FontWeight.ExtraBold,
+                                AeginIconLabel(
+                                    icon = AeginIconType.PLUS,
+                                    text = "Import Files",
+                                    tint = theme.cyan,
+                                    iconSize = 13.dp,
                                     fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    fontWeight = FontWeight.ExtraBold,
+                                    spacing = 5.dp
                                 )
                             }
                         }
@@ -1372,9 +1377,12 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "🌐 Web Search",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.GLOBE,
+                        text = "Web Search",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1705,9 +1713,12 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "🔐 Quick Privacy Controls",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.LOCK,
+                        text = "Quick Privacy Controls",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1800,9 +1811,12 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "📋 Privacy & Safety Audit Logs",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.CLIPBOARD,
+                        text = "Privacy & Safety Audit Logs",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1897,9 +1911,12 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "⚡ System Health",
-                            color = theme.text,
+                        AeginIconLabel(
+                            icon = AeginIconType.BOLT,
+                            text = "System Health",
+                            tint = theme.cyan,
+                            textColor = theme.text,
+                            iconSize = 15.dp,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -2021,9 +2038,12 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "🩺 On-Device AI Readiness",
-                            color = theme.text,
+                        AeginIconLabel(
+                            icon = AeginIconType.PULSE,
+                            text = "On-Device AI Readiness",
+                            tint = theme.cyan,
+                            textColor = theme.text,
+                            iconSize = 15.dp,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -2160,9 +2180,12 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "📂 Storage Locations",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.VAULT,
+                        text = "Storage Locations",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -2205,9 +2228,12 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "⚠️ Reset Application",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.WARNING,
+                        text = "Reset Application",
+                        tint = theme.danger,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -3241,9 +3267,12 @@ private fun AiSetupCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "🤖 Configure AI Providers",
-            color = theme.text,
+        AeginIconLabel(
+            icon = AeginIconType.ROBOT,
+            text = "Configure AI Providers",
+            tint = theme.cyan,
+            textColor = theme.text,
+            iconSize = 15.dp,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold
         )
@@ -3409,12 +3438,24 @@ private fun AiSetupCard(
                         .clickable(enabled = !isInstallingRuntime) { onInstallLocalRuntime() }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    Text(
-                        text = if (isInstallingRuntime) "Installing Runtime..." else "⬇️ Install Runtime",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (isInstallingRuntime) {
+                        Text(
+                            text = "Installing Runtime...",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        AeginIconLabel(
+                            icon = AeginIconType.DOWNLOAD,
+                            text = "Install Runtime",
+                            tint = Color.White,
+                            iconSize = 13.dp,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            spacing = 5.dp
+                        )
+                    }
                 }
             } else if (isLocal &&
                 capabilities.canRunLocalGguf &&
@@ -3459,9 +3500,12 @@ private fun AiSetupCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "⚡ Assign AI Models",
-            color = theme.text,
+        AeginIconLabel(
+            icon = AeginIconType.BOLT,
+            text = "Assign AI Models",
+            tint = theme.cyan,
+            textColor = theme.text,
+            iconSize = 15.dp,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold
         )
@@ -3684,7 +3728,15 @@ private fun LocalModelDownloadBanner(
                             .clickable { onPauseLocalDownload() }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
-                        Text("⏸ Pause", color = theme.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        AeginIconLabel(
+                            icon = AeginIconType.PAUSE,
+                            text = "Pause",
+                            tint = theme.warning,
+                            iconSize = 11.dp,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            spacing = 4.dp
+                        )
                     }
                 }
                 Box(
@@ -3740,11 +3792,14 @@ private fun LocalModelDownloadActionButtons(
             .clickable { onDownloadLocalModel() }
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Text(
-            text = if (partialBytes > 0L) "▶️ Resume (${AeginBridge.formatByteSize(partialBytes)})" else "⬇️ Download Offline AI",
-            color = Color.White,
+        AeginIconLabel(
+            icon = if (partialBytes > 0L) AeginIconType.PLAY else AeginIconType.DOWNLOAD,
+            text = if (partialBytes > 0L) "Resume (${AeginBridge.formatByteSize(partialBytes)})" else "Download Offline AI",
+            tint = Color.White,
+            iconSize = 13.dp,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            spacing = 5.dp
         )
     }
     if (partialBytes > 0L) {
@@ -3853,11 +3908,14 @@ private fun EditProviderDialog(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "🔒 On-Device AI",
-                        color = theme.primary,
+                    AeginIconLabel(
+                        icon = AeginIconType.LOCK,
+                        text = "On-Device AI",
+                        tint = theme.primary,
+                        iconSize = 12.dp,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        spacing = 5.dp
                     )
                     Text(
                         text = "Runs offline directly on this device for full privacy, unlike cloud providers that send requests off-device.",
@@ -3886,7 +3944,15 @@ private fun EditProviderDialog(
                                             .clickable { onPauseLocalDownload() }
                                             .padding(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
-                                        Text("⏸ Pause", color = theme.warning, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        AeginIconLabel(
+                                            icon = AeginIconType.PAUSE,
+                                            text = "Pause",
+                                            tint = theme.warning,
+                                            iconSize = 10.dp,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            spacing = 4.dp
+                                        )
                                     }
                                 }
                                 Box(
@@ -3917,12 +3983,24 @@ private fun EditProviderDialog(
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = if (isInstallingRuntime) "Installing On-Device AI Runtime..." else "⬇️ Install On-Device AI Runtime (llama-server)",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                if (isInstallingRuntime) {
+                                    Text(
+                                        text = "Installing On-Device AI Runtime...",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else {
+                                    AeginIconLabel(
+                                        icon = AeginIconType.DOWNLOAD,
+                                        text = "Install On-Device AI Runtime (llama-server)",
+                                        tint = Color.White,
+                                        iconSize = 13.dp,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        spacing = 6.dp
+                                    )
+                                }
                             }
                         }
                     } else if (!isReadyLocally) {
@@ -3951,11 +4029,14 @@ private fun EditProviderDialog(
                                         .clickable { onDownloadLocalModel() }
                                         .padding(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text(
-                                        text = if (partial > 0L) "▶️ Resume" else "⬇️ Download",
-                                        color = Color.White,
+                                    AeginIconLabel(
+                                        icon = if (partial > 0L) AeginIconType.PLAY else AeginIconType.DOWNLOAD,
+                                        text = if (partial > 0L) "Resume" else "Download",
+                                        tint = Color.White,
+                                        iconSize = 12.dp,
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        spacing = 5.dp
                                     )
                                 }
                                 if (partial > 0L) {
@@ -4768,13 +4849,14 @@ private fun EditProviderDialog(
                         Text("Testing Connection...", color = theme.cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
-                    Text(
-                        text = "🧪 Test Connection",
-                        color = if (canTestConnection) theme.cyan else theme.subText,
-                        fontWeight = FontWeight.ExtraBold,
+                    AeginIconLabel(
+                        icon = AeginIconType.FLASK,
+                        text = "Test Connection",
+                        tint = if (canTestConnection) theme.cyan else theme.subText,
+                        iconSize = 13.dp,
                         fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        fontWeight = FontWeight.ExtraBold,
+                        spacing = 6.dp
                     )
                 }
             }
@@ -4852,9 +4934,12 @@ private fun AppearanceThemeCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "🎨 App Themes",
-                    color = theme.text,
+                AeginIconLabel(
+                    icon = AeginIconType.PALETTE,
+                    text = "App Themes",
+                    tint = theme.cyan,
+                    textColor = theme.text,
+                    iconSize = 15.dp,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -5369,9 +5454,12 @@ private fun ProactiveAlertChannelsCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "🔌 Connect Apps",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.PLUG,
+                        text = "Connect Apps",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -5836,9 +5924,12 @@ private fun GovernancePolicyEditorCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "🛡️ Governance Policy",
-                        color = theme.text,
+                    AeginIconLabel(
+                        icon = AeginIconType.SHIELD,
+                        text = "Governance Policy",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -6101,9 +6192,12 @@ private fun DesktopCompanionPairingCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "🔗 Cluster",
-                    color = theme.text,
+                AeginIconLabel(
+                    icon = AeginIconType.LINK,
+                    text = "Cluster",
+                    tint = theme.cyan,
+                    textColor = theme.text,
+                    iconSize = 15.dp,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )

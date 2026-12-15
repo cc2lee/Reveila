@@ -248,10 +248,11 @@ fun VaultScopeSelectorDialog(
                         folders.forEach { folder ->
                             val isChecked = !selectEntireVault && folder.scopeKey in selectedKeys
                             ScopeCheckRow(
-                                title = if (folder.scopeKey == "__ROOT__") "📁 Root Files" else "📁 ${folder.displayName}/",
+                                title = if (folder.scopeKey == "__ROOT__") "Root Files" else "${folder.displayName}/",
                                 subtitle = "${folder.fileCount} ${if (folder.fileCount == 1) "file" else "files"}",
                                 checked = isChecked,
                                 accentColor = theme.primary,
+                                leadingIcon = AeginIconType.VAULT,
                                 onClick = {
                                     selectEntireVault = false
                                     selectedKeys = if (folder.scopeKey in selectedKeys) {
@@ -362,6 +363,7 @@ private fun ScopeCheckRow(
     subtitle: String,
     checked: Boolean,
     accentColor: Color,
+    leadingIcon: AeginIconType? = null,
     onClick: () -> Unit
 ) {
     val theme = LocalAeginColors.current
@@ -396,6 +398,14 @@ private fun ScopeCheckRow(
                     strokeWidth = 2.dp
                 )
             }
+        }
+        if (leadingIcon != null) {
+            AeginVectorIcon(
+                type = leadingIcon,
+                tint = if (checked) accentColor else theme.subText,
+                size = 14.dp,
+                strokeWidth = 1.6.dp
+            )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(

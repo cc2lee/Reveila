@@ -67,6 +67,7 @@ import com.reveila.aegin.bridge.PendingToolAuthState
 import com.reveila.aegin.bridge.TerminalLiveState
 import com.reveila.aegin.bridge.ToolHubSnapshot
 import com.reveila.aegin.bridge.WorkflowLiveState
+import com.reveila.aegin.ui.theme.AeginIconLabel
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginOrbAvatar
 import com.reveila.aegin.ui.theme.AeginVectorIcon
@@ -99,14 +100,14 @@ private fun formatBytesCompact(bytes: Long): String {
     }
 }
 
-private fun toolBadgeLabel(toolName: String): String = when (toolName.lowercase()) {
-    "virtual_browser" -> "🌐 Web Browser"
-    "terminal" -> ">_ Terminal"
-    "resumable_download" -> "⬇️ Downloader"
-    "secret_manager", "password_manager" -> "🔐 Secret Vault"
-    "workflow_plan" -> "📋 Multi-Step Plan"
-    "user_profile" -> "👤 Profile Input"
-    else -> "⚙️ Tool"
+private fun toolBadgeSpec(toolName: String): Pair<AeginIconType, String> = when (toolName.lowercase()) {
+    "virtual_browser" -> AeginIconType.GLOBE to "Web Browser"
+    "terminal" -> AeginIconType.BOLT to "Terminal"
+    "resumable_download" -> AeginIconType.DOWNLOAD to "Downloader"
+    "secret_manager", "password_manager" -> AeginIconType.LOCK to "Secret Vault"
+    "workflow_plan" -> AeginIconType.CLIPBOARD to "Multi-Step Plan"
+    "user_profile" -> AeginIconType.USER to "Profile Input"
+    else -> AeginIconType.SETTINGS to "Tool"
 }
 
 /**
@@ -167,16 +168,21 @@ fun ActiveWorkflowChecklistBanner(
                         .background(statusColor.copy(alpha = 0.18f))
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    Text(
-                        text = when (workflow.status) {
-                            "COMPLETED" -> "✓ DONE"
-                            "FAILED" -> "✕ FAILED"
-                            "WAITING_FOR_USER" -> "⏳ WAITING"
-                            else -> "⚡ STEP $activeStepNum/$totalCount"
-                        },
-                        color = statusColor,
+                    val (badgeIcon, badgeText) = when (workflow.status) {
+                        "COMPLETED" -> AeginIconType.CHECK to "DONE"
+                        "FAILED" -> AeginIconType.CLOSE to "FAILED"
+                        "WAITING_FOR_USER" -> AeginIconType.HOURGLASS to "WAITING"
+                        else -> AeginIconType.BOLT to "STEP $activeStepNum/$totalCount"
+                    }
+                    AeginIconLabel(
+                        icon = badgeIcon,
+                        text = badgeText,
+                        tint = statusColor,
+                        iconSize = 10.dp,
+                        strokeWidth = 1.6.dp,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Black
+                        fontWeight = FontWeight.Black,
+                        spacing = 4.dp
                     )
                 }
                 Text(
@@ -222,20 +228,34 @@ fun ActiveWorkflowChecklistBanner(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 workflow.steps.forEachIndexed { idx, step ->
-                    val icon = when (step.status) {
-                        "COMPLETED" -> "✅"
-                        "IN_PROGRESS" -> "🔄"
-                        "WAITING_FOR_USER" -> "⏳"
-                        "FAILED" -> "❌"
-                        "SKIPPED" -> "⏭️"
-                        else -> "⬜"
+                    val (stepIcon, stepTint) = when (step.status) {
+                        "COMPLETED" -> AeginIconType.CHECK to theme.success
+                        "IN_PROGRESS" -> AeginIconType.REFRESH to theme.cyan
+                        "WAITING_FOR_USER" -> AeginIconType.HOURGLASS to theme.warning
+                        "FAILED" -> AeginIconType.CLOSE to theme.danger
+                        "SKIPPED" -> AeginIconType.SKIP_NEXT to theme.subText
+                        else -> null to theme.subText
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(text = icon, fontSize = 11.sp)
+                        if (stepIcon != null) {
+                            AeginVectorIcon(
+                                type = stepIcon,
+                                tint = stepTint,
+                                size = 12.dp,
+                                strokeWidth = 1.6.dp
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 3.dp)
+                                    .size(8.dp)
+                                    .border(1.2.dp, theme.subText.copy(alpha = 0.6f), RoundedCornerShape(2.dp))
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${idx + 1}. ${step.title}",
@@ -341,19 +361,26 @@ fun WaitingForUserBanner(
                             .background(theme.warning)
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
-                        Text(
-                            text = "⏳ Input Required • Waiting For You",
-                            color = Color.Black,
+                        AeginIconLabel(
+                            icon = AeginIconType.HOURGLASS,
+                            text = "Input Required • Waiting For You",
+                            tint = Color.Black,
+                            iconSize = 11.dp,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Black
+                            fontWeight = FontWeight.Black,
+                            spacing = 4.dp
                         )
                     }
                 }
-                Text(
-                    text = toolBadgeLabel(pending.toolName),
-                    color = theme.warning,
+                val (toolIcon, toolLabel) = toolBadgeSpec(pending.toolName)
+                AeginIconLabel(
+                    icon = toolIcon,
+                    text = toolLabel,
+                    tint = theme.warning,
+                    iconSize = 12.dp,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    spacing = 4.dp
                 )
             }
 
@@ -628,12 +655,24 @@ fun WaitingForUserBanner(
                             }
                             .padding(horizontal = 11.dp, vertical = 7.dp)
                     ) {
-                        Text(
-                            text = if (!showScriptEditor) "✏️ Edit Script" else "Open Terminal",
-                            color = theme.text,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        if (!showScriptEditor) {
+                            AeginIconLabel(
+                                icon = AeginIconType.EDIT,
+                                text = "Edit Script",
+                                tint = theme.text,
+                                iconSize = 12.dp,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                spacing = 4.dp
+                            )
+                        } else {
+                            Text(
+                                text = "Open Terminal",
+                                color = theme.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
@@ -676,11 +715,14 @@ fun WaitingForUserBanner(
             ) {
                 Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(dotGlow))
                 Column {
-                    Text(
-                        text = "⏳ Browser Needs Your Help",
-                        color = theme.warning,
+                    AeginIconLabel(
+                        icon = AeginIconType.HOURGLASS,
+                        text = "Browser Needs Your Help",
+                        tint = theme.warning,
+                        iconSize = 12.dp,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Black
+                        fontWeight = FontWeight.Black,
+                        spacing = 4.dp
                     )
                     Text(
                         text = snapshot.browser.takeoverMessage.ifBlank {
@@ -813,12 +855,15 @@ fun MiniBrowserCard(
                         .clip(CircleShape)
                         .background(if (state.waitingForUser) theme.warning else if (isUser) theme.cyan else theme.success)
                 )
-                Text(
-                    text = "🌐 Web Browser",
-                    color = theme.text,
+                AeginIconLabel(
+                    icon = AeginIconType.GLOBE,
+                    text = "Web Browser",
+                    tint = theme.cyan,
+                    textColor = theme.text,
+                    iconSize = 12.dp,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
+                    spacing = 5.dp
                 )
                 val targetLabel = state.url.ifBlank { state.title }
                 if (targetLabel.isNotBlank()) {
@@ -834,18 +879,24 @@ fun MiniBrowserCard(
             Spacer(modifier = Modifier.width(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (isUser) {
-                    Text(
-                        text = "👤 Your Control",
-                        color = theme.cyan,
+                    AeginIconLabel(
+                        icon = AeginIconType.USER,
+                        text = "Your Control",
+                        tint = theme.cyan,
+                        iconSize = 11.dp,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        spacing = 4.dp
                     )
                 } else if (state.waitingForUser) {
-                    Text(
-                        text = "⏳ Input Needed",
-                        color = theme.warning,
+                    AeginIconLabel(
+                        icon = AeginIconType.HOURGLASS,
+                        text = "Input Needed",
+                        tint = theme.warning,
+                        iconSize = 11.dp,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        spacing = 4.dp
                     )
                 }
                 Text(
@@ -956,11 +1007,14 @@ private fun MiniTerminalCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isUser) {
-                    Text(
-                        text = "👤 Your Control",
-                        color = theme.cyan,
+                    AeginIconLabel(
+                        icon = AeginIconType.USER,
+                        text = "Your Control",
+                        tint = theme.cyan,
+                        iconSize = 11.dp,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        spacing = 4.dp
                     )
                 } else {
                     Text(
@@ -1046,22 +1100,27 @@ private fun MiniDownloadCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (lead != null) "⬇️ ${lead.fileName} (${state.items.size})" else "⬇️ File Downloader",
-                color = theme.text,
+            AeginIconLabel(
+                icon = AeginIconType.DOWNLOAD,
+                text = if (lead != null) "${lead.fileName} (${state.items.size})" else "File Downloader",
+                tint = theme.cyan,
+                textColor = theme.text,
+                iconSize = 12.dp,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                spacing = 5.dp,
                 modifier = Modifier.weight(1f)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (isUser) {
-                    Text(
-                        text = "👤 Your Control",
-                        color = theme.cyan,
+                    AeginIconLabel(
+                        icon = AeginIconType.USER,
+                        text = "Your Control",
+                        tint = theme.cyan,
+                        iconSize = 11.dp,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        spacing = 4.dp
                     )
                 } else {
                     Text(
@@ -1128,6 +1187,7 @@ private fun MiniDownloadCard(
 @Composable
 private fun LargeToolWindowFrame(
     title: String,
+    titleIcon: AeginIconType? = null,
     controlOwner: String,
     onTakeOver: () -> Unit,
     onReturnControl: () -> Unit,
@@ -1189,19 +1249,35 @@ private fun LargeToolWindowFrame(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = theme.text,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (isUser) "👤 You Are In Live Control" else "🤖 AI Agent Controlled",
-                        color = if (isUser) theme.cyan else theme.success,
+                    if (titleIcon != null) {
+                        AeginIconLabel(
+                            icon = titleIcon,
+                            text = title,
+                            tint = theme.cyan,
+                            textColor = theme.text,
+                            iconSize = 15.dp,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            spacing = 6.dp
+                        )
+                    } else {
+                        Text(
+                            text = title,
+                            color = theme.text,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    AeginIconLabel(
+                        icon = if (isUser) AeginIconType.USER else AeginIconType.ROBOT,
+                        text = if (isUser) "You Are In Live Control" else "AI Agent Controlled",
+                        tint = if (isUser) theme.cyan else theme.success,
+                        iconSize = 12.dp,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        spacing = 5.dp
                     )
                 }
                 Row(
@@ -1222,11 +1298,22 @@ private fun LargeToolWindowFrame(
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (isUser) "🤖 Return Control to AI" else "✋ Take Over Control",
-                            color = Color.White,
-                            style = centeredPillTextStyle
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            AeginVectorIcon(
+                                type = if (isUser) AeginIconType.ROBOT else AeginIconType.HAND,
+                                tint = Color.White,
+                                size = 12.dp,
+                                strokeWidth = 1.6.dp
+                            )
+                            Text(
+                                text = if (isUser) "Return Control to AI" else "Take Over Control",
+                                color = Color.White,
+                                style = centeredPillTextStyle
+                            )
+                        }
                     }
                     // Minimize back to inline mini-card in chat stream
                     Box(
@@ -1313,7 +1400,8 @@ fun LargeBrowserTakeoverDialog(
     var captureTrigger by remember { mutableStateOf(0) }
 
     LargeToolWindowFrame(
-        title = "🌐 Web Browser",
+        title = "Web Browser",
+        titleIcon = AeginIconType.GLOBE,
         controlOwner = state.controlOwner,
         onTakeOver = onTakeOver,
         onReturnControl = { captureTrigger += 1 },
@@ -1419,11 +1507,14 @@ fun LargeBrowserTakeoverDialog(
                         .clickable { onTakeOver() }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text(
-                        text = "🤖 View-only while AI controls browser • Tap to Take Over",
-                        color = theme.cyan,
+                    AeginIconLabel(
+                        icon = AeginIconType.ROBOT,
+                        text = "View-only while AI controls browser • Tap to Take Over",
+                        tint = theme.cyan,
+                        iconSize = 12.dp,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        spacing = 5.dp
                     )
                 }
             }
@@ -1565,7 +1656,15 @@ fun LargeTerminalTakeoverDialog(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("⏹ Stop", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    AeginIconLabel(
+                        icon = AeginIconType.STOP,
+                        text = "Stop",
+                        tint = Color.White,
+                        iconSize = 12.dp,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        spacing = 5.dp
+                    )
                 }
             }
         }
@@ -1585,7 +1684,8 @@ fun LargeDownloadTakeoverDialog(
 ) {
     val theme = LocalAeginColors.current
     LargeToolWindowFrame(
-        title = "⬇️ File Downloader",
+        title = "File Downloader",
+        titleIcon = AeginIconType.DOWNLOAD,
         controlOwner = state.controlOwner,
         onTakeOver = onTakeOver,
         onReturnControl = onReturnControl,
@@ -1688,7 +1788,15 @@ fun LargeDownloadTakeoverDialog(
                                         .clickable { onPauseDownload(item.downloadId) }
                                         .padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
-                                    Text("⏸ Pause", color = theme.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    AeginIconLabel(
+                                        icon = AeginIconType.PAUSE,
+                                        text = "Pause",
+                                        tint = theme.warning,
+                                        iconSize = 11.dp,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        spacing = 4.dp
+                                    )
                                 }
                             }
                             if (isPaused) {
@@ -1700,7 +1808,15 @@ fun LargeDownloadTakeoverDialog(
                                         .clickable { onResumeDownload(item.downloadId) }
                                         .padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
-                                    Text("▶ Resume", color = theme.success, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    AeginIconLabel(
+                                        icon = AeginIconType.PLAY,
+                                        text = "Resume",
+                                        tint = theme.success,
+                                        iconSize = 11.dp,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        spacing = 4.dp
+                                    )
                                 }
                             }
                             if (item.status != "COMPLETED" && item.status != "CANCELLED") {

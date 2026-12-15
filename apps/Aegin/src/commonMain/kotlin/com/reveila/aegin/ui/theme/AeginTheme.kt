@@ -12,9 +12,16 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -346,7 +353,33 @@ enum class AeginIconType {
     CLUSTER,
     CLUSTER_LEAD,
     MIC,
-    FILE
+    FILE,
+    SPEAKER,
+    STOP,
+    GLOBE,
+    DOWNLOAD,
+    CLIPBOARD,
+    USER,
+    ROBOT,
+    HOURGLASS,
+    PAUSE,
+    PLAY,
+    WARNING,
+    INFO,
+    SEARCH,
+    EDIT,
+    REFRESH,
+    ARROW_UP,
+    HAND,
+    PAW,
+    PULSE,
+    FLASK,
+    PALETTE,
+    PLUG,
+    LIGHTBULB,
+    LINK,
+    SKIP_NEXT,
+    COPY
 }
 
 /**
@@ -607,6 +640,49 @@ private fun DrawScope.drawAeginVectorIcon(
                 drawLine(tint, Offset(w * 0.58f, h * 0.34f), Offset(w * 0.78f, h * 0.34f), strokeWidth = sw * 0.9f, cap = StrokeCap.Round)
             }
 
+            AeginIconType.SPEAKER -> {
+                // Minimalist line-art speaker cone + two concentric sound-wave arcs
+                val cone = Path().apply {
+                    moveTo(w * 0.16f, h * 0.38f)
+                    lineTo(w * 0.34f, h * 0.38f)
+                    lineTo(w * 0.56f, h * 0.20f)
+                    lineTo(w * 0.56f, h * 0.80f)
+                    lineTo(w * 0.34f, h * 0.62f)
+                    lineTo(w * 0.16f, h * 0.62f)
+                    close()
+                }
+                drawPath(cone, color = tint, style = stroke)
+                drawArc(
+                    color = tint,
+                    startAngle = -42f,
+                    sweepAngle = 84f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.52f, h * 0.32f),
+                    size = Size(w * 0.24f, h * 0.36f),
+                    style = stroke
+                )
+                drawArc(
+                    color = tint,
+                    startAngle = -48f,
+                    sweepAngle = 96f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.54f, h * 0.20f),
+                    size = Size(w * 0.36f, h * 0.60f),
+                    style = stroke
+                )
+            }
+
+            AeginIconType.STOP -> {
+                // Minimalist line-art rounded stop square
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.24f, h * 0.24f),
+                    size = Size(w * 0.52f, h * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+                    style = stroke
+                )
+            }
+
             AeginIconType.THREAD -> {
                 drawLine(tint, Offset(w * 0.20f, h * 0.30f), Offset(w * 0.80f, h * 0.30f), strokeWidth = sw, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.20f, h * 0.52f), Offset(w * 0.65f, h * 0.52f), strokeWidth = sw, cap = StrokeCap.Round)
@@ -824,5 +900,273 @@ private fun DrawScope.drawAeginVectorIcon(
                 drawCircle(tint, radius = leafR, center = left, style = stroke)
                 drawCircle(tint, radius = leafR, center = right, style = stroke)
             }
+
+            AeginIconType.GLOBE -> {
+                val r = w * 0.36f
+                drawCircle(tint, radius = r, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
+                drawOval(tint, topLeft = Offset(w * 0.33f, h * 0.14f), size = Size(w * 0.34f, h * 0.72f), style = stroke)
+                drawLine(tint, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.84f, h * 0.50f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.DOWNLOAD -> {
+                drawLine(tint, Offset(w * 0.50f, h * 0.16f), Offset(w * 0.50f, h * 0.64f), strokeWidth = sw, cap = StrokeCap.Round)
+                val arrow = Path().apply {
+                    moveTo(w * 0.30f, h * 0.46f)
+                    lineTo(w * 0.50f, h * 0.66f)
+                    lineTo(w * 0.70f, h * 0.46f)
+                }
+                drawPath(arrow, color = tint, style = stroke)
+                val tray = Path().apply {
+                    moveTo(w * 0.18f, h * 0.68f)
+                    lineTo(w * 0.18f, h * 0.82f)
+                    lineTo(w * 0.82f, h * 0.82f)
+                    lineTo(w * 0.82f, h * 0.68f)
+                }
+                drawPath(tray, color = tint, style = stroke)
+            }
+
+            AeginIconType.CLIPBOARD -> {
+                drawRoundRect(tint, topLeft = Offset(w * 0.22f, h * 0.20f), size = Size(w * 0.56f, h * 0.66f), cornerRadius = CornerRadius(w * 0.10f, w * 0.10f), style = stroke)
+                drawRoundRect(tint, topLeft = Offset(w * 0.36f, h * 0.12f), size = Size(w * 0.28f, h * 0.14f), cornerRadius = CornerRadius(w * 0.06f, w * 0.06f), style = stroke)
+                drawLine(tint, Offset(w * 0.34f, h * 0.44f), Offset(w * 0.66f, h * 0.44f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.62f), Offset(w * 0.58f, h * 0.62f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.USER -> {
+                drawCircle(tint, radius = w * 0.16f, center = Offset(w * 0.50f, h * 0.32f), style = stroke)
+                drawArc(tint, startAngle = 190f, sweepAngle = 160f, useCenter = false, topLeft = Offset(w * 0.18f, h * 0.54f), size = Size(w * 0.64f, h * 0.46f), style = stroke)
+            }
+
+            AeginIconType.ROBOT -> {
+                drawLine(tint, Offset(w * 0.50f, h * 0.12f), Offset(w * 0.50f, h * 0.26f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.50f, h * 0.12f))
+                drawRoundRect(tint, topLeft = Offset(w * 0.18f, h * 0.26f), size = Size(w * 0.64f, h * 0.54f), cornerRadius = CornerRadius(w * 0.14f, w * 0.14f), style = stroke)
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.37f, h * 0.48f))
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.63f, h * 0.48f))
+                drawLine(tint, Offset(w * 0.36f, h * 0.66f), Offset(w * 0.64f, h * 0.66f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.HOURGLASS -> {
+                drawLine(tint, Offset(w * 0.24f, h * 0.16f), Offset(w * 0.76f, h * 0.16f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.24f, h * 0.84f), Offset(w * 0.76f, h * 0.84f), strokeWidth = sw, cap = StrokeCap.Round)
+                val p = Path().apply {
+                    moveTo(w * 0.28f, h * 0.16f)
+                    lineTo(w * 0.72f, h * 0.16f)
+                    lineTo(w * 0.50f, h * 0.50f)
+                    lineTo(w * 0.72f, h * 0.84f)
+                    lineTo(w * 0.28f, h * 0.84f)
+                    lineTo(w * 0.50f, h * 0.50f)
+                    close()
+                }
+                drawPath(p, color = tint, style = stroke)
+            }
+
+            AeginIconType.PAUSE -> {
+                drawLine(tint, Offset(w * 0.35f, h * 0.22f), Offset(w * 0.35f, h * 0.78f), strokeWidth = sw * 1.15f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.65f, h * 0.22f), Offset(w * 0.65f, h * 0.78f), strokeWidth = sw * 1.15f, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.PLAY -> {
+                val p = Path().apply {
+                    moveTo(w * 0.28f, h * 0.20f)
+                    lineTo(w * 0.78f, h * 0.50f)
+                    lineTo(w * 0.28f, h * 0.80f)
+                    close()
+                }
+                drawPath(p, color = tint, style = stroke)
+            }
+
+            AeginIconType.WARNING -> {
+                val tri = Path().apply {
+                    moveTo(w * 0.50f, h * 0.14f)
+                    lineTo(w * 0.86f, h * 0.82f)
+                    lineTo(w * 0.14f, h * 0.82f)
+                    close()
+                }
+                drawPath(tri, color = tint, style = stroke)
+                drawLine(tint, Offset(w * 0.50f, h * 0.40f), Offset(w * 0.50f, h * 0.60f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.50f, h * 0.71f))
+            }
+
+            AeginIconType.INFO -> {
+                drawCircle(tint, radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
+                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.50f, h * 0.33f))
+                drawLine(tint, Offset(w * 0.50f, h * 0.46f), Offset(w * 0.50f, h * 0.68f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.SEARCH -> {
+                drawCircle(tint, radius = w * 0.26f, center = Offset(w * 0.44f, h * 0.44f), style = stroke)
+                drawLine(tint, Offset(w * 0.63f, h * 0.63f), Offset(w * 0.84f, h * 0.84f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.EDIT -> {
+                val p = Path().apply {
+                    moveTo(w * 0.20f, h * 0.80f)
+                    lineTo(w * 0.26f, h * 0.58f)
+                    lineTo(w * 0.68f, h * 0.16f)
+                    lineTo(w * 0.84f, h * 0.32f)
+                    lineTo(w * 0.42f, h * 0.74f)
+                    close()
+                }
+                drawPath(p, color = tint, style = stroke)
+            }
+
+            AeginIconType.REFRESH -> {
+                drawArc(tint, startAngle = -35f, sweepAngle = 290f, useCenter = false, topLeft = Offset(w * 0.18f, h * 0.18f), size = Size(w * 0.64f, h * 0.64f), style = stroke)
+                val tip = Path().apply {
+                    moveTo(w * 0.72f, h * 0.16f)
+                    lineTo(w * 0.82f, h * 0.32f)
+                    lineTo(w * 0.64f, h * 0.34f)
+                }
+                drawPath(tip, color = tint, style = stroke)
+            }
+
+            AeginIconType.ARROW_UP -> {
+                drawLine(tint, Offset(w * 0.50f, h * 0.82f), Offset(w * 0.50f, h * 0.20f), strokeWidth = sw, cap = StrokeCap.Round)
+                val head = Path().apply {
+                    moveTo(w * 0.26f, h * 0.44f)
+                    lineTo(w * 0.50f, h * 0.20f)
+                    lineTo(w * 0.74f, h * 0.44f)
+                }
+                drawPath(head, color = tint, style = stroke)
+            }
+
+            AeginIconType.HAND -> {
+                // Minimalist raised hand / takeover palm
+                drawRoundRect(tint, topLeft = Offset(w * 0.26f, h * 0.44f), size = Size(w * 0.48f, h * 0.40f), cornerRadius = CornerRadius(w * 0.14f, w * 0.14f), style = stroke)
+                drawLine(tint, Offset(w * 0.34f, h * 0.44f), Offset(w * 0.34f, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.44f), Offset(w * 0.50f, h * 0.16f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.66f, h * 0.44f), Offset(w * 0.66f, h * 0.24f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.PAW -> {
+                drawOval(tint, topLeft = Offset(w * 0.26f, h * 0.48f), size = Size(w * 0.48f, h * 0.36f), style = stroke)
+                drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.26f, h * 0.36f), style = stroke)
+                drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.42f, h * 0.24f), style = stroke)
+                drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.58f, h * 0.24f), style = stroke)
+                drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.74f, h * 0.36f), style = stroke)
+            }
+
+            AeginIconType.PULSE -> {
+                val p = Path().apply {
+                    moveTo(w * 0.12f, h * 0.54f)
+                    lineTo(w * 0.30f, h * 0.54f)
+                    lineTo(w * 0.42f, h * 0.24f)
+                    lineTo(w * 0.56f, h * 0.78f)
+                    lineTo(w * 0.68f, h * 0.46f)
+                    lineTo(w * 0.88f, h * 0.46f)
+                }
+                drawPath(p, color = tint, style = stroke)
+            }
+
+            AeginIconType.FLASK -> {
+                drawLine(tint, Offset(w * 0.38f, h * 0.16f), Offset(w * 0.62f, h * 0.16f), strokeWidth = sw, cap = StrokeCap.Round)
+                val p = Path().apply {
+                    moveTo(w * 0.42f, h * 0.16f)
+                    lineTo(w * 0.42f, h * 0.40f)
+                    lineTo(w * 0.20f, h * 0.80f)
+                    lineTo(w * 0.80f, h * 0.80f)
+                    lineTo(w * 0.58f, h * 0.40f)
+                    lineTo(w * 0.58f, h * 0.16f)
+                }
+                drawPath(p, color = tint, style = stroke)
+                drawLine(tint, Offset(w * 0.30f, h * 0.64f), Offset(w * 0.70f, h * 0.64f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.PALETTE -> {
+                drawCircle(tint, radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.36f, h * 0.38f))
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.54f, h * 0.32f))
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.66f, h * 0.48f))
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.40f, h * 0.62f))
+            }
+
+            AeginIconType.PLUG -> {
+                drawLine(tint, Offset(w * 0.36f, h * 0.16f), Offset(w * 0.36f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.64f, h * 0.16f), Offset(w * 0.64f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawRoundRect(tint, topLeft = Offset(w * 0.26f, h * 0.36f), size = Size(w * 0.48f, h * 0.28f), cornerRadius = CornerRadius(w * 0.12f, w * 0.12f), style = stroke)
+                drawLine(tint, Offset(w * 0.50f, h * 0.64f), Offset(w * 0.50f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.LIGHTBULB -> {
+                drawArc(tint, startAngle = 140f, sweepAngle = 260f, useCenter = false, topLeft = Offset(w * 0.24f, h * 0.14f), size = Size(w * 0.52f, h * 0.52f), style = stroke)
+                drawLine(tint, Offset(w * 0.38f, h * 0.72f), Offset(w * 0.62f, h * 0.72f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.42f, h * 0.84f), Offset(w * 0.58f, h * 0.84f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.LINK -> {
+                drawRoundRect(tint, topLeft = Offset(w * 0.14f, h * 0.38f), size = Size(w * 0.40f, h * 0.24f), cornerRadius = CornerRadius(w * 0.12f, w * 0.12f), style = stroke)
+                drawRoundRect(tint, topLeft = Offset(w * 0.46f, h * 0.38f), size = Size(w * 0.40f, h * 0.24f), cornerRadius = CornerRadius(w * 0.12f, w * 0.12f), style = stroke)
+            }
+
+            AeginIconType.SKIP_NEXT -> {
+                val p = Path().apply {
+                    moveTo(w * 0.20f, h * 0.22f)
+                    lineTo(w * 0.58f, h * 0.50f)
+                    lineTo(w * 0.20f, h * 0.78f)
+                    close()
+                }
+                drawPath(p, color = tint, style = stroke)
+                drawLine(tint, Offset(w * 0.74f, h * 0.22f), Offset(w * 0.74f, h * 0.78f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.COPY -> {
+                // Minimalist overlapping two-page copy icon
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.34f, h * 0.32f),
+                    size = Size(w * 0.48f, h * 0.54f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke
+                )
+                val back = Path().apply {
+                    moveTo(w * 0.64f, h * 0.32f)
+                    lineTo(w * 0.64f, h * 0.20f)
+                    lineTo(w * 0.22f, h * 0.20f)
+                    lineTo(w * 0.22f, h * 0.68f)
+                    lineTo(w * 0.34f, h * 0.68f)
+                }
+                drawPath(back, color = tint, style = stroke)
+            }
         }
+}
+
+/**
+ * Reusable crisp line-art icon + text label row that replaces inconsistent system emojis across
+ * buttons, section headers, status pills, and banners.
+ */
+@Composable
+fun AeginIconLabel(
+    icon: AeginIconType,
+    text: String,
+    tint: Color,
+    textColor: Color = tint,
+    iconSize: Dp = 14.dp,
+    strokeWidth: Dp = 1.6.dp,
+    fontSize: TextUnit = 12.sp,
+    fontWeight: FontWeight = FontWeight.Bold,
+    spacing: Dp = 6.dp,
+    maxLines: Int = 1,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing)
+    ) {
+        AeginVectorIcon(
+            type = icon,
+            tint = tint,
+            size = iconSize,
+            strokeWidth = strokeWidth
+        )
+        Text(
+            text = text,
+            color = textColor,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

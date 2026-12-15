@@ -32,6 +32,8 @@ import com.reveila.aegin.ui.mascot.AeginMascotMode
 import com.reveila.aegin.ui.mascot.AeginMascotPhase
 import com.reveila.aegin.ui.mascot.AeginMascotState
 import com.reveila.aegin.ui.mascot.AeginRobotDogMascot
+import com.reveila.aegin.ui.theme.AeginIconLabel
+import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.delay
 
@@ -72,9 +74,12 @@ fun CompanionSelectorCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "🐾 Companion Personality",
-                    color = theme.text,
+                AeginIconLabel(
+                    icon = AeginIconType.PAW,
+                    text = "Companion Personality",
+                    tint = theme.cyan,
+                    textColor = theme.text,
+                    iconSize = 15.dp,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
