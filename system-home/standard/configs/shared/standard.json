@@ -96,7 +96,9 @@
             "class": "com.reveila.ai.LlmProviderFactory",
             "description": "Factory for LLM providers.",
             "thread-safe": true,
-            "dependencies": [],
+            "dependencies": [
+                "SecretManager"
+            ],
             "methods": [
                 {
                     "name": "loadProviders",

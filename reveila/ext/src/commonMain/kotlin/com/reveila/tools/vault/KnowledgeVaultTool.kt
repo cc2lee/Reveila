@@ -13,13 +13,14 @@ class KnowledgeVaultTool(
     override fun getName(): String = "knowledge_vault"
 
     override fun getDescription(): String = """
-        PRIMARY tool for inspecting and analyzing files in the user's Knowledge Vault (bills, invoices, notes, reports, PDFs, DOCX, CSV, etc.).
-        Use this tool for folder-wide aggregation (e.g. top 5 expenses, totals), comparisons, and relationship / cause-effect analysis across multiple files.
+        PRIMARY tool for inspecting the user's Reference Library (curated, read-only truth docs) and Space Working Docs (active source files like statements, invoices, notes, PDFs, DOCX, CSV).
+        Workflow: Use catalog-first navigation — list_files / search / grep to locate the exact relevant files, then read_file (with offset pagination if needed) instead of dumping huge folders.
         Commands:
         - list_files: { "action": "list_files", "folder": "optional subfolder like expenses/" } (lists all indexed folders and files with modification timestamps and NEW/UPDATED/UNCHANGED status)
         - recent_changes: { "action": "recent_changes", "folder": "optional subfolder", "sinceHours": 24, "advanceCheckpoint": true } (returns deterministic New, Updated, and Deleted files since the last watch checkpoint or lookback window)
-        - analyze_folder: { "action": "analyze_folder", "folder": "expenses/" } (reads EVERY file in the folder into a structured multi-file dossier for totals, rankings, and cause-effect analysis)
-        - read_file: { "action": "read_file", "path": "expenses/electric-bill.pdf" } (reads full content of a specific file)
+        - analyze_folder: { "action": "analyze_folder", "folder": "expenses/" } (reads files in a bounded folder; automatically returns a Catalog Manifest if the scope is too large for inline dump)
+        - read_file: { "action": "read_file", "path": "expenses/electric-bill.pdf", "offset": 0, "maxChars": 24000 } (reads file content; if truncated, call again with the returned offset to read remaining pages until end of file)
+        - grep: { "action": "grep", "path": "expenses/statement.pdf", "query": "RaceTrac|Walmart|fee", "maxMatches": 40, "contextLines": 1 } (searches EVERY line of a large file regardless of length — supports '|' OR terms)
         - search: { "action": "search", "query": "cloud hosting charges", "folder": "optional subfolder" }
     """.trimIndent()
 
@@ -86,7 +87,10 @@ class KnowledgeVaultTool(
                 }
 
                 "analyze_folder", "analyze", "dossier", "read_folder" -> {
-                    val maxTotal = (args["maxChars"] as? Number)?.toInt()?.coerceIn(4_000, 48_000) ?: 24_000
+                    val isLocalModel = (args["_modelClass"] as? String).equals("local", ignoreCase = true)
+                    val defaultBudget = if (isLocalModel) 10_000 else 32_000
+                    val maxBudgetCap = if (isLocalModel) 16_000 else 64_000
+                    val maxTotal = (args["maxChars"] as? Number)?.toInt()?.coerceIn(4_000, maxBudgetCap) ?: defaultBudget
                     vault.buildFolderDossier(scopePaths = scopeList, maxTotalChars = maxTotal)
                 }
 
@@ -96,8 +100,35 @@ class KnowledgeVaultTool(
                         ?: (args["docId"] as? String)
                         ?: (args["target"] as? String)
                         ?: return "Error: 'path' parameter is required for read_file."
-                    val maxChars = (args["maxChars"] as? Number)?.toInt()?.coerceIn(1_000, 24_000) ?: 10_000
-                    vault.readDocumentContent(path, maxChars)
+                    val isLocalModel = (args["_modelClass"] as? String).equals("local", ignoreCase = true)
+                    val defaultMaxChars = if (isLocalModel) 6_000 else 24_000
+                    val maxCharsCap = if (isLocalModel) 10_000 else 60_000
+                    val maxChars = (args["maxChars"] as? Number)?.toInt()?.coerceIn(1_000, maxCharsCap) ?: defaultMaxChars
+                    val offset = (args["offset"] as? Number)?.toInt()
+                        ?: (args["startChar"] as? Number)?.toInt()
+                        ?: 0
+                    vault.readDocumentContent(path, maxChars = maxChars, offset = offset)
+                }
+
+                "grep", "search_document", "search_file", "find_in_file" -> {
+                    val path = (args["path"] as? String)
+                        ?: (args["file"] as? String)
+                        ?: (args["docId"] as? String)
+                        ?: (args["target"] as? String)
+                        ?: return "Error: 'path' parameter is required for grep."
+                    val query = (args["query"] as? String)
+                        ?: (args["q"] as? String)
+                        ?: (args["pattern"] as? String)
+                        ?: (args["text"] as? String)
+                        ?: return "Error: 'query' parameter is required for grep."
+                    val maxMatches = (args["maxMatches"] as? Number)?.toInt()?.coerceIn(1, 200) ?: 40
+                    val contextLines = (args["contextLines"] as? Number)?.toInt()?.coerceIn(0, 3) ?: 1
+                    vault.searchInDocument(
+                        docIdOrPath = path,
+                        query = query,
+                        maxMatches = maxMatches,
+                        contextLines = contextLines
+                    )
                 }
 
                 "search", "find" -> {
@@ -118,7 +149,7 @@ class KnowledgeVaultTool(
                     }
                 }
 
-                else -> "Unknown knowledge_vault action: '$action'. Available actions: list_files, recent_changes, analyze_folder, read_file, search."
+                else -> "Unknown knowledge_vault action: '$action'. Available actions: list_files, recent_changes, analyze_folder, read_file, grep, search."
             }
         } catch (e: Exception) {
             "KnowledgeVault Tool Error [$action]: ${e.message}"

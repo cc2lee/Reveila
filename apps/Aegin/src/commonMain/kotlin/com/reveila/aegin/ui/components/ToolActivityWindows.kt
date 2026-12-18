@@ -107,6 +107,7 @@ private fun toolBadgeSpec(toolName: String): Pair<AeginIconType, String> = when 
     "secret_manager", "password_manager" -> AeginIconType.LOCK to "Secret Vault"
     "workflow_plan" -> AeginIconType.CLIPBOARD to "Multi-Step Plan"
     "user_profile" -> AeginIconType.USER to "Profile Input"
+    "vault_save_document" -> AeginIconType.CLIPBOARD to "AI Docs"
     else -> AeginIconType.SETTINGS to "Tool"
 }
 

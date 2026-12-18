@@ -16,8 +16,122 @@ open class OpenAiLlmProvider : BaseLlmProvider() {
 
     var allowNoApiKey: Boolean = false
 
+    /** When true and the request carries an [LlmTextDeltaListener], responses are requested via SSE streaming. */
+    var streamingEnabled: Boolean = true
+
     init {
         this.endpoint = "https://api.openai.com/v1/chat/completions"
+    }
+
+    @Throws(LlmException::class)
+    override fun invoke(request: LlmRequest): LlmResponse {
+        val listener = LlmStreaming.listenerOf(request)
+        if (listener == null || !streamingEnabled) return super.invoke(request)
+        return try {
+            invokeStreaming(request, listener)
+        } catch (e: LlmException) {
+            throw e
+        } catch (e: Exception) {
+            logger.severe("Streaming invoke failed for ${getName()}: ${e.message}")
+            throw LlmException(e.message, e)
+        }
+    }
+
+    /**
+     * OpenAI-compatible SSE streaming (`stream: true`), used by OpenAI, DeepSeek, Gemini's OpenAI endpoint and most
+     * self-hosted servers. Content deltas are forwarded to [listener] as they arrive; the complete response
+     * (content, reasoning and merged tool-call deltas) is then re-assembled and parsed exactly like a
+     * non-streaming reply so all downstream agent-loop logic is unchanged. Servers that ignore `stream`
+     * and return a plain JSON body are handled transparently.
+     */
+    private fun invokeStreaming(request: LlmRequest, listener: LlmTextDeltaListener): LlmResponse {
+        val httpService = getHttpClientService() ?: throw LlmException("HttpClientService unavailable")
+        val url = endpoint ?: ""
+        val baseBody = Json.parseToJsonElement(buildRequestBody(request)).jsonObject
+        val body = JsonObject(baseBody.toMutableMap().apply { put("stream", JsonPrimitive(true)) }).toString()
+
+        val content = StringBuilder()
+        val reasoning = StringBuilder()
+        val nonSseBody = StringBuilder()
+        var sawSse = false
+        var finishReason: String? = null
+        val toolNames = mutableMapOf<Int, String>()
+        val toolArgs = mutableMapOf<Int, StringBuilder>()
+
+        httpService.invokeRestStreaming(url, "POST", body, com.reveila.service.HttpClientService.JSON, getHeaders()) { line ->
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("data:")) {
+                if (!sawSse && trimmed.isNotEmpty() && !trimmed.startsWith(":") && !trimmed.startsWith("event:")) {
+                    nonSseBody.append(line).append('\n')
+                }
+                return@invokeRestStreaming
+            }
+            sawSse = true
+            val data = trimmed.removePrefix("data:").trim()
+            if (data.isEmpty() || data == "[DONE]") return@invokeRestStreaming
+            val chunk = try {
+                Json.parseToJsonElement(data).jsonObject
+            } catch (_: Exception) {
+                return@invokeRestStreaming
+            }
+            val choice = chunk["choices"]?.takeIf { it !is JsonNull }?.jsonArray?.firstOrNull() as? JsonObject
+                ?: return@invokeRestStreaming
+            extractJsonString(choice["finish_reason"])?.let { finishReason = it }
+            val delta = choice["delta"] as? JsonObject ?: return@invokeRestStreaming
+            extractJsonString(delta["reasoning_content"])?.let { reasoning.append(it) }
+            extractJsonString(delta["content"])?.let { piece ->
+                if (piece.isNotEmpty()) {
+                    content.append(piece)
+                    try {
+                        listener.onTextDelta(piece)
+                    } catch (_: Exception) {
+                        // Listener failures must never break the model invocation.
+                    }
+                }
+            }
+            val calls = delta["tool_calls"]?.takeIf { it !is JsonNull }?.jsonArray
+            calls?.forEachIndexed { pos, el ->
+                val callObj = el as? JsonObject ?: return@forEachIndexed
+                val idx = extractJsonString(callObj["index"])?.toIntOrNull() ?: pos
+                val fn = callObj["function"] as? JsonObject ?: return@forEachIndexed
+                extractJsonString(fn["name"])?.takeIf { it.isNotBlank() }?.let { toolNames[idx] = it }
+                extractJsonString(fn["arguments"])?.let { toolArgs.getOrPut(idx) { StringBuilder() }.append(it) }
+            }
+        }
+
+        if (!sawSse) {
+            val raw = nonSseBody.toString().trim()
+            if (raw.isEmpty()) throw LlmException("Empty response received from LLM endpoint: $url")
+            return parseResponse(raw)
+        }
+
+        val assembled = buildJsonObject {
+            put("choices", buildJsonArray {
+                add(buildJsonObject {
+                    finishReason?.let { put("finish_reason", it) }
+                    put("message", buildJsonObject {
+                        put("role", "assistant")
+                        put("content", content.toString())
+                        if (reasoning.isNotEmpty()) put("reasoning_content", reasoning.toString())
+                        if (toolNames.isNotEmpty()) {
+                            put("tool_calls", buildJsonArray {
+                                for (idx in toolNames.keys.sorted()) {
+                                    val name = toolNames.getValue(idx)
+                                    add(buildJsonObject {
+                                        put("type", "function")
+                                        put("function", buildJsonObject {
+                                            put("name", name)
+                                            put("arguments", toolArgs[idx]?.toString().orEmpty())
+                                        })
+                                    })
+                                }
+                            })
+                        }
+                    })
+                })
+            })
+        }
+        return parseResponse(assembled.toString())
     }
 
     @Throws(LlmException::class)

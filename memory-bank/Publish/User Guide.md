@@ -9,10 +9,12 @@ Welcome to **Reveila-Suite** and the **Aegin App**, your sovereign AI assistant 
 | Feature | What It Does |
 | :--- | :--- |
 | **Assistant Chat** | Your main natural-language interface. Ask questions, manage reminders/tasks, save standing rules, analyze files, or run tools—all in plain English. |
-| **Spaces** | Separate workspaces (e.g., *Main Space*, *Work*, *Finance*, *Personal*). Each Space keeps its own conversation history and optional Space-specific instructions. |
+| **Spaces** | Separate workspaces (e.g., *Main Space*, *Work*, *Finance*, *Personal*). Each Space keeps its own conversation history, optional Space-specific instructions, and its own **Space Working Docs** folder. |
 | **Standing Instructions** | Persistent rules the AI remembers on **every turn** until you change or remove them (e.g., *"Never include adult sexual topics"*, *"Always format tasks as a numbered list"*). |
 | **Tasks & Reminders** | Background recurring tasks (daily, weekly, hourly, every 15 min) and exact date/time reminders that deliver proactive notifications. |
-| **Knowledge Vault** | Private on-device/sovereign document index (PDFs, notes, bills, invoices, reports) that the AI searches and analyzes without leaking your files. |
+| **Knowledge Vault (Reference Library)** | Your curated, **read-only** library of authoritative reference documents (policies, contracts, manuals, specs, records) that Aegin searches on demand without modifying them. |
+| **Space Working Docs** | Per-Space active source inputs (statements, receipts, drafts, attachments) stored in `Documents/Reveila-Working/<space>/` so temporary work never pollutes your Reference Library. |
+| **AI Memory (AI Generated Docs)** | Aegin's dedicated read/write folder (`Documents/Reveila-Memory`) for summaries, drafted docs, exports, and personal info you ask Aegin to remember permanently. |
 | **Connected Channels** | Bidirectional integration with **Microsoft Teams**, **WhatsApp**, **Slack**, and **Email**—chat with Reveila from those apps and receive reminders/summaries right back. |
 | **Multi-Device Cluster** | Pair your mobile phone(s) with a Desktop or Server **Lead Node** so standing instructions and heavy compute workloads stay in sync while working offline-first. |
 
@@ -277,16 +279,47 @@ You can schedule, inspect, pause, resume, or cancel both **exact date/time remin
 
 ---
 
-## 6. Knowledge Vault (Private Document Analysis)
+## 6. The Three-Folder Document Architecture
 
-The **Knowledge Vault** indexes your local documents so the AI can answer questions, compare files, and perform folder-wide analysis (like expense breakdowns or timelines).
+Aegin intentionally separates your files into **three distinct folders** so authoritative reference truth, temporary task inputs, and AI-generated outputs never get mixed together—and so the AI never tries to "swim" through an entire personal drive.
 
-1. Place or import documents into your configured Vault directory via **Knowledge Vault → Import Files** (or organize them into subfolders like `expenses/`, `contracts/`, `notes/`).
-2. Ask natural-language questions:
-   * *"What were my top 5 expenses across all files in my expenses folder?"*
-   * *"Compare the renewal terms in `contracts/vendor-a.pdf` and `contracts/vendor-b.pdf`."*
-   * *"What files were added or changed in my vault this week?"* *(uses OS modification timestamps + the persisted Vault change log)*
-   * *"Save this meeting summary to my Vault under `notes/q4-kickoff.md`."*
+### At a Glance
+
+| Folder | Role | Default Path | AI Permissions | How Changes Are Detected |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Knowledge Vault** *(Reference Library — Truth)* | Curated, authoritative docs you want Aegin to consult (policies, contracts, manuals, specs, tax rules) | `Documents/Reveila` *(or custom folder in Settings)* | **Read-only** (Aegin cannot modify or delete files here) | Fast automatic delta-sync on startup, app resume, and Settings open (or tap **Re-Index**) |
+| **2. Space Working Docs** *(Active Source Inputs)* | Temporary or project-specific files for a Space (this month's bank statement, receipts, draft decks, `+` chat attachments) | `Documents/Reveila-Working/<space-id>/` | **Read-only input** scoped strictly to that Space | **Live-read from disk** on every turn in that Space |
+| **3. AI Memory** *(AI Generated Docs)* | Outputs and durable memory Aegin creates for you (summaries, reports, saved notes, resume/bio, exports) | `Documents/Reveila-Memory` *(or custom folder in Settings)* | **Read & Write** (Aegin saves here when asked to remember or export) | **Live-read from disk** on every tool call |
+
+### How to Use Each Folder Day-to-Day
+
+1. **Knowledge Vault (Reference Library):**
+   * Keep this folder **curated** (your canonical truth docs, organized in subfolders like `policies/`, `contracts/`, `manuals/`).
+   * Add files via **Settings → Knowledge Vault → `+ Import Files`** or directly in your OS file manager (Samsung My Files, Windows Explorer, macOS Finder).
+   * Reference specific files or subfolders inline with **`@file`** / **`@folder`**, or pin working subsets to a Space via the folder pin icon.
+   * *Note:* Scanned or graphic-only PDFs with no embedded text layer cannot be text-indexed; Aegin will alert you if any imported file has no extractable text.
+
+2. **Space Working Docs (Project Workbenches):**
+   * Tap **`+` → Attach Device File** inside any Space (or drop files directly into `Documents/Reveila-Working/<space-id>/` using your OS file manager).
+   * Those files stay isolated to that Space for as long as you work on the project—they **never pollute your Knowledge Vault**.
+   * When you finish a project, delete the working files in your OS file manager (or ask Aegin to distill the key takeaways into **AI Memory** first).
+
+3. **AI Memory (AI Generated Docs):**
+   * Ask Aegin in plain language to save outputs or remember facts:
+     * *"Save this meeting summary to AI Memory under `notes/q4-kickoff.md`."*
+     * *"Remember my updated resume and contact details in AI Memory."*
+   * You can freely open, edit, or delete any file in `Documents/Reveila-Memory` using your OS file manager—Aegin always reads the latest files live.
+
+### Handling Large Files & Large Folders Safely
+* **Paginated Reading & Full-File Search:** When analyzing a long document (such as a multi-page bank statement), Aegin scales its read budget to the active model (larger chunks for cloud models, compact chunks for on-device models), paginates through remaining pages via `offset`, or runs full-file `grep` across every line.
+* **Catalog-First Guardrail:** If a folder is too large to fit cleanly in one prompt, Aegin switches to a **Catalog Manifest** (filenames, sizes, dates, and 1-line previews) and inspects only the relevant files—or asks you to narrow the scope—rather than guessing from truncated fragments.
+* **Quick Actions (`Summarize`, `Analyze`, `Action Items`, `Find Milestones`):** Always operate on your Space's pinned working docs; if none are pinned and your library has more than 3 files, Aegin prompts you to select the exact files or subfolder first.
+
+### Example Prompts
+* *"What were my top 5 expenses across all files in my `expenses/` folder?"*
+* *"Compare the renewal terms in `contracts/vendor-a.pdf` and `contracts/vendor-b.pdf`."*
+* *"What files were added or changed in my Reference Library this week?"*
+* *"Save this breakdown to AI Memory as `finance/nov-summary.md`."*
 
 ---
 

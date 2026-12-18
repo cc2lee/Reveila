@@ -5,11 +5,10 @@ enum class AeginCompanionSpecies(
     val displayName: String,
     val tagline: String
 ) {
-    CYBER_PUP("cyber_pup", "Aegi Pup", "Loyal privacy guardian"),
+    CLASSIC_DOG("classic_dog", "Classic Dog", "Original 3D robot dog"),
     CYBER_FOX("cyber_fox", "Lumi Fox", "Clever plugin forger"),
     NIGHT_OWL("night_owl", "Nyx Owl", "24/7 watchful sentinel"),
-    SOVEREIGN_KEY("sovereign_key", "A + Key", "Minimalist sovereign emblem"),
-    CLASSIC_DOG("classic_dog", "Classic Dog", "Original 3D robot dog");
+    SOVEREIGN_KEY("sovereign_key", "A + Key", "Minimalist sovereign emblem");
 
     companion object {
         fun fromId(id: String?): AeginCompanionSpecies {

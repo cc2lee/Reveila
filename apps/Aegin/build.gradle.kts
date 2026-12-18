@@ -116,6 +116,12 @@ kotlin {
     applyDefaultHierarchyTemplate()
 
     sourceSets {
+        // Shared, app-independent voice chat logic lives in reveila/ext (package com.reveila.voice).
+        // It is compiled into the app from source (Aegin has a wasmJs target that reveila:ext does not,
+        // and it uses the sliced Reveila core rather than the full :reveila:ext dependency graph).
+        commonMain {
+            kotlin.srcDir(rootProject.file("reveila/ext/src/commonMain/kotlin/com/reveila/voice"))
+        }
         commonMain.dependencies {
             implementation(compose.runtime)
             implementation(compose.foundation)
@@ -165,6 +171,7 @@ kotlin {
                 implementation(libs.androidx.work.runtime.ktx)
                 implementation(libs.androidx.webkit)
                 implementation(libs.kotlinx.coroutines.android)
+                implementation(files("libs/sherpa-onnx-1.13.8.aar"))
                 // Consumes the bytecode-sliced Reveila Core JAR instead of the full capability suite
                 implementation(files(tasks.named("sliceCapabilityJars")))
             }
@@ -218,6 +225,7 @@ android {
     }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/assets/androidMain"))
+    sourceSets["main"].assets.srcDir("src/androidMain/assets")
 
     val releaseKeystorePath = resolveReleaseSetting("aegin.keystore.file", "AEGIN_KEYSTORE_FILE")
     val releaseKeystorePassword = resolveReleaseSetting("aegin.keystore.password", "AEGIN_KEYSTORE_PASSWORD")
@@ -242,8 +250,10 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            resValue("string", "app_name", "Aegin Debug")
         }
         release {
+            resValue("string", "app_name", "Aegin")
             // Aggressive R8 code shrinking, obfuscation & resource shrinking for minimal mobile/wearable APK size
             isMinifyEnabled = true
             isShrinkResources = true

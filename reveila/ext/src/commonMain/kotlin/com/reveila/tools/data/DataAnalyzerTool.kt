@@ -17,16 +17,20 @@ import kotlin.math.round
 class DataAnalyzerTool(
     private val vaultRootProvider: () -> String,
     private val extraAllowedRootsProvider: () -> List<String> = { emptyList() },
-    private val fs: PlatformFileSystem = PlatformFileSystem()
+    private val fs: PlatformFileSystem = PlatformFileSystem(),
+    private val aiDocsRootProvider: () -> String = {
+        val root = vaultRootProvider().trim()
+        if (root.isNotBlank()) VaultPathGuard.resolveDefaultOutputDir(root, fs = fs) else ""
+    }
 ) : ReveilaTool {
 
     override fun getName(): String = TOOL_NAME
 
     override fun getDescription(): String =
-        "Analyze structured tabular data (CSV, TSV, or JSON arrays) from Knowledge Vault files or inline text " +
+        "Analyze structured tabular data (CSV, TSV, or JSON arrays) from Knowledge Vault or AI Generated Docs files or inline text " +
             "across Mobile, Desktop, and Server. Actions: inspect (schema, column types, numeric stats, sample rows), " +
             "query (filter, select columns, sort, limit), aggregate (groupBy + count/sum/avg/min/max), " +
-            "export (save filtered or aggregated table as CSV/JSON to Knowledge Vault AI-Generated folder). " +
+            "export (save filtered or aggregated table as CSV/JSON to the dedicated AI Generated Docs folder). " +
             "Arguments: action, filePath? (or content?/csv?/json?), format? ('csv'|'tsv'|'json'), " +
             "filters? ([{column, op, value}]), columns?, sortBy?, sortOrder? ('asc'|'desc'), limit?, " +
             "groupBy?, metrics? ([{column, fn}]), filename?, outputFormat? ('csv'|'json')."
@@ -71,7 +75,8 @@ class DataAnalyzerTool(
 
         val (rawText, inferredFormat, sourceLabel) = if (filePath.isNotEmpty()) {
             val vaultRoot = vaultRootProvider().trim()
-            val allowedRoots = (listOf(vaultRoot) + extraAllowedRootsProvider()).filter { it.isNotBlank() }
+            val aiDocsRoot = aiDocsRootProvider().trim()
+            val allowedRoots = (listOf(vaultRoot, aiDocsRoot) + extraAllowedRootsProvider()).filter { it.isNotBlank() }.distinct()
             val isAbs = filePath.startsWith("/") || filePath.startsWith("\\") ||
                 (filePath.length >= 2 && filePath[1] == ':' && filePath[0].isLetter())
             val resolved = when {
@@ -304,9 +309,11 @@ class DataAnalyzerTool(
         if (filename.isEmpty()) {
             return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "'filename' is required for export."))
         }
+        val aiDocsRoot = aiDocsRootProvider().trim()
         val vaultRoot = vaultRootProvider().trim()
-        if (vaultRoot.isBlank()) {
-            return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "Knowledge Vault root directory is not configured."))
+        val exportRoot = aiDocsRoot.ifBlank { vaultRoot }
+        if (exportRoot.isBlank()) {
+            return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "AI Generated Docs directory is not configured."))
         }
 
         val filtered = applyFilters(table.rows, args["filters"])
@@ -327,13 +334,12 @@ class DataAnalyzerTool(
         val outFormat = (args["outputFormat"] as? String)?.trim()?.lowercase().orEmpty()
             .ifBlank { if (filename.lowercase().endsWith(".json")) "json" else "csv" }
         val subfolder = (args["subfolder"] as? String)?.trim().orEmpty()
-            .ifBlank { VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER }
 
-        val targetPath = VaultPathGuard.resolveSafeSavePath(
-            vaultRoot = vaultRoot,
+        val targetPath = VaultPathGuard.resolveSafeAiDocsSavePath(
+            aiDocsRoot = exportRoot,
             filename = filename,
             subfolder = subfolder,
-            extraAllowedRoots = extraAllowedRootsProvider(),
+            extraAllowedRoots = (listOf(vaultRoot) + extraAllowedRootsProvider()).filter { it.isNotBlank() },
             fs = fs
         )
         val lastSep = maxOf(targetPath.lastIndexOf('/'), targetPath.lastIndexOf('\\'))

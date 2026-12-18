@@ -1,0 +1,773 @@
+package com.reveila.voice
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.datetime.Clock
+
+/** Observable, UI-framework-agnostic snapshot of the hands-free conversation. */
+data class HandsFreeUiState(
+    val phase: HandsFreePhase = HandsFreePhase.INACTIVE,
+    val userTranscript: String = "",
+    val spokenCaption: String = "",
+    val wakeWordEnabled: Boolean = false,
+    val bargeInEnabled: Boolean = false,
+    val awaitingFollowUp: Boolean = false,
+    /** Neural (Silero) voice detection is active for continuous listening. */
+    val neuralVadEnabled: Boolean = false,
+    /** The neural VAD model is being prepared/downloaded. */
+    val neuralVadPreparing: Boolean = false,
+    val consecutiveTimeouts: Int = 0
+) {
+    val isActive: Boolean get() = phase != HandsFreePhase.INACTIVE
+}
+
+/**
+ * Platform- and app-independent hands-free voice conversation state machine
+ * (listen → transcribe → think → speak → listen, plus wake word, barge-in and interrupt).
+ *
+ * Talks to the OS only through [VoicePlatform] and to the chat engine only through [HandsFreeHost].
+ * Not thread-safe: all calls and platform callbacks must happen on the thread [scope] dispatches to (UI/main).
+ *
+ * @param followUpWindowMs when > 0, after each reply prompts are accepted without repeating the wake word
+ * for this many ms. Default 0 = the wake word is always required (protects against side conversations).
+ */
+/** Nominal "cycle" length reported to the silence tracker for each continuous-mode idle timeout. */
+private const val CONTINUOUS_IDLE_CYCLE_MS = 8_000L
+
+/** After a wake-word-only utterance, how long to wait for the request before saying "Yes?". */
+private const val WAKE_ONLY_ACK_DELAY_MS = 1_200L
+
+class HandsFreeConversationController(
+    private val platform: VoicePlatform,
+    private val host: HandsFreeHost,
+    private val scope: CoroutineScope,
+    private val followUpWindowMs: Long = 0L,
+    private val wakeWordPhrase: String = "Aegin"
+) {
+    private val _state = MutableStateFlow(HandsFreeUiState())
+    val state: StateFlow<HandsFreeUiState> = _state.asStateFlow()
+
+    private val _rmsLevel = MutableStateFlow(0f)
+    /** Microphone level 0..1 for level meters. Collect only inside leaf UI to avoid parent recomposition. */
+    val rmsLevel: StateFlow<Float> = _rmsLevel.asStateFlow()
+
+    private val silenceTracker = HandsFreeSilenceTracker()
+    private val chunker = StreamingSentenceChunker()
+
+    private var activeTurnId: String? = null
+    private var lastSeenTurnCount = 0
+    private var hasQueuedAnyTts = false
+    private var turnCompleted = false
+    private var forceLocalWhisper = false
+    private var osErrorStreak = 0
+    private var followUpDeadlineMs = 0L
+    private var listeningStartedAtMs = 0L
+    private var pendingTransitionJob: Job? = null
+    private var latestTurns: List<HandsFreeTurnSnapshot> = emptyList()
+    private var observers: Job? = null
+    /** Set when the platform's continuous engine failed; the session then uses classic per-utterance listening. */
+    private var continuousFailed = false
+    private var continuousActive = false
+    /**
+     * True only between submitting a recognized prompt and returning to listening. Prevents the turn driver from
+     * adopting (and re-speaking) an older completed turn when the phase is SPEAKING for other reasons
+     * (e.g. the "Yes?" acknowledgement or the exit confirmation).
+     */
+    private var awaitingTurnResponse = false
+    /** Set when speech starts; lets the wake-word-only path skip the spoken "Yes?" if the user keeps talking. */
+    private var speechStartedSinceWakeOnly = false
+    /** The current listening cycle began because the wake word interrupted Aegin's speech. */
+    private var listeningAfterBargeIn = false
+
+    private val phase: HandsFreePhase get() = _state.value.phase
+    private val wakeWordEnabled: Boolean get() = _state.value.wakeWordEnabled
+    private val awaitingFollowUp: Boolean get() = _state.value.awaitingFollowUp
+
+    private inline fun update(block: (HandsFreeUiState) -> HandsFreeUiState) {
+        _state.value = block(_state.value)
+    }
+
+    private fun setPhase(p: HandsFreePhase) = update { it.copy(phase = p) }
+    private fun setCaption(c: String) = update { it.copy(spokenCaption = c) }
+    private fun setTranscript(t: String) = update { it.copy(userTranscript = t) }
+    private fun setAwaitingFollowUp(v: Boolean) = update { it.copy(awaitingFollowUp = v) }
+    private fun setTimeouts(n: Int) = update { it.copy(consecutiveTimeouts = n) }
+
+    init {
+        observers = scope.launch {
+            launch {
+                _state.map { Triple(it.phase, it.bargeInEnabled, it.wakeWordEnabled) }
+                    .distinctUntilChanged()
+                    .collect { syncBargeInMonitor() }
+            }
+            launch {
+                _state.map { it.phase }
+                    .distinctUntilChanged()
+                    .collect { driveTurns() }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        update { it.copy(wakeWordEnabled = enabled, awaitingFollowUp = false) }
+        followUpDeadlineMs = 0L
+        if (phase == HandsFreePhase.LISTENING) {
+            setCaption(if (enabled) "Listening for \"$wakeWordPhrase\" or \"Aegi\"…" else "Listening… speak naturally")
+        }
+    }
+
+    fun setBargeInEnabled(enabled: Boolean) = update { it.copy(bargeInEnabled = enabled) }
+
+    /** Invoked with the effective setting once a neural VAD toggle settles (persist it from the host). */
+    var onNeuralVadSettingChanged: ((Boolean) -> Unit)? = null
+
+    val isNeuralVadSupported: Boolean get() = platform.isNeuralVadSupported
+
+    /**
+     * Turns neural voice detection on/off. Turning it on prepares the model first (downloading it on first use);
+     * on failure the setting reverts to the energy detector and the reason is shown in the caption.
+     */
+    fun setNeuralVadEnabled(enabled: Boolean) {
+        if (!enabled) {
+            platform.setNeuralVadEnabled(false)
+            update { it.copy(neuralVadEnabled = false, neuralVadPreparing = false) }
+            onNeuralVadSettingChanged?.invoke(false)
+            return
+        }
+        if (_state.value.neuralVadPreparing) return
+        update { it.copy(neuralVadPreparing = true) }
+        platform.prepareNeuralVad(
+            onStatus = { status -> if (_state.value.isActive) setCaption(status) },
+            onDone = { ok, error ->
+                platform.setNeuralVadEnabled(ok)
+                update { it.copy(neuralVadEnabled = ok, neuralVadPreparing = false) }
+                onNeuralVadSettingChanged?.invoke(ok)
+                if (_state.value.isActive) {
+                    setCaption(if (ok) "Neural voice detection on" else (error ?: "Neural voice detection unavailable"))
+                }
+            }
+        )
+    }
+
+    /** For non-hands-free mic features (push-to-talk) that want to drive the same level meter. */
+    fun publishRmsLevel(level: Float) {
+        _rmsLevel.value = level
+    }
+
+    /** Starts a session. Returns a user-facing error message, or null on success. */
+    fun start(): String? {
+        if (!platform.isVoiceInputSupported) {
+            return "Hands-free mode requires microphone input on this device."
+        }
+        cancelPendingTransition()
+        silenceTracker.reset()
+        setTimeouts(0)
+        forceLocalWhisper = false
+        osErrorStreak = 0
+        continuousFailed = false
+        awaitingTurnResponse = false
+        activeTurnId = null
+        lastSeenTurnCount = latestTurns.size
+        setTranscript("")
+        setPhase(HandsFreePhase.LISTENING)
+        platform.setHandsFreeActive(true) {
+            pause("Paused for audio interruption — tap Resume")
+        }
+        startListeningCycle()
+        return null
+    }
+
+    fun stop() {
+        cancelPendingTransition()
+        awaitingTurnResponse = false
+        activeTurnId = null
+        silenceTracker.reset()
+        hasQueuedAnyTts = false
+        turnCompleted = false
+        forceLocalWhisper = false
+        osErrorStreak = 0
+        followUpDeadlineMs = 0L
+        chunker.reset()
+        _rmsLevel.value = 0f
+        update {
+            it.copy(
+                phase = HandsFreePhase.INACTIVE,
+                userTranscript = "",
+                awaitingFollowUp = false,
+                consecutiveTimeouts = 0
+            )
+        }
+        stopContinuous()
+        platform.stopBargeInMonitor()
+        platform.cancelListening()
+        platform.stopSpeaking()
+        platform.setHandsFreeActive(false)
+    }
+
+    /** Releases platform resources when the owning UI is disposed. */
+    fun dispose() {
+        pendingTransitionJob?.cancel()
+        pendingTransitionJob = null
+        observers?.cancel()
+        stopContinuous()
+        platform.stopBargeInMonitor()
+        platform.cancelListening()
+        platform.stopSpeaking()
+        platform.setHandsFreeActive(false)
+    }
+
+    fun pause(reason: String) {
+        if (phase == HandsFreePhase.INACTIVE) return
+        cancelPendingTransition()
+        awaitingTurnResponse = false
+        silenceTracker.reset()
+        _rmsLevel.value = 0f
+        update {
+            it.copy(phase = HandsFreePhase.PAUSED, spokenCaption = reason, consecutiveTimeouts = 0)
+        }
+        stopContinuous()
+        platform.stopBargeInMonitor()
+        platform.cancelListening()
+        platform.stopSpeaking()
+        // Release the microphone and audio focus while paused; resume() re-acquires them.
+        platform.setHandsFreeActive(false)
+    }
+
+    /** Resume from [HandsFreePhase.PAUSED]. */
+    fun resume() {
+        setTimeouts(0)
+        silenceTracker.reset()
+        forceLocalWhisper = false
+        osErrorStreak = 0
+        platform.setHandsFreeActive(true) {
+            pause("Paused for audio interruption — tap Resume")
+        }
+        startListeningCycle()
+    }
+
+    /** The app needs on-screen confirmation (e.g. model switch) while a turn is being submitted. */
+    fun pauseForExternalConfirmation(caption: String) {
+        if (phase == HandsFreePhase.THINKING) {
+            update { it.copy(phase = HandsFreePhase.PAUSED, spokenCaption = caption) }
+        }
+    }
+
+    /** Stops speech/turn, then listens immediately (Interrupt & Speak button, barge-in, wake word). */
+    fun interruptAndListen(triggeredByWakeWord: Boolean = false, customCaption: String? = null) {
+        if (phase == HandsFreePhase.INACTIVE) return
+        cancelPendingTransition()
+        platform.stopBargeInMonitor()
+        platform.stopSpeaking()
+        host.cancelTurn(activeTurnId)
+        awaitingTurnResponse = false
+        hasQueuedAnyTts = false
+        turnCompleted = false
+        silenceTracker.reset()
+        forceLocalWhisper = false
+        osErrorStreak = 0
+        followUpDeadlineMs = 0L
+        chunker.reset()
+        activeTurnId = null
+        update { it.copy(awaitingFollowUp = triggeredByWakeWord, consecutiveTimeouts = 0) }
+        listeningAfterBargeIn = triggeredByWakeWord
+        setCaption(if (!customCaption.isNullOrBlank()) customCaption else "Interrupted — go ahead, I'm listening…")
+        startListeningCycle(preserveCaption = true, clearTranscript = true)
+    }
+
+    /** Host pushes the latest turns of the active conversation whenever they change. */
+    fun onTurnsChanged(turns: List<HandsFreeTurnSnapshot>) {
+        latestTurns = turns
+        driveTurns()
+    }
+
+    // ------------------------------------------------------------------ transitions
+
+    private fun cancelPendingTransition() {
+        pendingTransitionJob?.cancel()
+        pendingTransitionJob = null
+    }
+
+    private fun scheduleTransition(delayMs: Long, action: () -> Unit) {
+        cancelPendingTransition()
+        pendingTransitionJob = scope.launch {
+            delay(delayMs)
+            pendingTransitionJob = null
+            action()
+        }
+    }
+
+    private fun isListeningOrTranscribing() =
+        phase == HandsFreePhase.LISTENING || phase == HandsFreePhase.TRANSCRIBING
+
+    private fun restartListeningLater(delayMs: Long, preserveCaption: Boolean = false, clearTranscript: Boolean = true) {
+        scheduleTransition(delayMs) {
+            if (isListeningOrTranscribing()) {
+                startListeningCycle(preserveCaption = preserveCaption, clearTranscript = clearTranscript)
+            }
+        }
+    }
+
+    private fun scheduleResumeAfterSpeech() {
+        if (wakeWordEnabled && followUpWindowMs > 0L) {
+            setAwaitingFollowUp(true)
+            followUpDeadlineMs = Clock.System.now().toEpochMilliseconds() + followUpWindowMs
+        }
+        scheduleTransition(180L) {
+            if (phase == HandsFreePhase.SPEAKING) startListeningCycle()
+        }
+    }
+
+    private fun startListeningCycle(
+        preserveCaption: Boolean = false,
+        clearTranscript: Boolean = !preserveCaption
+    ) {
+        if (phase == HandsFreePhase.INACTIVE) return
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        if (followUpDeadlineMs > 0L && nowMs > followUpDeadlineMs) {
+            setAwaitingFollowUp(false)
+            followUpDeadlineMs = 0L
+        }
+        cancelPendingTransition()
+        platform.stopBargeInMonitor()
+        platform.stopSpeaking()
+        awaitingTurnResponse = false
+        _rmsLevel.value = 0f
+        listeningStartedAtMs = nowMs
+        update { it.copy(phase = HandsFreePhase.LISTENING) }
+        if (clearTranscript) setTranscript("")
+        if (!preserveCaption) {
+            setCaption(
+                when {
+                    wakeWordEnabled && awaitingFollowUp -> "Listening for your request…"
+                    wakeWordEnabled -> "Listening for \"$wakeWordPhrase\" or \"Aegi\"…"
+                    else -> "Listening… speak naturally"
+                }
+            )
+        }
+        val continuousMode = when {
+            wakeWordEnabled && awaitingFollowUp -> ContinuousListenMode.WAKE_CONFIRMED
+            wakeWordEnabled -> ContinuousListenMode.WAKE_WORD
+            else -> ContinuousListenMode.OPEN_MIC
+        }
+        if (!continuousFailed && !forceLocalWhisper && platform.isContinuousListeningSupported(continuousMode)) {
+            continuousActive = true
+            platform.startContinuousListening(continuousMode, continuousListener)
+            return
+        }
+        stopContinuous()
+        val captureMode = if (!forceLocalWhisper && platform.isOsSpeechRecognizerAvailable) {
+            VoiceCaptureMode.OS_SPEECH_RECOGNIZER
+        } else {
+            VoiceCaptureMode.WHISPER_LOCAL_PCM
+        }
+        platform.startListening(
+            mode = captureMode,
+            autoStopOnSilence = true,
+            preferWakeWordCandidate = wakeWordEnabled && !awaitingFollowUp,
+            onPartial = { partial ->
+                if (phase == HandsFreePhase.LISTENING) setTranscript(partial)
+            },
+            onFinal = { finalText -> handleFinal(finalText) },
+            onNoSpeechTimeout = { handleNoSpeechTimeout() },
+            onError = { err -> handleError(err, captureMode) },
+            onRmsLevel = { level ->
+                if (phase == HandsFreePhase.LISTENING) _rmsLevel.value = level
+            },
+            onStatusUpdate = { statusMsg ->
+                if (isListeningOrTranscribing()) {
+                    if (statusMsg.contains("Transcribing", ignoreCase = true)) {
+                        setPhase(HandsFreePhase.TRANSCRIBING)
+                    }
+                    setCaption(statusMsg)
+                }
+            }
+        )
+    }
+
+    private fun handleFinal(finalText: String) {
+        if (!isListeningOrTranscribing()) return
+        cancelPendingTransition()
+        _rmsLevel.value = 0f
+        osErrorStreak = 0
+        val cleaned = stripNonSpeechTranscriptArtifacts(finalText)
+        if (cleaned.isBlank()) {
+            // Filtered noise/blank audio (e.g. HVAC vent) — silently restart without burning a turn
+            restartListeningLater(450L, clearTranscript = true)
+            return
+        }
+        setTimeouts(0)
+        silenceTracker.reset()
+        val effectivePrompt: String
+        if (wakeWordEnabled && !awaitingFollowUp) {
+            when (val wakeMatch = matchHandsFreeWakeWord(cleaned)) {
+                WakeWordMatch.NoMatch -> {
+                    // Ignore side conversation that does not begin with the wake word,
+                    // while showing what STT heard so the user gets transparent feedback.
+                    val heardPreview = cleaned.take(40).let { if (cleaned.length > 40) "$it…" else it }
+                    setTranscript(cleaned)
+                    setCaption("Ignored: \"$heardPreview\" • Start with \"$wakeWordPhrase\" or \"Aegi\"")
+                    restartListeningLater(450L, preserveCaption = true, clearTranscript = false)
+                    return
+                }
+                WakeWordMatch.WakeWordOnly -> {
+                    stopContinuous()
+                    setAwaitingFollowUp(true)
+                    setTranscript(cleaned)
+                    setPhase(HandsFreePhase.SPEAKING)
+                    setCaption("Yes? Go ahead…")
+                    platform.speak("Yes?") {
+                        scheduleTransition(180L) {
+                            if (phase == HandsFreePhase.SPEAKING) startListeningCycle()
+                        }
+                    }
+                    return
+                }
+                is WakeWordMatch.MatchedWithPrompt -> effectivePrompt = wakeMatch.strippedPrompt
+            }
+        } else {
+            // Keep a timed follow-up window open across turns; otherwise one-shot follow-up after the wake word
+            if (followUpDeadlineMs == 0L) setAwaitingFollowUp(false)
+            effectivePrompt = cleaned
+        }
+        submitRecognizedPrompt(effectivePrompt)
+    }
+
+    /** Common tail for an accepted spoken request: exit command check, then submit to the chat engine. */
+    private fun submitRecognizedPrompt(effectivePrompt: String) {
+        stopContinuous()
+        setTranscript(effectivePrompt)
+        if (isHandsFreeExitCommand(effectivePrompt)) {
+            setPhase(HandsFreePhase.SPEAKING)
+            setCaption("Ending hands-free mode.")
+            platform.speak("Ending hands-free mode.") { stop() }
+            return
+        }
+        chunker.reset()
+        hasQueuedAnyTts = false
+        turnCompleted = false
+        activeTurnId = null
+        lastSeenTurnCount = latestTurns.size
+        awaitingTurnResponse = true
+        setPhase(HandsFreePhase.THINKING)
+        setCaption("Thinking…")
+        host.submitPrompt(effectivePrompt) { turnId ->
+            if (phase == HandsFreePhase.THINKING || phase == HandsFreePhase.SPEAKING) {
+                activeTurnId = turnId
+                driveTurns()
+            }
+        }
+    }
+
+    private fun handleNoSpeechTimeout() {
+        if (!isListeningOrTranscribing()) return
+        _rmsLevel.value = 0f
+        val isWakeIdle = wakeWordEnabled && !awaitingFollowUp
+        val shouldPause = silenceTracker.recordTimeout(
+            nowMs = Clock.System.now().toEpochMilliseconds(),
+            cycleStartedAtMs = listeningStartedAtMs,
+            isWakeWordIdle = isWakeIdle
+        )
+        setTimeouts(silenceTracker.consecutiveValidTimeouts)
+        if (shouldPause) {
+            pause("Paused after silence — tap Resume to continue")
+        } else {
+            setCaption(
+                if (isWakeIdle) "Listening for \"$wakeWordPhrase\" or \"Aegi\"…" else "Still listening… speak anytime"
+            )
+            restartListeningLater(450L, preserveCaption = true, clearTranscript = true)
+        }
+    }
+
+    private fun handleError(err: String, captureMode: VoiceCaptureMode) {
+        if (!isListeningOrTranscribing()) return
+        _rmsLevel.value = 0f
+        val isPermissionErr = err.contains("permission", ignoreCase = true)
+        if (captureMode == VoiceCaptureMode.OS_SPEECH_RECOGNIZER && !isPermissionErr) {
+            osErrorStreak++
+            if (osErrorStreak < 3) {
+                // Retry fast OS speech recognizer first before falling back to slower local Whisper
+                setCaption("Reconnecting voice listener…")
+                restartListeningLater(600L)
+            } else if (platform.isWhisperLocalAvailable) {
+                // Persistent OS recognizer outage (e.g. offline without language pack) -> local Whisper
+                forceLocalWhisper = true
+                setCaption("Switching to offline voice capture…")
+                restartListeningLater(350L)
+            } else {
+                pause(err.ifBlank { "Voice error — tap Resume to try again" })
+            }
+        } else {
+            pause(err.ifBlank { "Voice error — tap Resume to try again" })
+        }
+    }
+
+    // ------------------------------------------------------------------ continuous listening
+
+    private fun stopContinuous() {
+        if (continuousActive) {
+            continuousActive = false
+            platform.stopContinuousListening()
+        }
+    }
+
+    private fun wakeStandbyCaption() = "Listening for \"$wakeWordPhrase\" or \"Aegi\"…"
+
+    private val continuousListener = object : ContinuousListeningListener {
+        override fun onWakeWordDetected(keyword: String) {
+            if (phase != HandsFreePhase.LISTENING) return
+            setTranscript("")
+            setCaption("Heard \"${keyword.replace('_', ' ')}\" — listening…")
+        }
+
+        override fun onSpeechStarted() {
+            speechStartedSinceWakeOnly = true
+            if (phase == HandsFreePhase.LISTENING && !wakeWordEnabled) setCaption("Listening…")
+        }
+
+        override fun onPartialTranscript(text: String) {
+            if (isListeningOrTranscribing()) setTranscript(text)
+        }
+
+        override fun onUtterance(transcript: String, wakeWordConfirmed: Boolean) {
+            if (!isListeningOrTranscribing()) return
+            cancelPendingTransition()
+            _rmsLevel.value = 0f
+            setTimeouts(0)
+            silenceTracker.reset()
+            val cleaned = stripNonSpeechTranscriptArtifacts(transcript)
+            if (!wakeWordConfirmed) {
+                if (cleaned.isBlank()) onUtteranceDiscarded() else handleFinal(cleaned)
+                return
+            }
+            if (cleaned.isBlank()) {
+                // Nothing intelligible (noise or a recognizer no-match): keep listening silently.
+                onUtteranceDiscarded()
+                return
+            }
+            val prompt = resolveWakeConfirmedPrompt(cleaned)
+            if (prompt.isBlank()) {
+                // Only the wake word so far ("Hey Aegin… what's…"): keep the same stream open and capture the request
+                // without needing the wake word again. Speak "Yes?" only if the user does not continue on their own,
+                // so the acknowledgement never talks over the question.
+                setAwaitingFollowUp(true)
+                setTranscript("")
+                setCaption("Yes? Go ahead…")
+                speechStartedSinceWakeOnly = false
+                platform.startContinuousListening(ContinuousListenMode.WAKE_CONFIRMED, this)
+                if (listeningAfterBargeIn) {
+                    // Aegin just stopped talking because of the wake word; that is acknowledgement enough.
+                    listeningAfterBargeIn = false
+                    setCaption("Listening for your request…")
+                    return
+                }
+                scheduleTransition(WAKE_ONLY_ACK_DELAY_MS) {
+                    if (phase != HandsFreePhase.LISTENING || speechStartedSinceWakeOnly || !awaitingFollowUp) return@scheduleTransition
+                    stopContinuous()
+                    setPhase(HandsFreePhase.SPEAKING)
+                    platform.speak("Yes?") {
+                        scheduleTransition(180L) {
+                            if (phase == HandsFreePhase.SPEAKING) startListeningCycle(preserveCaption = true)
+                        }
+                    }
+                }
+                return
+            }
+            setAwaitingFollowUp(false)
+            listeningAfterBargeIn = false
+            submitRecognizedPrompt(prompt)
+        }
+
+        override fun onUtteranceDiscarded() {
+            if (phase != HandsFreePhase.LISTENING) return
+            setCaption(
+                when {
+                    wakeWordEnabled && awaitingFollowUp -> "Listening for your request…"
+                    wakeWordEnabled -> wakeStandbyCaption()
+                    else -> "Listening… speak naturally"
+                }
+            )
+        }
+
+        override fun onFollowUpWindowExpired() {
+            setAwaitingFollowUp(false)
+            followUpDeadlineMs = 0L
+            if (phase == HandsFreePhase.LISTENING) setCaption(wakeStandbyCaption())
+        }
+
+        override fun onIdleTimeout() {
+            if (phase != HandsFreePhase.LISTENING) return
+            val now = Clock.System.now().toEpochMilliseconds()
+            val shouldPause = silenceTracker.recordTimeout(
+                nowMs = now,
+                cycleStartedAtMs = now - CONTINUOUS_IDLE_CYCLE_MS,
+                isWakeWordIdle = false
+            )
+            setTimeouts(silenceTracker.consecutiveValidTimeouts)
+            if (shouldPause) pause("Paused after silence — tap Resume to continue")
+            else setCaption("Still listening… speak anytime")
+        }
+
+        override fun onRmsLevel(level: Float) {
+            if (phase == HandsFreePhase.LISTENING) _rmsLevel.value = level
+        }
+
+        override fun onError(message: String, recoverable: Boolean) {
+            if (recoverable) return
+            continuousActive = false
+            continuousFailed = true
+            if (isListeningOrTranscribing()) {
+                setCaption("Switching voice listener…")
+                restartListeningLater(300L, preserveCaption = true)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ barge-in
+
+    // Full-duplex voice barge-in while the assistant is speaking:
+    // - Wake word ON + KWS available: spots ONLY the wake word and ignores side conversations.
+    // - Wake word OFF + Barge-In ON: adaptive peak-echo RMS barge-in (platform decides if safe, e.g. headset only).
+    private fun syncBargeInMonitor() {
+        val s = _state.value
+        val speaking = s.phase == HandsFreePhase.SPEAKING
+        val useKws = speaking && s.wakeWordEnabled && platform.isWakeWordKwsAvailable
+        val useOpenMic = speaking && !s.wakeWordEnabled && s.bargeInEnabled && platform.isVoiceBargeInSupported
+        when {
+            useKws -> {
+                var lastSpottedKeyword = ""
+                platform.startBargeInMonitor(
+                    requireWakeWord = true,
+                    onBargeInDetected = {
+                        if (phase == HandsFreePhase.SPEAKING) {
+                            val caption = if (lastSpottedKeyword.isNotEmpty()) {
+                                "Heard \"${lastSpottedKeyword.replace('_', ' ')}\" — listening…"
+                            } else {
+                                "Listening for your request…"
+                            }
+                            interruptAndListen(triggeredByWakeWord = true, customCaption = caption)
+                        }
+                    },
+                    onWakeWordDetected = { kw ->
+                        lastSpottedKeyword = kw
+                        setCaption("Heard \"${kw.replace('_', ' ')}\" — listening…")
+                    },
+                    onRmsLevel = { level ->
+                        if (phase == HandsFreePhase.SPEAKING) _rmsLevel.value = level
+                    }
+                )
+            }
+            useOpenMic -> {
+                platform.startBargeInMonitor(
+                    requireWakeWord = false,
+                    onBargeInDetected = {
+                        if (phase == HandsFreePhase.SPEAKING) interruptAndListen(triggeredByWakeWord = false)
+                    },
+                    onRmsLevel = { level ->
+                        if (phase == HandsFreePhase.SPEAKING) _rmsLevel.value = level
+                    }
+                )
+            }
+            else -> platform.stopBargeInMonitor()
+        }
+    }
+
+    // ------------------------------------------------------------------ turn driving (streaming TTS)
+
+    private fun driveTurns() {
+        if (!awaitingTurnResponse) return
+        if (phase != HandsFreePhase.THINKING && phase != HandsFreePhase.SPEAKING) return
+        val turns = latestTurns
+        val currentId = activeTurnId
+        val trackedTurn = if (currentId != null) {
+            turns.firstOrNull { it.turnId == currentId }
+        } else {
+            val newest = if (turns.size > lastSeenTurnCount) {
+                turns.lastOrNull()
+            } else {
+                val transcript = _state.value.userTranscript.trim()
+                turns.lastOrNull { turn ->
+                    !turn.status.isTerminal && turn.rawPrompt.trim().equals(transcript, ignoreCase = true)
+                }
+            }
+            if (newest != null) activeTurnId = newest.turnId
+            newest
+        } ?: return
+
+        when (trackedTurn.status) {
+            HandsFreeTurnStatus.STREAMING -> {
+                for (sentence in chunker.pollCompletedSentences(trackedTurn.streamedText)) {
+                    setPhase(HandsFreePhase.SPEAKING)
+                    setCaption(sentence)
+                    hasQueuedAnyTts = true
+                    platform.speakQueued(sentence) {
+                        if (turnCompleted && phase == HandsFreePhase.SPEAKING) scheduleResumeAfterSpeech()
+                    }
+                }
+            }
+            HandsFreeTurnStatus.COMPLETED -> {
+                if (turnCompleted) return
+                turnCompleted = true
+                if (trackedTurn.hasGovernancePrompt) {
+                    setPhase(HandsFreePhase.SPEAKING)
+                    setCaption("Please confirm the action on screen.")
+                    platform.speak("Please confirm the action on screen.") {
+                        pause("Waiting for your confirmation on screen")
+                    }
+                    return
+                }
+                val remaining = chunker.flushRemaining(trackedTurn.streamedText)
+                if (remaining.isNotEmpty()) {
+                    setPhase(HandsFreePhase.SPEAKING)
+                    setCaption(remaining.last())
+                    hasQueuedAnyTts = true
+                    for (chunk in remaining) {
+                        platform.speakQueued(chunk) {
+                            if (phase == HandsFreePhase.SPEAKING) scheduleResumeAfterSpeech()
+                        }
+                    }
+                } else if (hasQueuedAnyTts) {
+                    // Attach final completion callback to whatever chunks are still playing
+                    platform.speakQueued("") {
+                        if (phase == HandsFreePhase.SPEAKING) scheduleResumeAfterSpeech()
+                    }
+                } else {
+                    setPhase(HandsFreePhase.SPEAKING)
+                    scheduleResumeAfterSpeech()
+                }
+            }
+            HandsFreeTurnStatus.PROMOTED_TO_TASK -> {
+                if (turnCompleted) return
+                turnCompleted = true
+                setPhase(HandsFreePhase.SPEAKING)
+                setCaption("Moved to background task. What else can I help with?")
+                platform.speak("Moved to background task. What else can I help with?") {
+                    scheduleResumeAfterSpeech()
+                }
+            }
+            HandsFreeTurnStatus.FAILED_RETRYABLE -> {
+                if (turnCompleted) return
+                turnCompleted = true
+                setPhase(HandsFreePhase.SPEAKING)
+                setCaption("I ran into a connection issue.")
+                platform.speak("I ran into a connection issue. Please try again.") {
+                    scheduleResumeAfterSpeech()
+                }
+            }
+            HandsFreeTurnStatus.CANCELLED -> {
+                if (turnCompleted) return
+                turnCompleted = true
+                pause("Cancelled — tap Resume to continue")
+            }
+            else -> {}
+        }
+    }
+}

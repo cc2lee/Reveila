@@ -22,8 +22,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Pure vector Compose Multiplatform renderer for Aegin's selectable personal companions:
- * - [AeginCompanionSpecies.CYBER_PUP] ("Aegi Pup"): chibi cyber-pup with matching body, dome hands & side-facing typing
+ * Pure vector Compose Multiplatform renderer for Aegin's selectable vector companions:
  * - [AeginCompanionSpecies.CYBER_FOX] ("Lumi Fox"): sleek angular cyber-fox with side-facing typing
  * - [AeginCompanionSpecies.NIGHT_OWL] ("Nyx Owl"): wise tufted sentinel owl with side-facing typing
  * - [AeginCompanionSpecies.SOVEREIGN_KEY] ("A + Key"): geometric monogram with 3D Y-axis spin when busy
@@ -55,8 +54,6 @@ fun AeginCompanionCanvas(
 
     Canvas(modifier = spinModifier.fillMaxSize()) {
         when (species) {
-            AeginCompanionSpecies.CYBER_PUP ->
-                drawCyberPup(phase, accentColor, blinkProgress, pulseProgress, sideTurnProgress, typingPhase)
             AeginCompanionSpecies.CYBER_FOX ->
                 drawCyberFox(phase, accentColor, blinkProgress, pulseProgress, sideTurnProgress, typingPhase)
             AeginCompanionSpecies.NIGHT_OWL ->
@@ -64,7 +61,7 @@ fun AeginCompanionCanvas(
             AeginCompanionSpecies.SOVEREIGN_KEY ->
                 drawSovereignKey(phase, accentColor, pulseProgress)
             AeginCompanionSpecies.CLASSIC_DOG ->
-                drawCyberPup(phase, accentColor, blinkProgress, pulseProgress, sideTurnProgress, typingPhase)
+                drawSovereignKey(phase, accentColor, pulseProgress)
         }
         drawPhaseBadgeOverlay(phase, accentColor, pulseProgress)
     }

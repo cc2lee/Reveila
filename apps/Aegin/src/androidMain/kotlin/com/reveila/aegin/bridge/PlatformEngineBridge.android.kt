@@ -1,5 +1,6 @@
 package com.reveila.aegin.bridge
 
+import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.reveila.aegin.AeginEngineService
@@ -75,6 +77,11 @@ actual object PlatformEngineBridge {
 
     @Volatile
     private var appContext: Context? = null
+    private var hostActivityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+    fun attachHostActivity(activity: android.app.Activity) {
+        hostActivityRef = java.lang.ref.WeakReference(activity)
+    }
 
     @Volatile
     private var liveBrowserDriver: AndroidLiveBrowserDriver? = null
@@ -90,6 +97,12 @@ actual object PlatformEngineBridge {
 
     @Volatile
     private var pendingFileImportDeferred: CompletableDeferred<List<Uri>>? = null
+
+    @Volatile
+    private var launchStoragePermissionCallback: (() -> Unit)? = null
+
+    @Volatile
+    private var pendingStoragePermissionDeferred: CompletableDeferred<Boolean>? = null
 
     private val uiSubject = Subject().apply {
         principals.add(RolePrincipal("ui-client"))
@@ -116,6 +129,16 @@ actual object PlatformEngineBridge {
         launchFileImporterCallback = launcher
     }
 
+    fun attachStoragePermissionRequester(launcher: () -> Unit) {
+        launchStoragePermissionCallback = launcher
+    }
+
+    fun onStoragePermissionResult(granted: Boolean) {
+        val deferred = pendingStoragePermissionDeferred
+        pendingStoragePermissionDeferred = null
+        deferred?.complete(granted)
+    }
+
     fun onSystemFilesPicked(uris: List<Uri>) {
         val deferred = pendingFileImportDeferred
         pendingFileImportDeferred = null
@@ -128,6 +151,13 @@ actual object PlatformEngineBridge {
         if (uri == null) {
             deferred?.complete(null)
             return
+        }
+        try {
+            appContext?.contentResolver?.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: Exception) {
         }
         val resolvedPath = try {
             val docId = DocumentsContract.getTreeDocumentId(uri)
@@ -277,11 +307,20 @@ actual object PlatformEngineBridge {
                 // directly from reveila-core-slim.jar without requiring heavy third-party Android libraries.
                 props.setProperty("platform", "java")
                 props.setProperty("launch.strict.mode", "false")
+                val resolvedAiDocs = resolveAiDocsDirectoryWithStatus(getStorageItem("ai_generated_docs_path").orEmpty())
+                props.setProperty("ai.generated.docs.dir", resolvedAiDocs.dir.absolutePath)
 
                 val adapter = DefaultPlatformAdapter(props)
                 engine.start(adapter)
                 val running = engine.isRunning()
                 if (running) {
+                    val activeVault = resolveVaultDirectoryWithStatus(
+                        normalizeFolderDisplayCasing(getStorageItem("vault_folder_path") ?: "Documents/Reveila")
+                    ).dir.absolutePath
+                    syncStoragePathsToEngine(
+                        vaultResolvedPath = activeVault,
+                        aiDocsResolvedPath = resolvedAiDocs.dir.absolutePath
+                    )
                     llmExecutor.execute {
                         try {
                             performLocalVaultScan(getStorageItem("vault_folder_path") ?: "Documents/Reveila")
@@ -1462,6 +1501,11 @@ actual object PlatformEngineBridge {
             verifyModelPreflightBlocking(modelSizeBytes)
         }
 
+    actual fun subscribeLiveAnswer(spaceId: String, onText: (String) -> Unit): () -> Unit {
+        val listener = com.reveila.ai.LiveAnswerStreamHub.Listener { text -> onText(text) }
+        com.reveila.ai.LiveAnswerStreamHub.register(spaceId, listener)
+        return { com.reveila.ai.LiveAnswerStreamHub.unregister(spaceId, listener) }
+    }
     actual fun streamAgent(
         prompt: String,
         sessionId: String?,
@@ -1690,7 +1734,56 @@ actual object PlatformEngineBridge {
         }
     }
 
-    actual suspend fun authenticateBiometric(): Boolean = getBiometricSupportStatus().isSupported
+    actual suspend fun authenticateBiometric(): Boolean {
+        val status = getBiometricSupportStatus()
+        if (!status.isSupported) return false
+        val promptCtx: Context = hostActivityRef?.get() ?: appContext ?: return false
+        return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            val mainExecutor = androidx.core.content.ContextCompat.getMainExecutor(promptCtx)
+            val cancelSignal = android.os.CancellationSignal()
+            cont.invokeOnCancellation {
+                runCatching { cancelSignal.cancel() }
+            }
+            mainExecutor.execute {
+                try {
+                    val builder = android.hardware.biometrics.BiometricPrompt.Builder(promptCtx)
+                        .setTitle("Unlock Aegin")
+                        .setSubtitle("Verify your identity to continue")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        builder.setAllowedAuthenticators(
+                            android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        )
+                    } else {
+                        builder.setNegativeButton("Cancel", mainExecutor) { _, _ ->
+                            if (cont.isActive) cont.resumeWith(Result.success(false))
+                        }
+                    }
+                    val prompt = builder.build()
+                    prompt.authenticate(
+                        cancelSignal,
+                        mainExecutor,
+                        object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                                if (cont.isActive) cont.resumeWith(Result.success(true))
+                            }
+
+                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                                if (cont.isActive) cont.resumeWith(Result.success(false))
+                            }
+
+                            override fun onAuthenticationFailed() {
+                                // Keep prompt open so the user can retry their fingerprint/face
+                            }
+                        }
+                    )
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resumeWith(Result.success(false))
+                }
+            }
+        }
+    }
 
     actual fun saveSensitiveData(data: String) {
         setStorageItem("sensitive_vault_secret", data)
@@ -1746,12 +1839,14 @@ actual object PlatformEngineBridge {
     actual suspend fun setVaultFolder(folderPath: String, focusKeywords: String): VaultScanResult =
         withContext(Dispatchers.IO) {
             val canonical = normalizeFolderDisplayCasing(folderPath)
+            requestStoragePermissionIfNeeded(canonical)
             val resolved = resolveVaultDirectoryWithStatus(canonical)
             val effectiveFolder = resolved.dir.absolutePath
             setStorageItem("vault_folder_path", effectiveFolder)
             if (focusKeywords.isNotBlank()) {
                 setStorageItem("vault_focus_keywords", focusKeywords)
             }
+            syncStoragePathsToEngine(vaultResolvedPath = effectiveFolder)
             performLocalVaultScan(effectiveFolder)
         }
 
@@ -1782,6 +1877,137 @@ actual object PlatformEngineBridge {
             isAppPrivateStorage = resolved.isAppPrivateStorage,
             statusNotice = notice
         )
+    }
+
+    private data class ResolvedAiDocsDir(
+        val dir: File,
+        val isWritable: Boolean,
+        val fellBackFrom: String? = null
+    )
+
+    private fun defaultAiDocsDirectory(): File {
+        val publicDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+            "Reveila-Memory"
+        )
+        if (canWriteOrCreateDirectory(publicDir)) {
+            return publicDir
+        }
+        val dir = File(resolveSystemHomeDir(), "AI-Generated")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun defaultSpaceWorkingRootDir(): File {
+        val publicDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+            "Reveila-Working"
+        )
+        if (canWriteOrCreateDirectory(publicDir)) {
+            return publicDir
+        }
+        val dir = File(resolveSystemHomeDir(), "Working")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun resolveAiDocsDirectoryWithStatus(rawPath: String): ResolvedAiDocsDir {
+        val defaultDir = defaultAiDocsDirectory()
+        val trimmed = rawPath.trim()
+        if (trimmed.isBlank()) {
+            return ResolvedAiDocsDir(dir = defaultDir, isWritable = canWriteOrCreateDirectory(defaultDir))
+        }
+        val normalized = trimmed.replace('\\', '/')
+        val candidate = when {
+            normalized.startsWith("/") -> File(normalized)
+            normalized.startsWith("Download/", ignoreCase = true) ||
+                normalized.startsWith("Downloads/", ignoreCase = true) -> {
+                val sub = normalized.substringAfter('/', "Reveila-AI-Docs").ifBlank { "Reveila-AI-Docs" }
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), sub)
+            }
+            normalized.startsWith("Documents/", ignoreCase = true) -> {
+                val sub = normalized.substringAfter('/', "Reveila-AI-Docs").ifBlank { "Reveila-AI-Docs" }
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), sub)
+            }
+            else -> File(resolveSystemHomeDir(), normalized)
+        }
+        return if (canWriteOrCreateDirectory(candidate)) {
+            ResolvedAiDocsDir(dir = candidate, isWritable = true)
+        } else {
+            ResolvedAiDocsDir(
+                dir = defaultDir,
+                isWritable = canWriteOrCreateDirectory(defaultDir),
+                fellBackFrom = candidate.absolutePath
+            )
+        }
+    }
+
+    private fun syncStoragePathsToEngine(
+        vaultResolvedPath: String? = null,
+        aiDocsResolvedPath: String? = null
+    ) {
+        if (!engine.isRunning()) return
+        try {
+            if (!vaultResolvedPath.isNullOrBlank()) {
+                engine.invoke("AgenticFabric", "setActiveVaultRoot", arrayOf<Any?>(vaultResolvedPath), "127.0.0.1", uiSubject)
+            }
+            if (!aiDocsResolvedPath.isNullOrBlank()) {
+                engine.invoke("AgenticFabric", "setAiDocsRoot", arrayOf<Any?>(aiDocsResolvedPath), "127.0.0.1", uiSubject)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun countFilesRecursively(dir: File): Int {
+        if (!dir.exists() || !dir.isDirectory) return 0
+        return dir.walkTopDown().count { it.isFile && !it.name.startsWith(".") }
+    }
+
+    actual suspend fun getAiDocsFolder(): AiDocsFolderConfig = withContext(Dispatchers.IO) {
+        val defaultDir = defaultAiDocsDirectory()
+        val rawStored = getStorageItem("ai_generated_docs_path").orEmpty().trim()
+        val resolved = resolveAiDocsDirectoryWithStatus(rawStored)
+        val effectivePath = resolved.dir.absolutePath
+        val isDefault = rawStored.isBlank() || effectivePath == defaultDir.absolutePath
+        val notice = when {
+            resolved.fellBackFrom != null ->
+                "Configured AI Generated Docs folder '${resolved.fellBackFrom}' is not writable under Android storage permissions. Using Aegin's persistent app-private AI-Generated folder."
+            !resolved.isWritable ->
+                "Folder '$effectivePath' is not writable. Choose another folder or reset to default."
+            else -> ""
+        }
+        AiDocsFolderConfig(
+            folder = effectivePath,
+            resolvedPath = effectivePath,
+            defaultPath = defaultDir.absolutePath,
+            isDefault = isDefault,
+            isWritable = resolved.isWritable,
+            fileCount = countFilesRecursively(resolved.dir),
+            statusNotice = notice
+        )
+    }
+
+    actual suspend fun setAiDocsFolder(folderPath: String): AiDocsFolderConfig = withContext(Dispatchers.IO) {
+        val trimmed = folderPath.trim()
+        if (trimmed.isNotBlank()) {
+            requestStoragePermissionIfNeeded(trimmed)
+        }
+        val resolved = resolveAiDocsDirectoryWithStatus(trimmed)
+        val effectivePath = resolved.dir.absolutePath
+        if (trimmed.isBlank()) {
+            setStorageItem("ai_generated_docs_path", "")
+        } else {
+            setStorageItem("ai_generated_docs_path", effectivePath)
+        }
+        syncStoragePathsToEngine(aiDocsResolvedPath = effectivePath)
+        getAiDocsFolder()
+    }
+
+    actual suspend fun resetAiDocsFolderToDefault(): AiDocsFolderConfig = withContext(Dispatchers.IO) {
+        setStorageItem("ai_generated_docs_path", "")
+        val defaultDir = defaultAiDocsDirectory()
+        syncStoragePathsToEngine(aiDocsResolvedPath = defaultDir.absolutePath)
+        getAiDocsFolder()
     }
 
     actual suspend fun ensureVaultDirectory(folderPath: String): String = withContext(Dispatchers.IO) {
@@ -1940,13 +2166,21 @@ actual object PlatformEngineBridge {
                 }
             }
 
-            if (imported > 0) {
+            val scanRes = if (imported > 0) {
                 performLocalVaultScan(targetDir.absolutePath)
+            } else {
+                null
             }
             val msg = buildString {
                 append("Copied $imported file(s) into ${targetDir.absolutePath}")
                 if (skipped > 0) append(" ($skipped skipped)")
                 append(".")
+                val unextractable = scanRes?.unextractableFiles.orEmpty()
+                if (unextractable.isNotEmpty()) {
+                    val sample = unextractable.take(3).joinToString(", ")
+                    val more = if (unextractable.size > 3) " (+${unextractable.size - 3} more)" else ""
+                    append("\n\n⚠️ ${unextractable.size} file(s) had no extractable text (likely scanned or image-only PDF) and could not be text-indexed: $sample$more.")
+                }
             }
             VaultImportResult(
                 importedCount = imported,
@@ -1954,6 +2188,117 @@ actual object PlatformEngineBridge {
                 targetPath = targetDir.absolutePath,
                 message = msg
             )
+        }
+    }
+
+    actual suspend fun importFilesToSpaceWorkingDocs(spaceId: String): VaultImportResult {
+        val ctx = appContext ?: return VaultImportResult(message = "Android context is unavailable.")
+        val launcher = launchFileImporterCallback
+            ?: return VaultImportResult(
+                message = "File picker is unavailable. Place working files in Documents/Reveila-Working/."
+            )
+        val deferred = CompletableDeferred<List<Uri>>()
+        pendingFileImportDeferred = deferred
+        withContext(Dispatchers.Main) {
+            try {
+                launcher.invoke()
+            } catch (_: Exception) {
+                pendingFileImportDeferred = null
+                deferred.complete(emptyList())
+            }
+        }
+        val uris = deferred.await()
+        if (uris.isEmpty()) {
+            return VaultImportResult(importedCount = 0, message = "No files selected.")
+        }
+
+        return withContext(Dispatchers.IO) {
+            val targetDir = com.reveila.aegin.model.SpaceWorkingDocsManager.resolveSpaceDir(
+                workingRootDir = defaultSpaceWorkingRootDir(),
+                spaceId = spaceId,
+                createIfMissing = true
+            )
+            var imported = 0
+            var skipped = 0
+            val importedNames = mutableListOf<String>()
+            for (uri in uris) {
+                try {
+                    var displayName: String? = null
+                    ctx.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) displayName = cursor.getString(idx)
+                        }
+                    }
+                    val rawName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: "working_${System.currentTimeMillis()}.txt"
+                    val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val destFile = File(targetDir, safeName)
+                    val inputStream = ctx.contentResolver.openInputStream(uri)
+                    if (inputStream == null) {
+                        skipped++
+                        continue
+                    }
+                    inputStream.use { input ->
+                        destFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    imported++
+                    importedNames.add(safeName)
+                } catch (_: Exception) {
+                    skipped++
+                }
+            }
+            val msg = buildString {
+                append("Added $imported working file(s) to Space folder (${targetDir.absolutePath})")
+                if (skipped > 0) append(" ($skipped skipped)")
+                append(".")
+            }
+            VaultImportResult(
+                importedCount = imported,
+                skippedCount = skipped,
+                targetPath = targetDir.absolutePath,
+                message = msg,
+                importedFileNames = importedNames
+            )
+        }
+    }
+
+    actual suspend fun buildSpaceWorkingDocsPromptContext(spaceId: String, maxTotalChars: Int): String =
+        withContext(Dispatchers.IO) {
+            com.reveila.aegin.model.SpaceWorkingDocsManager.buildPromptContext(
+                workingRootDir = defaultSpaceWorkingRootDir(),
+                spaceId = spaceId,
+                maxTotalChars = maxTotalChars
+            )
+        }
+
+    @Volatile
+    private var lastBackgroundDeltaScanMs: Long = 0L
+
+    /**
+     * Triggers a debounced, non-blocking delta scan on Dispatchers.IO when the app returns to foreground
+     * so files added or removed externally (e.g. via file manager) are picked up automatically.
+     */
+    fun triggerBackgroundDeltaScan() {
+        if (!engine.isRunning()) return
+        val now = System.currentTimeMillis()
+        if (now - lastBackgroundDeltaScanMs < 3_000L) return
+        lastBackgroundDeltaScanMs = now
+        kotlin.concurrent.thread(name = "aegin-vault-delta-sync", isDaemon = true) {
+            try {
+                val folder = getStorageItem("vault_folder_path") ?: "Documents/Reveila"
+                performLocalVaultScan(folder)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -2063,19 +2408,9 @@ actual object PlatformEngineBridge {
             abs.startsWith("/data/data/")
     }
 
-    /**
-     * Resolves and verifies the actual writable vault directory on Android.
-     * Whatever directory is returned here is the exact path displayed in the UI and scanned.
-     * If a public shared path (like Documents/Reveila) is not genuinely writable under Android
-     * Scoped Storage, falls back cleanly to the app-private writable ReveilaVault directory
-     * and reports the fallback so the user is informed and can use "Import Files".
-     */
-    private fun resolveVaultDirectoryWithStatus(folderPath: String): ResolvedVaultDir {
-        val homeDir = resolveSystemHomeDir()
-        val appPrivateVault = File(homeDir, "ReveilaVault").apply { if (!exists()) mkdirs() }
+    private fun resolveRequestedVaultDir(folderPath: String): File {
         val normalized = folderPath.trim().replace('\\', '/')
-
-        val requestedDir: File = when {
+        return when {
             normalized.startsWith("/") -> File(normalized)
             normalized.startsWith("Download/", ignoreCase = true) ||
                 normalized.startsWith("Downloads/", ignoreCase = true) ||
@@ -2093,6 +2428,47 @@ actual object PlatformEngineBridge {
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), subPath)
             }
         }
+    }
+
+    private suspend fun requestStoragePermissionIfNeeded(folderPath: String): Boolean {
+        val requestedDir = resolveRequestedVaultDir(folderPath)
+        if (isAppPrivatePath(requestedDir)) return true
+
+        val hasAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            val ctx = appContext ?: return false
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        if (hasAccess) return true
+
+        val launcher = launchStoragePermissionCallback ?: return false
+        val deferred = CompletableDeferred<Boolean>()
+        pendingStoragePermissionDeferred = deferred
+        withContext(Dispatchers.Main) {
+            try {
+                launcher.invoke()
+            } catch (_: Exception) {
+                pendingStoragePermissionDeferred = null
+                deferred.complete(false)
+            }
+        }
+        return deferred.await()
+    }
+
+    /**
+     * Resolves and verifies the actual writable vault directory on Android.
+     * Whatever directory is returned here is the exact path displayed in the UI and scanned.
+     * If a public shared path (like Documents/Reveila) is not genuinely writable under Android
+     * Scoped Storage, falls back cleanly to the app-private writable ReveilaVault directory
+     * and reports the fallback so the user is informed and can use "Import Files".
+     */
+    private fun resolveVaultDirectoryWithStatus(folderPath: String): ResolvedVaultDir {
+        val homeDir = resolveSystemHomeDir()
+        val appPrivateVault = File(homeDir, "ReveilaVault").apply { if (!exists()) mkdirs() }
+        val normalized = folderPath.trim().replace('\\', '/')
+        val requestedDir: File = resolveRequestedVaultDir(normalized)
 
         if (canWriteOrCreateDirectory(requestedDir)) {
             return ResolvedVaultDir(
@@ -2232,7 +2608,8 @@ actual object PlatformEngineBridge {
             filesScanned = summary.totalIndexedFiles,
             entitiesFound = summary.totalEntitiesFound,
             chunkCount = summary.chunkCount,
-            status = "SUCCESS"
+            status = "SUCCESS",
+            unextractableFiles = summary.unextractableFiles
         )
     }
 

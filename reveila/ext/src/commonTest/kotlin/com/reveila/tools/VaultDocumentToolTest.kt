@@ -1,8 +1,8 @@
 package com.reveila.tools
 
+import com.reveila.ai.ReveilaToolCoordinator
 import com.reveila.tools.vault.VaultDocumentTool
 import com.reveila.tools.vault.VaultPathGuard
-
 import com.reveila.system.io.PlatformFileSystem
 import com.reveila.util.Uuid
 import com.reveila.util.json.JsonUtil
@@ -31,11 +31,35 @@ class VaultDocumentToolTest {
     }
 
     @Test
-    fun saveBatchWritesThreeFormatsIntoDefaultAiGeneratedFolder() {
+    fun resolveAiDocsDirAvoidsDoubleNestingDefaultSubfolder() {
         val fs = PlatformFileSystem()
-        val vaultRoot = createTempRoot("vault")
+        val aiRoot = createTempRoot("ai-docs-nest")
         try {
-            val tool = VaultDocumentTool(vaultRootProvider = { vaultRoot }, fs = fs)
+            assertEquals(
+                VaultPathGuard.canonicalizeForComparison(aiRoot, fs),
+                VaultPathGuard.canonicalizeForComparison(
+                    VaultPathGuard.resolveAiDocsDir(aiRoot, subfolder = VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER, fs = fs),
+                    fs
+                )
+            )
+            assertEquals(
+                VaultPathGuard.canonicalizeForComparison(fs.resolve(aiRoot, "resumes"), fs),
+                VaultPathGuard.canonicalizeForComparison(
+                    VaultPathGuard.resolveAiDocsDir(aiRoot, subfolder = "AI-Generated/resumes", fs = fs),
+                    fs
+                )
+            )
+        } finally {
+            fs.delete(aiRoot, recursive = true)
+        }
+    }
+
+    @Test
+    fun saveBatchWritesThreeFormatsIntoDedicatedAiDocsFolder() {
+        val fs = PlatformFileSystem()
+        val aiDocsRoot = createTempRoot("ai-docs")
+        try {
+            val tool = VaultDocumentTool(aiDocsRootProvider = { aiDocsRoot }, fs = fs)
             val resultJson = tool.execute(
                 mapOf(
                     "action" to "save_batch",
@@ -50,23 +74,88 @@ class VaultDocumentToolTest {
             assertEquals(true, parsed["ok"])
             assertEquals(3, (parsed["count"] as Number).toInt())
 
-            val outDir = VaultPathGuard.resolveDefaultOutputDir(vaultRoot, fs = fs)
+            val outDir = VaultPathGuard.resolveAiDocsDir(aiDocsRoot, fs = fs)
             assertTrue(fs.exists(fs.resolve(outDir, "todo.txt")))
             assertTrue(fs.exists(fs.resolve(outDir, "todo.md")))
             assertTrue(fs.exists(fs.resolve(outDir, "todo.json")))
             assertEquals("- [ ] Ship Aegin", fs.readText(fs.resolve(outDir, "todo.md")))
         } finally {
-            fs.delete(vaultRoot, recursive = true)
+            fs.delete(aiDocsRoot, recursive = true)
         }
     }
 
     @Test
-    fun saveBlocksOutOfRootTargetDirAndTraversalFilenames() {
+    fun aiMemoryPersistsAcrossKnowledgeVaultSwapsAndSupportsSearchAndRead() {
         val fs = PlatformFileSystem()
-        val vaultRoot = createTempRoot("vault-guard")
+        val systemHome = createTempRoot("sys-home")
+        val project1Vault = createTempRoot("vault-proj1")
+        val project2Vault = createTempRoot("vault-proj2")
+        try {
+            val coordinator = ReveilaToolCoordinator(
+                systemHome = systemHome,
+                secretManagerProvider = { null },
+                downloadManagerProvider = { null }
+            )
+            coordinator.setActiveVaultRoot(project1Vault)
+
+            // 1. Before saving, searching for resume returns 0 matches so AI knows to ask the user
+            val initialSearch = JsonUtil.parseJsonStringToMap(
+                coordinator.vaultDocumentTool.execute(mapOf("action" to "search", "query" to "resume"))
+            )
+            assertEquals(true, initialSearch["ok"])
+            assertEquals(0, (initialSearch["matchCount"] as Number).toInt())
+
+            // 2. Save user personal info and resume into AI Generated Docs
+            val saveResume = JsonUtil.parseJsonStringToMap(
+                coordinator.vaultDocumentTool.execute(
+                    mapOf(
+                        "action" to "save",
+                        "filename" to "resume.md",
+                        "content" to "# Jane Doe\nStaff Kotlin Engineer\nEmail: jane@example.com\nPhone: 555-0199"
+                    )
+                )
+            )
+            assertEquals(true, saveResume["ok"])
+            val savedPath = saveResume["savedPath"].toString()
+            assertFalse(
+                VaultPathGuard.isPathWithinAllowedRoots(savedPath, listOf(project1Vault), fs),
+                "AI Generated Docs must not be stored inside the swappable Knowledge Vault folder"
+            )
+
+            // 3. Swap Knowledge Vault to a completely different project folder (project 2)
+            coordinator.setActiveVaultRoot(project2Vault)
+            assertEquals(
+                VaultPathGuard.canonicalizeForComparison(project2Vault, fs),
+                VaultPathGuard.canonicalizeForComparison(coordinator.getActiveVaultRoot(), fs)
+            )
+
+            // 4. AI Generated Docs memory is still intact and searchable/readable
+            val searchAfterSwap = JsonUtil.parseJsonStringToMap(
+                coordinator.vaultDocumentTool.execute(mapOf("action" to "search", "query" to "resume jane"))
+            )
+            assertEquals(true, searchAfterSwap["ok"])
+            assertEquals(1, (searchAfterSwap["matchCount"] as Number).toInt())
+
+            val readAfterSwap = JsonUtil.parseJsonStringToMap(
+                coordinator.vaultDocumentTool.execute(mapOf("action" to "read", "filename" to "resume.md"))
+            )
+            assertEquals(true, readAfterSwap["ok"])
+            assertEquals(true, readAfterSwap["found"])
+            assertTrue(readAfterSwap["content"].toString().contains("jane@example.com"))
+        } finally {
+            fs.delete(systemHome, recursive = true)
+            fs.delete(project1Vault, recursive = true)
+            fs.delete(project2Vault, recursive = true)
+        }
+    }
+
+    @Test
+    fun saveAndReadBlockOutOfRootTargetDirAndTraversalFilenames() {
+        val fs = PlatformFileSystem()
+        val aiDocsRoot = createTempRoot("ai-docs-guard")
         val outsideRoot = createTempRoot("outside-dir")
         try {
-            val tool = VaultDocumentTool(vaultRootProvider = { vaultRoot }, fs = fs)
+            val tool = VaultDocumentTool(aiDocsRootProvider = { aiDocsRoot }, fs = fs)
 
             val escapeDirResp = JsonUtil.parseJsonStringToMap(
                 tool.execute(
@@ -92,8 +181,19 @@ class VaultDocumentToolTest {
             )
             assertEquals(false, traversalResp["ok"])
             assertEquals(true, traversalResp["blocked"])
+
+            val readTraversalResp = JsonUtil.parseJsonStringToMap(
+                tool.execute(
+                    mapOf(
+                        "action" to "read",
+                        "path" to "../outside-secret.txt"
+                    )
+                )
+            )
+            assertEquals(false, readTraversalResp["ok"])
+            assertEquals(true, readTraversalResp["blocked"])
         } finally {
-            fs.delete(vaultRoot, recursive = true)
+            fs.delete(aiDocsRoot, recursive = true)
             fs.delete(outsideRoot, recursive = true)
         }
     }

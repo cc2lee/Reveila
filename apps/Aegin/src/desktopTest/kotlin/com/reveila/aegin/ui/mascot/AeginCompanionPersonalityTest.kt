@@ -9,8 +9,10 @@ class AeginCompanionPersonalityTest {
 
     @Test
     fun speciesLookupFallsBackToClassicDog() {
+        assertEquals(AeginCompanionSpecies.CLASSIC_DOG, AeginCompanionSpecies.entries.first())
         assertEquals(AeginCompanionSpecies.CLASSIC_DOG, AeginCompanionSpecies.fromId(null))
         assertEquals(AeginCompanionSpecies.CLASSIC_DOG, AeginCompanionSpecies.fromId("unknown"))
+        assertEquals(AeginCompanionSpecies.CLASSIC_DOG, AeginCompanionSpecies.fromId("cyber_pup"))
         assertEquals(AeginCompanionSpecies.CYBER_FOX, AeginCompanionSpecies.fromId("cyber_fox"))
         assertEquals(AeginCompanionSpecies.NIGHT_OWL, AeginCompanionSpecies.fromId("NIGHT_OWL"))
         assertEquals(AeginCompanionSpecies.SOVEREIGN_KEY, AeginCompanionSpecies.fromId("sovereign_key"))
@@ -20,6 +22,7 @@ class AeginCompanionPersonalityTest {
     @Test
     fun controllerPreservesSpeciesAcrossExpressivePhases() {
         val controller = AeginMascotController()
+        assertEquals(AeginCompanionSpecies.CLASSIC_DOG, controller.state.value.species)
         controller.setSpecies(AeginCompanionSpecies.CYBER_FOX)
 
         controller.onForgingPlugin("Compiling plugin...")
@@ -44,14 +47,13 @@ class AeginCompanionPersonalityTest {
 
     @Test
     fun warmGreetingReflectsSpeciesAndLocalPrivacyMode() {
-        val pupLocal = AeginMascotController.buildWarmGreeting(
-            species = AeginCompanionSpecies.CYBER_PUP,
+        val dogLocal = AeginMascotController.buildWarmGreeting(
+            species = AeginCompanionSpecies.CLASSIC_DOG,
             isLocalMode = true,
             spaceLabel = "Assistant",
             isMainSpace = true
         )
-        assertTrue(pupLocal.contains("Aegi"))
-        assertTrue(pupLocal.contains("locally and privately"))
+        assertTrue(dogLocal.contains("locally and privately"))
 
         val foxSpace = AeginMascotController.buildWarmGreeting(
             species = AeginCompanionSpecies.CYBER_FOX,

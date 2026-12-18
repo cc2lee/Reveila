@@ -67,6 +67,29 @@ open class AiResponseValidator(
         }
         stateHistory.add(stateHash)
 
+        return evaluateDlpAndSafety(agentResponse)
+    }
+
+    /**
+     * DLP + standing safety rule check for a partial (streamed) answer prefix, used before any part of a reply
+     * is shown or spoken incrementally. Unlike [validateAndSanitize] it does not record repetition-loop state,
+     * so it can be called repeatedly on growing prefixes of the same reply.
+     */
+    open fun validateStreamingPrefix(partialAnswer: String): ResponseValidationResult {
+        if (partialAnswer.isBlank()) {
+            return ResponseValidationResult(
+                isValid = true,
+                sanitizedContent = partialAnswer,
+                isBlocked = false,
+                isRepeating = false,
+                riskScore = 0.0,
+                reasoning = "Empty prefix."
+            )
+        }
+        return evaluateDlpAndSafety(partialAnswer)
+    }
+
+    private fun evaluateDlpAndSafety(agentResponse: String): ResponseValidationResult {
         // 2. DLP and Sensitive Data Pattern inspection via Governance Policy
         val eval = policy.evaluateResponse(agentResponse)
         if (eval.isBlocked) {

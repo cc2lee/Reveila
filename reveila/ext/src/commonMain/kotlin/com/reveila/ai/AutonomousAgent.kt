@@ -869,13 +869,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     } else {
                         interpreted
                     }
-                    answerText = buildString {
-                        appendLine("[Selected LLM: $resolvedRouteBadge • Intent: ${assessment.taskCategory}]")
-                        if (assessment.routeToCloud && isSelectedLocal && matchedByIntent?.supportsIntent(assessment.taskCategory) != true) {
-                            appendLine("Note: Task classified as ${assessment.taskCategory}. Configure a Cloud LLM with this intent in Studio -> Configuration for live cloud execution.")
-                        }
-                        append(baseOutput)
-                    }.trim()
+                    answerText = baseOutput.trim()
                 }
             } else {
                 answerText = buildFallbackRagSynthesis(title, prompt, ragContext)

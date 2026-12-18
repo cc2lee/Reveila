@@ -13,6 +13,7 @@
 -keep class com.reveila.aegin.bridge.LlamaJniBridge { *; }
 -keep interface com.reveila.aegin.bridge.LlamaJniBridge$TokenCallback { *; }
 -keep class com.reveila.aegin.platform.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }
 
 # Keep Kotlin Serialization generated serializers
 -keepattributes *Annotation*, InnerClasses, Signature

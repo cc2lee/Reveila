@@ -275,26 +275,9 @@ abstract class PrepareSlimSystemHomeTask : DefaultTask() {
         }
 
         // Ensure empty runtime directories exist as lightweight placeholders
-        listOf("logs", "data", "temp", "plugins", "libs", "tasks").forEach { dirName ->
+        listOf("logs", "data", "temp", "plugins", "libs", "tasks", "ReveilaVault").forEach { dirName ->
             File(outHome, dirName).mkdirs()
         }
-
-        // Seed a lightweight sovereign architecture markdown doc in default vault so initial scan indexes vectors cleanly
-        val seedVaultDir = File(outHome, "ReveilaVault")
-        seedVaultDir.mkdirs()
-        File(seedVaultDir, "Reveila_Sovereign_Architecture.md").writeText(
-            """
-            # Reveila Sovereign AI & Aegin Architecture
-            
-            Aegin is the multi-platform Kotlin & Compose UI client for the Reveila Sovereign AI Suite.
-            
-            ## Key Capabilities
-            - **Sovereign Privacy**: Local document vault indexing and on-device semantic vector embeddings.
-            - **Hybrid Inference**: Seamlessly switch between On-Device GGUF models, Google Gemini, and OpenAI.
-            - **Guardrail Enforcement**: Dual-model safety auditing, prompt risk scoring, and DLP validation.
-            - **Selective Packaging**: Built with Reveila's bytecode class slicer to minimize release binary footprint on mobile, desktop, and wearables.
-            """.trimIndent()
-        )
 
         // 6. Optional local LLM binary inclusion
         if (includeLocalLlmBinary.get()) {

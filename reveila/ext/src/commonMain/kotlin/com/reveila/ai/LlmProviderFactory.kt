@@ -990,7 +990,8 @@ open class LlmProviderFactory : SystemComponent() {
                 prompt = prompt,
                 executionTarget = "auto",
                 systemHome = sysHome,
-                localProvider = null
+                localProvider = null,
+                allowLocalSlm = false
             )
             requiredCapability = assessment.category.name
             isCustom = false

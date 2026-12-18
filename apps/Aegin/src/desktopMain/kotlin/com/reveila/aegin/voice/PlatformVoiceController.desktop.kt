@@ -1,5 +1,7 @@
 package com.reveila.aegin.voice
 
+import com.reveila.voice.*
+
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
@@ -11,6 +13,9 @@ actual object PlatformVoiceController {
     actual val isVoiceInputSupported: Boolean = false
     actual val isTtsSupported: Boolean = isWindows || isMac || osNameLower.contains("nux")
     actual val isWhisperLocalAvailable: Boolean = false
+    actual val isOsSpeechRecognizerAvailable: Boolean = false
+    actual val isVoiceBargeInSupported: Boolean = false
+    actual val isWakeWordKwsAvailable: Boolean = false
 
     @Volatile
     private var activeTtsProcess: Process? = null
@@ -18,9 +23,12 @@ actual object PlatformVoiceController {
 
     actual fun startListening(
         mode: VoiceCaptureMode,
+        autoStopOnSilence: Boolean,
+        preferWakeWordCandidate: Boolean,
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onAudioRecorded: (wavFilePath: String) -> Unit,
+        onNoSpeechTimeout: () -> Unit,
         onError: (String) -> Unit,
         onRmsLevel: (Float) -> Unit,
         onStatusUpdate: (String) -> Unit
@@ -80,6 +88,10 @@ actual object PlatformVoiceController {
         }
     }
 
+    actual fun speakQueued(text: String, onAllDone: () -> Unit) {
+        speak(text, onAllDone)
+    }
+
     actual fun stopSpeaking() {
         ttsGen.incrementAndGet()
         val proc = activeTtsProcess
@@ -89,14 +101,25 @@ actual object PlatformVoiceController {
         }
     }
 
+    actual fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit) {}
+    actual fun startBargeInMonitor(
+        requireWakeWord: Boolean,
+        onBargeInDetected: () -> Unit,
+        onWakeWordDetected: (String) -> Unit,
+        onRmsLevel: (Float) -> Unit
+    ) {}
+    actual fun stopBargeInMonitor() {}
+
     private fun sanitizeForSpeech(raw: String): String {
-        return raw
-            .replace(Regex("```[\\s\\S]*?```"), " code block omitted ")
-            .replace(Regex("\\[([^\\]]+)]\\(https?://[^)]+\\)"), "$1")
-            .replace(Regex("https?://\\S+"), "")
-            .replace(Regex("[*_`#>|~]+"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(4000)
+        return SpeechTextSanitizer.sanitize(raw).take(4000)
     }
+
+    actual fun isContinuousListeningSupported(mode: com.reveila.voice.ContinuousListenMode): Boolean = false
+    actual fun startContinuousListening(mode: com.reveila.voice.ContinuousListenMode, listener: com.reveila.voice.ContinuousListeningListener) {}
+    actual fun stopContinuousListening() {}
+    actual val isNeuralVadSupported: Boolean = false
+    actual fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit) {
+        onDone(false, "Neural voice detection is not available on this platform yet.")
+    }
+    actual fun setNeuralVadEnabled(enabled: Boolean) {}
 }

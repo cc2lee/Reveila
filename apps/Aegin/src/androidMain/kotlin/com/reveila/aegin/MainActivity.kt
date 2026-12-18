@@ -5,7 +5,11 @@ import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -24,6 +28,8 @@ import com.reveila.aegin.voice.PlatformVoiceController
 class MainActivity : ComponentActivity() {
     private lateinit var folderPickerLauncher: ActivityResultLauncher<Uri?>
     private lateinit var fileImporterLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var allFilesAccessLauncher: ActivityResultLauncher<Intent>
+    private lateinit var legacyStoragePermissionLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var audioPermissionLauncher: ActivityResultLauncher<String>
     private var lastAppliedDarkTheme: Boolean = true
     private var pendingSharedDraft by mutableStateOf<String?>(null)
@@ -71,12 +77,54 @@ class MainActivity : ComponentActivity() {
             fileImporterLauncher.launch(arrayOf("*/*"))
         }
 
+        allFilesAccessLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Environment.isExternalStorageManager()
+            } else {
+                true
+            }
+            PlatformEngineBridge.onStoragePermissionResult(granted)
+        }
+        legacyStoragePermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            PlatformEngineBridge.onStoragePermissionResult(results.values.all { it })
+        }
+        PlatformEngineBridge.attachStoragePermissionRequester {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val appIntent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                try {
+                    allFilesAccessLauncher.launch(appIntent)
+                } catch (_: Exception) {
+                    allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else {
+                legacyStoragePermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    )
+                )
+            }
+        }
+
         audioPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             PlatformVoiceController.onMicPermissionResult(granted)
         }
+        PlatformEngineBridge.attachHostActivity(this)
         PlatformVoiceController.attachAndroidHost(
             context = applicationContext,
-            permissionRequester = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+            permissionRequester = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            keepScreenOnSetter = { keepOn ->
+                runOnUiThread {
+                    if (keepOn) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+            }
         )
 
         // Foreground service and Reveila engine startup are launched asynchronously after the
@@ -105,6 +153,11 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        PlatformEngineBridge.triggerBackgroundDeltaScan()
     }
 
     override fun onNewIntent(intent: Intent) {

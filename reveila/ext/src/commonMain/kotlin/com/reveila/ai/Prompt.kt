@@ -154,15 +154,16 @@ $formattedTools
             val presentationGuidance = ResponsePresentationService.formatPromptGuidance(DeviceFormFactor.COMPACT_MOBILE)
             val hasWorkflowTools = validTools.any {
                 val n = it.name.orEmpty()
-                n.contains("workflow_plan") || n.contains("user_profile")
+                n.contains("workflow_plan") || n.contains("user_profile") || n.contains("vault_save_document")
             }
             val multiStepGuidance = if (hasWorkflowTools) {
-                "Multi-step & browser workflows: " +
+                "Multi-step, browser & persistent AI memory workflows: " +
                     "(1) If the user explicitly names a website or URL (e.g. 'open weather.com'), ALWAYS navigate to that site first via virtual_browser(action=\"navigate\", url=...) instead of substituting a generic web search. " +
                     "(2) For multi-step goals (applying for a job, multi-page forms, bookings), call workflow_plan(action=\"create_plan\", goal=..., steps=[...]) first so progress is tracked visibly. " +
-                    "(3) Check user_profile(action=\"get_profile\") and knowledge_vault (for resume/CV) before prompting the user. " +
-                    "(4) Use virtual_browser(action=\"login\", ...) for website sign-in (never ask for passwords in plain text) and user_profile(action=\"ask_user\", fieldKey=..., question=...) for missing non-password form fields so answers are saved for future reuse. " +
-                    "(5) Call workflow_plan(action=\"update_step\", ...) after each milestone and verify the final confirmation page before calling workflow_plan(action=\"complete_plan\", summary=...)."
+                    "(3) The AI Generated Docs folder (vault_save_document) is your persistent AI memory stored SEPARATELY from the swappable Knowledge Vault. Before asking the user for personal info or a resume/CV (e.g. when applying for a job online), ALWAYS check vault_save_document(action=\"list\") / vault_save_document(action=\"search\", query=\"resume personal info\") / vault_save_document(action=\"read\", ...) AND user_profile(action=\"get_profile\") first (and optionally knowledge_vault). " +
+                    "(4) If personal info or a resume is NOT found in AI Generated Docs or user_profile, ask the user to provide their personal info or resume in chat (or via user_profile(action=\"ask_user\", fieldKey=..., question=...) for individual non-password form fields). Once the user provides personal info or a resume, IMMEDIATELY save it into the AI Generated Docs folder via vault_save_document(action=\"save\", filename=\"personal-info.md\" or \"resume.md\", content=...) AND save structured facts via user_profile(action=\"save_fields\", ...) so you remember them next time even if the user switches their Knowledge Vault folder. " +
+                    "(5) Use virtual_browser(action=\"login\", ...) for website sign-in (never ask for passwords in plain text). " +
+                    "(6) Call workflow_plan(action=\"update_step\", ...) after each milestone and verify the final confirmation page before calling workflow_plan(action=\"complete_plan\", summary=...)."
             } else {
                 null
             }

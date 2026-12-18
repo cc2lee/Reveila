@@ -37,6 +37,33 @@ open class HttpClientService : SystemComponent() {
         return resp.body
     }
 
+    /**
+     * Like [invokeRest] but streams a successful response body line-by-line to [onLine] (e.g. SSE `data:` lines).
+     * Throws on non-2xx responses, including the error body in the message.
+     */
+    @Throws(Exception::class)
+    open fun invokeRestStreaming(
+        url: String,
+        method: String,
+        payload: String?,
+        payloadFormat: String?,
+        headers: Map<String, String>?,
+        onLine: (String) -> Unit
+    ) {
+        val resp = PlatformHttpEngine().executeStreaming(
+            url = url,
+            method = method,
+            payload = payload,
+            contentType = payloadFormat ?: JSON,
+            headers = headers,
+            timeoutSeconds = readTimeout,
+            connectTimeoutSeconds = connectTimeout,
+            onLine = onLine
+        )
+        if (resp.statusCode !in 200..299) {
+            throw Exception("Remote invocation failed with HTTP code ${resp.statusCode} for $url. Response body: ${resp.body}")
+        }
+    }
     @Throws(Exception::class)
     open fun invokeRest(vararg args: String): String? {
         if (args.isEmpty() || args.size > 4) {

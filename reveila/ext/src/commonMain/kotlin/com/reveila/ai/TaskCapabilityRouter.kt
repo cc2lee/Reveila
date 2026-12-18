@@ -1,5 +1,6 @@
 package com.reveila.ai
 
+import com.reveila.system.concurrency.TimeoutExecutor
 import com.reveila.system.io.PlatformFileSystem
 import com.reveila.util.json.JsonUtil
 
@@ -177,10 +178,62 @@ object TaskCapabilityRouter {
 
     private val liveInternetKeywords = listOf(
         "latest", "today", "tonight", "breaking", "current events", "news",
-        "weather", "forecast", "stock price", "crypto price", "bitcoin price",
+        "weather", "forecast", "hourly breakdown", "multi-day outlook", "extended forecast",
+        "stock price", "crypto price", "bitcoin price",
         "live score", "right now", "this morning", "recent news", "web search",
         "search the web", "online", "google"
     )
+
+    private val shortFollowUpPhrases = setOf(
+        "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "yes please",
+        "go ahead", "do it", "sounds good", "both", "either", "all of them",
+        "tell me more", "more details", "show me", "continue", "next",
+        "hourly", "multi-day", "multiday", "hourly breakdown", "multi-day outlook",
+        "the first one", "the second one", "first one", "second one"
+    )
+
+    /**
+     * Enriches short/elliptical follow-up prompts (e.g. `"yes"`, `"hourly"`, `"tell me more"`)
+     * with the immediately preceding user/assistant turn so [assessTask] and tool routing keep
+     * the prior turn's capability tier (such as `CLOUD_LIVE_RETRIEVAL` for live weather follow-ups)
+     * instead of dropping back to an offline local model without web tools.
+     */
+    fun buildContextAwareRoutingPrompt(
+        currentPrompt: String,
+        recentUserPrompt: String? = null,
+        recentAssistantReply: String? = null
+    ): String {
+        val clean = currentPrompt.trim()
+        if (clean.isEmpty()) return clean
+        val prevUser = recentUserPrompt?.trim().orEmpty()
+        val prevAssistant = recentAssistantReply?.trim().orEmpty()
+        if (prevUser.isEmpty() && prevAssistant.isEmpty()) return clean
+
+        val normalized = clean.lowercase().trimEnd('.', '!', '?', ',')
+        val wordCount = normalized.split(Regex("\\s+")).count { it.isNotEmpty() }
+        val assistantAskedQuestion = prevAssistant.contains("?") ||
+            prevAssistant.contains("would you like", ignoreCase = true) ||
+            prevAssistant.contains("want the", ignoreCase = true) ||
+            prevAssistant.contains("want me to", ignoreCase = true) ||
+            prevAssistant.contains("should i", ignoreCase = true)
+        val isShortFollowUp = normalized in shortFollowUpPhrases ||
+            shortFollowUpPhrases.any { normalized.startsWith("$it ") } ||
+            (assistantAskedQuestion && wordCount in 1..8 && clean.length <= 64)
+
+        if (!isShortFollowUp) return clean
+        return buildString {
+            append(clean)
+            append("\n[Follow-up context]")
+            if (prevUser.isNotEmpty()) {
+                append(" Previous user: ")
+                append(prevUser.take(240))
+            }
+            if (prevAssistant.isNotEmpty()) {
+                append(" | Previous assistant: ")
+                append(prevAssistant.take(240))
+            }
+        }
+    }
 
     private val deepReasoningKeywords = listOf(
         "implement in rust", "implement in c++", "write a full",
@@ -210,7 +263,8 @@ object TaskCapabilityRouter {
         prompt: String,
         executionTarget: String = "auto",
         systemHome: String? = null,
-        localProvider: LlmProvider? = null
+        localProvider: LlmProvider? = null,
+        allowLocalSlm: Boolean = true
     ): TaskRoutingAssessment {
         val normIntent = intent.trim().lowercase().ifBlank { "auto" }
         val normTarget = normalizeExecutionTarget(executionTarget)
@@ -308,7 +362,31 @@ object TaskCapabilityRouter {
         // STEP 3: LOCAL SLM PREPROCESSOR (`executionTarget == "auto"` + generic intent)
         // Classifies into the closed 6-category taxonomy with GBNF enforcement.
         // ─────────────────────────────────────────────────────────────────────
-        val gbnfOutput = tryInvokeLocalPreprocessorLlm(normIntent, prompt, localProvider)
+        val heuristicLiveWeb = containsLiveInternetSignal(prompt)
+        val heuristicMultiStep = containsMultiStepAgentSignal(prompt)
+        val heuristicDeep = containsDeepReasoningSignal(prompt)
+
+        // Short, simple conversational prompts (e.g., "are you AI?", "hello", "thanks")
+        // never need deep analysis or an expensive local SLM classification pass.
+        if (!heuristicLiveWeb && !heuristicMultiStep && !heuristicDeep && isSimpleConversationalPrompt(prompt)) {
+            return TaskRoutingAssessment(
+                intent = normIntent,
+                executionTarget = "auto",
+                requiresLiveInternet = false,
+                requiresComplexReasoning = false,
+                localCapable = true,
+                category = TaskRoutingCategory.LOCAL_TEXT_TRANSFORM,
+                routeToCloud = false,
+                routingStage = "CONVERSATIONAL_FAST_PATH",
+                reason = "Short conversational prompt -> LOCAL_TEXT_TRANSFORM (On-Device Local)."
+            )
+        }
+
+        val gbnfOutput = if (allowLocalSlm) {
+            tryInvokeLocalPreprocessorLlm(normIntent, prompt, localProvider)
+        } else {
+            null
+        }
         val parsedLlmMap = if (!gbnfOutput.isNullOrBlank()) {
             try {
                 val cleaned = JsonUtil.clean(gbnfOutput) ?: gbnfOutput
@@ -319,10 +397,6 @@ object TaskCapabilityRouter {
         } else {
             null
         }
-
-        val heuristicLiveWeb = containsLiveInternetSignal(prompt)
-        val heuristicMultiStep = containsMultiStepAgentSignal(prompt)
-        val heuristicDeep = containsDeepReasoningSignal(prompt)
 
         val llmCategory = if (parsedLlmMap != null) {
             // Safety rule: If preprocessor outputs anything outside the 6 enum values,
@@ -383,12 +457,15 @@ object TaskCapabilityRouter {
         val systemText = """
             Classify the task requirements into JSON using the 6 predefined task_category values. Do not answer the prompt.
             Categories:
-            - LOCAL_TEXT_TRANSFORM: Summarize, rewrite, or format text from prompt or local Reference Documents.
+            - LOCAL_TEXT_TRANSFORM: General conversation, greetings, simple Q&A, summarize, rewrite, or format text from prompt or local Reference Documents.
             - LOCAL_STRUCTURED_EXTRACT: Extract fields, entities, tags, or classify local input.
             - LOCAL_DEVICE_ACTION: Single-step local setting or local Reference Documents query.
             - CLOUD_LIVE_RETRIEVAL: Requires latest news, live web search, weather, or current prices.
             - CLOUD_DEEP_REASONING: Multi-step planning, coding, or complex analysis.
             - CLOUD_MULTI_STEP_AGENT: Autonomous multi-turn tool orchestration across web/apps.
+
+            Task: {"intent": "auto", "prompt": "Are you an AI?"}
+            Output: {"requires_live_internet": false, "requires_complex_reasoning": false, "local_capable": true, "task_category": "LOCAL_TEXT_TRANSFORM"}
 
             Task: {"intent": "news.search", "prompt": "Find the latest news about AI security and provide a summary."}
             Output: {"requires_live_internet": true, "requires_complex_reasoning": false, "local_capable": false, "task_category": "CLOUD_LIVE_RETRIEVAL"}
@@ -430,12 +507,17 @@ object TaskCapabilityRouter {
                     ?: "qwen2.5"
                 val systemHome = (unwrapped as? BaseLlmProvider)?.context?.properties?.getProperty("system.home")
                 val (formatted, stopToken) = LocalLlamaProvider.formatMessages(messages, modelName, systemHome)
-                delegate.generateBlocking(
-                    formattedPrompt = formatted,
-                    stopToken = stopToken,
-                    maxTokens = 56,
-                    grammar = TASK_ROUTING_GBNF_GRAMMAR
-                ).trim().takeIf { it.startsWith("{") }
+                TimeoutExecutor.executeWithTimeout(
+                    timeoutMs = 5_000L,
+                    operationName = "TaskCapabilityRouter local JNI preprocessor"
+                ) {
+                    delegate.generateBlocking(
+                        formattedPrompt = formatted,
+                        stopToken = stopToken,
+                        maxTokens = 56,
+                        grammar = TASK_ROUTING_GBNF_GRAMMAR
+                    ).trim().takeIf { it.startsWith("{") }
+                }
             } catch (_: Exception) {
                 null
             }
@@ -452,7 +534,12 @@ object TaskCapabilityRouter {
                         .addMetadata("gbnf_grammar", TASK_ROUTING_GBNF_GRAMMAR)
                         .addMetadata("max_tokens", 56)
                         .build()
-                    localProvider.invoke(req).content?.trim()?.takeIf { it.startsWith("{") }
+                    TimeoutExecutor.executeWithTimeout(
+                        timeoutMs = 5_000L,
+                        operationName = "TaskCapabilityRouter local HTTP preprocessor"
+                    ) {
+                        localProvider.invoke(req).content?.trim()?.takeIf { it.startsWith("{") }
+                    }
                 } catch (_: Exception) {
                     null
                 }
@@ -460,6 +547,29 @@ object TaskCapabilityRouter {
         }
 
         return null
+    }
+
+    private fun isSimpleConversationalPrompt(prompt: String): Boolean {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty() || trimmed.length > 100 || trimmed.contains("```") || trimmed.contains("http://") || trimmed.contains("https://")) {
+            return false
+        }
+        val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size > 10) return false
+        val lower = trimmed.lowercase()
+        val hasLocalSpecificAction = lower.contains("extract") ||
+            lower.contains("classify") ||
+            lower.contains("categorize") ||
+            lower.contains("parse") ||
+            lower.contains("tag") ||
+            lower.contains("flag") ||
+            lower.contains("audit") ||
+            lower.contains("set an alarm") ||
+            lower.contains("toggle") ||
+            lower.contains("query local") ||
+            lower.contains("find file") ||
+            lower.contains("list files")
+        return !hasLocalSpecificAction
     }
 
     private fun containsLiveInternetSignal(prompt: String): Boolean {

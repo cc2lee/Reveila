@@ -1,0 +1,34 @@
+▁A E G IN :2.0 #0.20 @Aegin
+▁A G IN :2.0 #0.20 @Aegin
+▁A G EN :2.0 #0.20 @Aegin
+▁A GE N :2.0 #0.20 @Aegin
+▁A ID EN :2.0 #0.22 @Aegin
+▁A I K EN :2.0 #0.20 @Aegin
+▁A K EN :2.0 #0.20 @Aegin
+▁A K IN :2.0 #0.20 @Aegin
+▁E G IN :2.0 #0.20 @Aegin
+▁E G AN :2.0 #0.20 @Aegin
+▁A E GE AN :2.0 #0.20 @Aegin
+▁A J IN :2.0 #0.20 @Aegin
+▁A J EN :2.0 #0.20 @Aegin
+▁A E J EN :2.0 #0.20 @Aegin
+▁A E G EN :2.0 #0.20 @Aegin
+▁E J EN :2.0 #0.20 @Aegin
+▁HE Y ▁A J EN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A E G EN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A E J EN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A E G IN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A G IN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A G EN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A GE N :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A I K EN :2.0 #0.18 @Hey_Aegin
+▁A E G I :2.0 #0.20 @Aegi
+▁E G I :2.0 #0.22 @Aegi
+▁A J I :2.0 #0.22 @Aegi
+▁A G G I E :2.0 #0.20 @Aegi
+▁A G G Y :2.0 #0.20 @Aegi
+▁A GE E :2.0 #0.20 @Aegi
+▁ ED G Y :2.0 #0.22 @Aegi
+▁HE Y ▁A E G I :2.0 #0.18 @Hey_Aegi
+▁HE Y ▁A G I :2.0 #0.18 @Hey_Aegi
+▁HE Y ▁A G G I E :2.0 #0.18 @Hey_Aegi

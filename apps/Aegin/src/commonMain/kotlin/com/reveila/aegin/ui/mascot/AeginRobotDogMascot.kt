@@ -127,7 +127,7 @@ fun AeginRobotDogMascot(
 
     val theme = com.reveila.aegin.ui.theme.LocalAeginColors.current
     val isCorporateLogo = com.reveila.aegin.ui.theme.LocalAeginTheme.current.isCorporateLogoMascot
-    val useVectorCompanion = !isCorporateLogo && !isEnterpriseEdition && state.species != AeginCompanionSpecies.CLASSIC_DOG
+    val useVectorCompanion = !isEnterpriseEdition && state.species != AeginCompanionSpecies.CLASSIC_DOG
     val videoClipKey = when {
         isCorporateLogo || isEnterpriseEdition || useVectorCompanion || isCompactBadge -> null
         state.isBusy -> "working"
@@ -137,7 +137,7 @@ fun AeginRobotDogMascot(
     }
     // Keep corporate logos steady; progressive mipmap pre-filtering + FilterQuality.Medium keeps
     // 3D raster mascots silky-smooth with zero moving-pixel shimmer on all DPIs.
-    val disableBitmapMotion = isCorporateLogo || videoClipKey != null
+    val disableBitmapMotion = (isCorporateLogo && !useVectorCompanion) || videoClipKey != null
     val innerIconPadding = when {
         videoClipKey != null -> 0.dp
         useVectorCompanion -> (size.value * 0.06f).dp.coerceAtLeast(2.dp)

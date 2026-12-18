@@ -128,3 +128,23 @@ if(EXISTS "${WHISPER_CPP_DIR}/src/whisper.cpp")
 else()
     message(STATUS "whisper.cpp not found at ${WHISPER_CPP_DIR}; skipping whisper_jni build.")
 endif()
+
+# 5. Acoustic echo cancellation + resampling for hands-free barge-in (vendored SpeexDSP 1.2.1, BSD-3-Clause).
+set(SPEEXDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/speexdsp")
+add_library(aegin_aec SHARED
+    aec_jni.cpp
+    "${SPEEXDSP_DIR}/libspeexdsp/mdf.c"
+    "${SPEEXDSP_DIR}/libspeexdsp/preprocess.c"
+    "${SPEEXDSP_DIR}/libspeexdsp/fftwrap.c"
+    "${SPEEXDSP_DIR}/libspeexdsp/smallft.c"
+    "${SPEEXDSP_DIR}/libspeexdsp/filterbank.c"
+    "${SPEEXDSP_DIR}/libspeexdsp/resample.c"
+)
+target_include_directories(aegin_aec PRIVATE
+    "${SPEEXDSP_DIR}/include"
+    "${SPEEXDSP_DIR}/libspeexdsp"
+)
+target_compile_definitions(aegin_aec PRIVATE FLOATING_POINT USE_SMALLFT EXPORT=)
+target_compile_options(aegin_aec PRIVATE -O3 -fvisibility=hidden -Wno-unused-parameter -Wno-sign-compare)
+target_link_options(aegin_aec PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_libraries(aegin_aec PRIVATE m android log)

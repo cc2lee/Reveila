@@ -289,11 +289,7 @@ class ChatTurnCoordinator(
                             if (it.status.isTerminal()) it
                             else it.copy(
                                 status = TurnStatus.STREAMING,
-                                stepLabel = if (it.lane == InferenceLane.LOCAL_GGUF) {
-                                    "Preparing local context..."
-                                } else {
-                                    "Reasoning..."
-                                }
+                                stepLabel = "Working..."
                             )
                         }
                     }

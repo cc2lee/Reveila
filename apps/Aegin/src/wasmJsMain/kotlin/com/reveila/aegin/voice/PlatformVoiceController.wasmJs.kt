@@ -4,12 +4,18 @@ actual object PlatformVoiceController {
     actual val isVoiceInputSupported: Boolean = false
     actual val isTtsSupported: Boolean = false
     actual val isWhisperLocalAvailable: Boolean = false
+    actual val isOsSpeechRecognizerAvailable: Boolean = false
+    actual val isVoiceBargeInSupported: Boolean = false
+    actual val isWakeWordKwsAvailable: Boolean = false
 
     actual fun startListening(
         mode: VoiceCaptureMode,
+        autoStopOnSilence: Boolean,
+        preferWakeWordCandidate: Boolean,
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onAudioRecorded: (wavFilePath: String) -> Unit,
+        onNoSpeechTimeout: () -> Unit,
         onError: (String) -> Unit,
         onRmsLevel: (Float) -> Unit,
         onStatusUpdate: (String) -> Unit
@@ -20,5 +26,23 @@ actual object PlatformVoiceController {
     actual fun stopListening() {}
     actual fun cancelListening() {}
     actual fun speak(text: String, onDone: () -> Unit) { onDone() }
+    actual fun speakQueued(text: String, onAllDone: () -> Unit) { onAllDone() }
     actual fun stopSpeaking() {}
+    actual fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit) {}
+    actual fun startBargeInMonitor(
+        requireWakeWord: Boolean,
+        onBargeInDetected: () -> Unit,
+        onWakeWordDetected: (String) -> Unit,
+        onRmsLevel: (Float) -> Unit
+    ) {}
+    actual fun stopBargeInMonitor() {}
+
+    actual fun isContinuousListeningSupported(mode: com.reveila.voice.ContinuousListenMode): Boolean = false
+    actual fun startContinuousListening(mode: com.reveila.voice.ContinuousListenMode, listener: com.reveila.voice.ContinuousListeningListener) {}
+    actual fun stopContinuousListening() {}
+    actual val isNeuralVadSupported: Boolean = false
+    actual fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit) {
+        onDone(false, "Neural voice detection is not available on this platform yet.")
+    }
+    actual fun setNeuralVadEnabled(enabled: Boolean) {}
 }

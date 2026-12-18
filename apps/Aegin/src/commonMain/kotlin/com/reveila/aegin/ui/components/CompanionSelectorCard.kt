@@ -39,8 +39,8 @@ import kotlinx.coroutines.delay
 
 /**
  * Interactive Companion Selector Card for Settings -> General.
- * Lets personal users pick their favorite companion creature (Aegi Pup, Lumi Fox,
- * Nyx Owl, A + Key, or Classic 3D Dog) with an instant happy micro-celebration preview.
+ * Lets personal users pick their favorite companion (Classic 3D Dog, Lumi Fox,
+ * Nyx Owl, or A + Key) with an instant happy micro-celebration preview.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -84,7 +84,7 @@ fun CompanionSelectorCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Pick your crisp vector companion for chat, status & busy animations.",
+                    text = "Pick your companion for chat, status & busy animations.",
                     color = theme.subText,
                     fontSize = 12.sp
                 )

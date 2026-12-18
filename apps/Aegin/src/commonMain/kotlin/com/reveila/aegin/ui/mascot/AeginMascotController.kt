@@ -139,16 +139,14 @@ class AeginMascotController {
                 return "Space: $spaceLabel — $privacyNote What shall we work on?"
             }
             return when (species) {
-                AeginCompanionSpecies.CYBER_PUP ->
-                    "Hi! I'm Aegi, your local companion. $privacyNote What shall we build or automate today?"
+                AeginCompanionSpecies.CLASSIC_DOG ->
+                    "Hi! $privacyNote How can I help you today?"
                 AeginCompanionSpecies.CYBER_FOX ->
                     "Hey there! Lumi here — ready to forge plugins or automate tasks. $privacyNote"
                 AeginCompanionSpecies.NIGHT_OWL ->
                     "Nyx on watch. $privacyNote Ask me anything or schedule a 24/7 task."
                 AeginCompanionSpecies.SOVEREIGN_KEY ->
                     "Aegin ready. $privacyNote How can I help you today?"
-                AeginCompanionSpecies.CLASSIC_DOG ->
-                    "Hi! $privacyNote How can I help you today?"
             }
         }
     }

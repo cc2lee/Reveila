@@ -118,6 +118,29 @@ actual object PlatformEngineBridge {
         )
     }
 
+    actual suspend fun getAiDocsFolder(): AiDocsFolderConfig {
+        val defaultPath = "AppData/AI-Generated"
+        val configured = getStorageItem("ai_generated_docs_path").orEmpty().trim()
+        val effective = configured.ifBlank { defaultPath }
+        return AiDocsFolderConfig(
+            folder = effective,
+            resolvedPath = effective,
+            defaultPath = defaultPath,
+            isDefault = configured.isBlank() || effective == defaultPath,
+            isWritable = true
+        )
+    }
+
+    actual suspend fun setAiDocsFolder(folderPath: String): AiDocsFolderConfig {
+        setStorageItem("ai_generated_docs_path", folderPath.trim())
+        return getAiDocsFolder()
+    }
+
+    actual suspend fun resetAiDocsFolderToDefault(): AiDocsFolderConfig {
+        setStorageItem("ai_generated_docs_path", "")
+        return getAiDocsFolder()
+    }
+
     actual suspend fun ensureVaultDirectory(folderPath: String): String {
         return folderPath.ifBlank { "Documents/Reveila" }
     }
@@ -136,6 +159,11 @@ actual object PlatformEngineBridge {
 
     actual suspend fun importFilesToVault(): VaultImportResult =
         VaultImportResult(importedCount = 0, message = "File import is not yet supported on iOS.")
+
+    actual suspend fun importFilesToSpaceWorkingDocs(spaceId: String): VaultImportResult =
+        VaultImportResult(importedCount = 0, message = "Space working docs import is not yet supported on iOS.")
+
+    actual suspend fun buildSpaceWorkingDocsPromptContext(spaceId: String, maxTotalChars: Int): String = ""
 
     actual suspend fun scanVault(): VaultScanResult {
         docCount = 1
@@ -216,6 +244,7 @@ actual object PlatformEngineBridge {
     actual fun observeLocalModelDownloadState(): StateFlow<LocalModelDownloadState> =
         modelDownloadState.asStateFlow()
 
+    actual fun subscribeLiveAnswer(spaceId: String, onText: (String) -> Unit): () -> Unit = {}
     actual fun streamAgent(
         prompt: String,
         sessionId: String?,

@@ -39,12 +39,18 @@ fun SelfHealingSettingsCard(
 ) {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf(AeginBridge.SelfHealStatus()) }
+    var forgeBlockedOnMobile by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<List<AeginBridge.HealIncidentItem>>(emptyList()) }
     var expandedId by remember { mutableStateOf<String?>(null) }
 
     fun refresh() {
         scope.launch {
             status = AeginBridge.getSelfHealStatus()
+            forgeBlockedOnMobile = try {
+                AeginBridge.getPluginForgeStatus().standaloneMobileBlocked
+            } catch (_: Exception) {
+                false
+            }
             pending = AeginBridge.listPendingHeals()
         }
     }
@@ -71,7 +77,11 @@ fun SelfHealingSettingsCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Watch plugin and task error logs, diagnose failures automatically, and stage verified hot-patches for 1-tap approval.",
+                        text = if (forgeBlockedOnMobile) {
+                            "Watch task and runtime error logs, diagnose failures automatically, and stage verified declarative task fixes for 1-tap approval."
+                        } else {
+                            "Watch plugin and task error logs, diagnose failures automatically, and stage verified hot-patches for 1-tap approval."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -83,6 +93,14 @@ fun SelfHealingSettingsCard(
                             status = AeginBridge.updateSelfHealSettings(checked, status.mode)
                         }
                     }
+                )
+            }
+
+            if (forgeBlockedOnMobile) {
+                Text(
+                    text = "Mobile Standalone: diagnoses errors and repairs declarative tasks. Compiled plugin hot-patches require a paired Desktop or Server Lead Node.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 

@@ -28,7 +28,8 @@ data class VaultDeltaScanSummary(
     val modifiedFiles: Int,
     val removedFiles: Int,
     val skippedFiles: Int,
-    val fullRebuild: Boolean
+    val fullRebuild: Boolean,
+    val unextractableFiles: List<String> = emptyList()
 )
 
 /**
@@ -122,6 +123,7 @@ class VaultDeltaScanner(
         // 2. Process only added or modified files; skip unchanged files before any I/O
         var unreadyFilesCount = 0
         var unreadyEntitiesCount = 0
+        val unextractableFiles = mutableListOf<String>()
 
         for (item in scannedFiles) {
             val file = item.file
@@ -180,12 +182,15 @@ class VaultDeltaScanner(
                 } else {
                     modifiedFiles++
                 }
-            } else if (existing != null) {
-                if (sink.isReady) {
-                    sink.removeDocument(item.relativePath)
+            } else {
+                unextractableFiles.add(item.relativePath)
+                if (existing != null) {
+                    if (sink.isReady) {
+                        sink.removeDocument(item.relativePath)
+                    }
+                    indexedFiles.remove(item.relativePath)
+                    removedFiles++
                 }
-                indexedFiles.remove(item.relativePath)
-                removedFiles++
             }
         }
 
@@ -209,7 +214,8 @@ class VaultDeltaScanner(
             modifiedFiles = modifiedFiles,
             removedFiles = removedFiles,
             skippedFiles = skippedFiles,
-            fullRebuild = fullRebuild
+            fullRebuild = fullRebuild,
+            unextractableFiles = unextractableFiles
         )
     }
 }

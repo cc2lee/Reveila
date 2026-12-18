@@ -158,7 +158,8 @@ data class VaultScanResult(
     val filesScanned: Int,
     val entitiesFound: Int,
     val chunkCount: Int = 0,
-    val status: String = "SUCCESS"
+    val status: String = "SUCCESS",
+    val unextractableFiles: List<String> = emptyList()
 )
 
 @Serializable
@@ -168,6 +169,17 @@ data class VaultFolderConfig(
     val resolvedPath: String = "",
     val isWritable: Boolean = true,
     val isAppPrivateStorage: Boolean = false,
+    val statusNotice: String = ""
+)
+
+@Serializable
+data class AiDocsFolderConfig(
+    val folder: String = "",
+    val resolvedPath: String = "",
+    val defaultPath: String = "",
+    val isDefault: Boolean = true,
+    val isWritable: Boolean = true,
+    val fileCount: Int = 0,
     val statusNotice: String = ""
 )
 
@@ -182,7 +194,8 @@ data class VaultImportResult(
     val importedCount: Int = 0,
     val skippedCount: Int = 0,
     val targetPath: String = "",
-    val message: String = ""
+    val message: String = "",
+    val importedFileNames: List<String> = emptyList()
 )
 
 @Serializable
@@ -652,6 +665,13 @@ expect object PlatformEngineBridge {
         spaceId: String? = null,
         spaceName: String? = null
     ): Flow<String>
+
+    /**
+     * Subscribes to the governance-checked final-answer text of the agent turn running in [spaceId] while it is
+     * being generated (cloud SSE streaming). [onText] receives the full safe text so far, possibly from a
+     * background thread. Returns an unsubscribe handle. Platforms without live streaming return a no-op.
+     */
+    fun subscribeLiveAnswer(spaceId: String, onText: (String) -> Unit): () -> Unit
     suspend fun releaseLocalModel()
     suspend fun getBiometricSupportStatus(): BiometricSupportStatus
     suspend fun authenticateBiometric(): Boolean
@@ -659,11 +679,16 @@ expect object PlatformEngineBridge {
     suspend fun triggerEmergencyStop(): Boolean
     suspend fun setVaultFolder(folderPath: String, focusKeywords: String = ""): VaultScanResult
     suspend fun getVaultFolder(): VaultFolderConfig
+    suspend fun getAiDocsFolder(): AiDocsFolderConfig
+    suspend fun setAiDocsFolder(folderPath: String): AiDocsFolderConfig
+    suspend fun resetAiDocsFolderToDefault(): AiDocsFolderConfig
     suspend fun ensureVaultDirectory(folderPath: String): String
     suspend fun listVaultDirectories(parentPath: String): List<String>
     suspend fun createVaultDirectory(parentPath: String, newFolderName: String): String
     suspend fun pickSystemFolder(): String?
     suspend fun importFilesToVault(): VaultImportResult
+    suspend fun importFilesToSpaceWorkingDocs(spaceId: String): VaultImportResult
+    suspend fun buildSpaceWorkingDocsPromptContext(spaceId: String, maxTotalChars: Int = 20_000): String
     suspend fun scanVault(): VaultScanResult
     suspend fun getVaultStats(): VaultStats
     fun getStorageItem(key: String): String?
@@ -1226,6 +1251,27 @@ object AeginBridge {
         return parseAgentReplyWithAttachment(raw, sessionId)
     }
 
+    /**
+     * Same as [askAgentInSpaceDetailed], additionally delivering the governance-checked answer text live as it
+     * streams from cloud models via [onLiveText] (full text so far). The returned reply is always authoritative.
+     */
+    suspend fun askAgentInSpaceStreaming(
+        prompt: String,
+        spaceId: String,
+        spaceName: String? = null,
+        sessionId: String? = null,
+        prevSummary: String? = null,
+        assistantMode: String? = null,
+        onLiveText: (String) -> Unit
+    ): ParsedAgentReply {
+        val unsubscribe = PlatformEngineBridge.subscribeLiveAnswer(spaceId, onLiveText)
+        try {
+            return askAgentInSpaceDetailed(prompt, spaceId, spaceName, sessionId, prevSummary, assistantMode)
+        } finally {
+            unsubscribe()
+        }
+    }
+
     suspend fun askAgent(
         prompt: String,
         sessionId: String?,
@@ -1452,6 +1498,18 @@ object AeginBridge {
         return PlatformEngineBridge.getVaultFolder()
     }
 
+    suspend fun getAiDocsFolder(): AiDocsFolderConfig {
+        return PlatformEngineBridge.getAiDocsFolder()
+    }
+
+    suspend fun setAiDocsFolder(folderPath: String): AiDocsFolderConfig {
+        return PlatformEngineBridge.setAiDocsFolder(folderPath)
+    }
+
+    suspend fun resetAiDocsFolderToDefault(): AiDocsFolderConfig {
+        return PlatformEngineBridge.resetAiDocsFolderToDefault()
+    }
+
     suspend fun ensureVaultDirectory(folderPath: String): String {
         return PlatformEngineBridge.ensureVaultDirectory(folderPath)
     }
@@ -1470,6 +1528,14 @@ object AeginBridge {
 
     suspend fun importFilesToVault(): VaultImportResult {
         return PlatformEngineBridge.importFilesToVault()
+    }
+
+    suspend fun importFilesToSpaceWorkingDocs(spaceId: String): VaultImportResult {
+        return PlatformEngineBridge.importFilesToSpaceWorkingDocs(spaceId)
+    }
+
+    suspend fun buildSpaceWorkingDocsPromptContext(spaceId: String, maxTotalChars: Int = 20_000): String {
+        return PlatformEngineBridge.buildSpaceWorkingDocsPromptContext(spaceId, maxTotalChars)
     }
 
     suspend fun scanVault(): VaultScanResult {

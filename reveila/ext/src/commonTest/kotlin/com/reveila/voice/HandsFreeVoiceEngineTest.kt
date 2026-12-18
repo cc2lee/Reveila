@@ -1,0 +1,345 @@
+package com.reveila.voice
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class HandsFreeVoiceEngineTest {
+
+    @Test
+    fun vadCalibratesNoiseFloorDetectsSpeechAndAutoStopsAfterSilence() {
+        val vad = RmsSilenceVad(
+            minSpeechDurationMs = 200L,
+            silenceEndDurationMs = 800L,
+            noSpeechTimeoutMs = 5000L
+        )
+        // Ambient quiet room frames
+        repeat(3) {
+            assertEquals(VadDecision.CONTINUE, vad.feed(0.008f, 100L))
+        }
+        assertFalse(vad.speechDetected)
+
+        // 500ms of speech
+        repeat(5) {
+            assertEquals(VadDecision.CONTINUE, vad.feed(0.12f, 100L))
+        }
+        assertTrue(vad.speechDetected)
+
+        // 700ms of silence -> not yet ended
+        repeat(7) {
+            assertEquals(VadDecision.CONTINUE, vad.feed(0.007f, 100L))
+        }
+        // Reaching 800ms of trailing silence -> END_OF_SPEECH
+        assertEquals(VadDecision.END_OF_SPEECH, vad.feed(0.007f, 100L))
+    }
+
+    @Test
+    fun vadAdaptsToNoisyCarCabinAndStillEndsCleanlyAfterSpeech() {
+        val vad = RmsSilenceVad(
+            minSpeechDurationMs = 200L,
+            silenceEndDurationMs = 800L,
+            noSpeechTimeoutMs = 5000L
+        )
+        // Steady road/engine noise around 0.09 RMS
+        repeat(5) {
+            assertEquals(VadDecision.CONTINUE, vad.feed(0.09f, 100L))
+        }
+        assertFalse(vad.speechDetected)
+
+        // Driver speaks above road noise (~0.24 RMS) for 500ms
+        repeat(5) {
+            assertEquals(VadDecision.CONTINUE, vad.feed(0.24f, 100L))
+        }
+        assertTrue(vad.speechDetected)
+
+        // Returns to road noise (0.09 RMS) -> should detect end of speech after 800ms
+        var decision = VadDecision.CONTINUE
+        repeat(8) {
+            decision = vad.feed(0.09f, 100L)
+        }
+        assertEquals(VadDecision.END_OF_SPEECH, decision)
+    }
+
+    @Test
+    fun vadTriggersNoSpeechTimeoutWhenUserStaysSilent() {
+        val vad = RmsSilenceVad(
+            noSpeechTimeoutMs = 2000L
+        )
+        var decision = VadDecision.CONTINUE
+        repeat(25) {
+            decision = vad.feed(0.005f, 100L)
+            if (decision != VadDecision.CONTINUE) return@repeat
+        }
+        assertEquals(VadDecision.NO_SPEECH_TIMEOUT, decision)
+        assertFalse(vad.speechDetected)
+    }
+
+    @Test
+    fun speechSanitizerSummarizesTablesAndCodeBlocksAndStripsUrls() {
+        val markdown = """
+            Here is your summary:
+            | Task | Status |
+            | --- | --- |
+            | Briefing | Paused |
+            | Who are you | Completed |
+            Check [docs](https://example.com/docs) or https://example.com/raw
+            ```kotlin
+            val x = 42
+            ```
+            **Bottom line:** Everything looks good.
+        """.trimIndent()
+
+        val spoken = SpeechTextSanitizer.sanitize(markdown)
+        assertTrue(spoken.contains("table with the details on screen"))
+        assertTrue(spoken.contains("code block on screen"))
+        assertTrue(spoken.contains("docs"))
+        assertFalse(spoken.contains("https://"))
+        assertFalse(spoken.contains("|"))
+        assertFalse(spoken.contains("```"))
+        assertTrue(spoken.contains("Bottom line: Everything looks good."))
+    }
+
+    @Test
+    fun streamingSentenceChunkerEmitsSentencesIncrementallyAndFlushesTail() {
+        val chunker = StreamingSentenceChunker()
+
+        // Partial first sentence — nothing emitted yet
+        assertTrue(chunker.pollCompletedSentences("Good morning, here is").isEmpty())
+
+        // First sentence finishes, second still streaming
+        val batch1 = chunker.pollCompletedSentences("Good morning, here is today's weather. It will be sunny and")
+        assertEquals(listOf("Good morning, here is today's weather."), batch1)
+
+        // Second sentence finishes with trailing newline
+        val batch2 = chunker.pollCompletedSentences(
+            "Good morning, here is today's weather. It will be sunny and warm all afternoon.\nBring sunglasses"
+        )
+        assertEquals(listOf("It will be sunny and warm all afternoon."), batch2)
+
+        // Flush tail on completion
+        val tail = chunker.flushRemaining(
+            "Good morning, here is today's weather. It will be sunny and warm all afternoon.\nBring sunglasses"
+        )
+        assertEquals(listOf("Bring sunglasses"), tail)
+    }
+
+    @Test
+    fun streamingSentenceChunkerHoldsBackUnclosedCodeBlock() {
+        val chunker = StreamingSentenceChunker()
+        val partialCode = "Here is a snippet.\n```kotlin\nprintln(\"hi\")"
+        assertTrue(chunker.pollCompletedSentences(partialCode).isEmpty())
+
+        val closed = "$partialCode\n```\nDone!"
+        val chunks = chunker.pollCompletedSentences(closed) + chunker.flushRemaining(closed)
+        val joined = chunks.joinToString(" ")
+        assertTrue(joined.contains("Here is a snippet."))
+        assertTrue(joined.contains("code block on screen"))
+        assertTrue(joined.contains("Done!"))
+    }
+
+    @Test
+    fun exitCommandRecognizerMatchesNaturalPhrasesOnly() {
+        assertTrue(isHandsFreeExitCommand("Stop hands-free."))
+        assertTrue(isHandsFreeExitCommand("exit hands free"))
+        assertTrue(isHandsFreeExitCommand("Stop listening!"))
+        assertTrue(isHandsFreeExitCommand("That's all for now."))
+        assertFalse(isHandsFreeExitCommand("Can you tell me how to stop a background task?"))
+        assertFalse(isHandsFreeExitCommand("What's in the news?"))
+    }
+
+    @Test
+    fun bargeInDetectorCalibratesTtsEchoFloorAndTriggersOnNormalUserSpeech() {
+        val detector = BargeInDetector(
+            isHeadsetMode = false,
+            startupGraceMs = 300L,
+            ttsAudioSettleMs = 100L,
+            speechThreshold = 0.085f,
+            requiredSustainedSpeechMs = 220L,
+            allowedBriefDipMs = 120L
+        )
+        // 500ms of pre-TTS synthesis silence before TTS AudioTrack actually starts playing
+        repeat(5) {
+            assertFalse(detector.feed(0.004f, 100L, isTtsOutputActive = false))
+        }
+        // TTS starts playing: 100ms settle + 300ms echo-peak calibration measuring residual TTS echo (~0.06 RMS)
+        repeat(4) {
+            assertFalse(detector.feed(0.06f, 100L, isTtsOutputActive = true))
+        }
+        // Continued bursty TTS echo (alternating pauses 0.015 and syllables 0.075) -> must NOT self-trigger!
+        repeat(6) { idx ->
+            val echo = if (idx % 2 == 0) 0.075f else 0.015f
+            assertFalse(detector.feed(echo, 100L, isTtsOutputActive = true))
+        }
+        assertFalse(detector.triggered)
+
+        // Brief click (100ms) followed by echo -> resets and does not trigger
+        assertFalse(detector.feed(0.24f, 100L, isTtsOutputActive = true))
+        assertFalse(detector.feed(0.03f, 100L, isTtsOutputActive = true))
+        assertFalse(detector.feed(0.03f, 100L, isTtsOutputActive = true))
+        assertFalse(detector.triggered)
+
+        // Normal user voice (~0.18 RMS) over TTS for ~250ms with a brief 50ms syllable dip -> triggers barge-in!
+        assertFalse(detector.feed(0.18f, 100L, isTtsOutputActive = true))
+        assertFalse(detector.feed(0.04f, 50L, isTtsOutputActive = true))
+        assertFalse(detector.feed(0.18f, 100L, isTtsOutputActive = true))
+        assertTrue(detector.feed(0.19f, 100L, isTtsOutputActive = true))
+        assertTrue(detector.triggered)
+    }
+
+    @Test
+    fun bargeInDetectorHeadsetModeTriggersQuicklyAtConversationalVolume() {
+        val detector = BargeInDetector(isHeadsetMode = true)
+        // 200ms startup grace in quiet headset mic
+        repeat(2) {
+            assertFalse(detector.feed(0.006f, 100L, isTtsOutputActive = true))
+        }
+        // Conversational voice (~0.07 RMS) sustained 200ms -> triggers immediately
+        assertFalse(detector.feed(0.07f, 100L, isTtsOutputActive = true))
+        assertTrue(detector.feed(0.07f, 100L, isTtsOutputActive = true))
+        assertTrue(detector.triggered)
+    }
+
+    @Test
+    fun silenceTrackerIgnoresRapidSpuriousNoMatchAndWaitsForSustainedSilence() {
+        val tracker = HandsFreeSilenceTracker(
+            openMicMinCycles = 6,
+            openMicMaxSilenceMs = 45_000L,
+            wakeWordMinCycles = 30,
+            wakeWordMaxSilenceMs = 300_000L,
+            minValidCycleMs = 1_800L
+        )
+        var now = 10_000L
+
+        // Two rapid spurious ERROR_NO_MATCH aborts (< 1.8s) right after barge-in -> must NOT count or pause
+        assertFalse(tracker.recordTimeout(nowMs = now + 1_200L, cycleStartedAtMs = now, isWakeWordIdle = false))
+        assertEquals(0, tracker.consecutiveValidTimeouts)
+        now += 1_700L
+        assertFalse(tracker.recordTimeout(nowMs = now + 1_500L, cycleStartedAtMs = now, isWakeWordIdle = false))
+        assertEquals(0, tracker.consecutiveValidTimeouts)
+
+        // Two normal 5s silence timeouts (~10s total) -> previously paused here; must keep listening!
+        now += 2_000L
+        repeat(2) {
+            assertFalse(tracker.recordTimeout(nowMs = now + 5_000L, cycleStartedAtMs = now, isWakeWordIdle = false))
+            now += 5_500L
+        }
+        assertEquals(2, tracker.consecutiveValidTimeouts)
+
+        // Continue silent cycles until both >= 6 valid cycles AND >= 45s elapsed -> pauses cleanly
+        var paused = false
+        repeat(10) {
+            if (!paused) {
+                paused = tracker.recordTimeout(nowMs = now + 5_000L, cycleStartedAtMs = now, isWakeWordIdle = false)
+                now += 5_500L
+            }
+        }
+        assertTrue(paused)
+
+        // Reset clears state
+        tracker.reset()
+        assertEquals(0, tracker.consecutiveValidTimeouts)
+    }
+
+    @Test
+    fun wakeWordMatcherRecognizesAeginAegiAndPhoneticVariantsAndIgnoresSideChatter() {
+        // Direct address with prompt
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What's in the news?"),
+            matchHandsFreeWakeWord("Aegin, what's in the news?")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check my reminders"),
+            matchHandsFreeWakeWord("Hey Aegi check my reminders")
+        )
+        // Common Android STT phonetic renderings across natural pronunciations of Aegin & Aegi
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Summarize my latest statement"),
+            matchHandsFreeWakeWord("Hey Agent, summarize my latest statement")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What's the weather today?"),
+            matchHandsFreeWakeWord("Again, what's the weather today?")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check my schedule"),
+            matchHandsFreeWakeWord("Aiden check my schedule")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What's the stock price right now?"),
+            matchHandsFreeWakeWord("Aiken what's the stock price right now?")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Who are you?"),
+            matchHandsFreeWakeWord("A.G., who are you?")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Set a timer for 5 minutes"),
+            matchHandsFreeWakeWord("Edgy, set a timer for 5 minutes")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Stop hands-free"),
+            matchHandsFreeWakeWord("Aegi stop hands-free")
+        )
+        // Wake word only (including dotted abbreviations)
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Hey Aegin!"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Aegi."))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("A.G."))
+
+        // Side conversation with passenger & partial-prefix false positives -> ignored!
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Can you hand me the water bottle?"))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Take the next exit on the right."))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Can you say that again?"))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("A great movie tonight"))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Hey guys, what's up?"))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Agenda for tomorrow morning"))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Agile planning meeting"))
+    }
+
+    @Test
+    fun selectBestWakeWordCandidatePicksMatchingNBestHypothesis() {
+        val candidates = listOf(
+            "Eigen what's in the news",
+            "Aegin what's in the news",
+            "Agin what's in the news"
+        )
+        assertEquals("Aegin what's in the news", selectBestWakeWordCandidate(candidates))
+
+        val sideChatter = listOf("Let's grab coffee", "Let's get coffee")
+        assertEquals("Let's grab coffee", selectBestWakeWordCandidate(sideChatter))
+    }
+
+    @Test
+    fun stripNonSpeechTranscriptArtifactsFiltersWhisperNoiseHallucinations() {
+        assertEquals("", stripNonSpeechTranscriptArtifacts("[Music]"))
+        assertEquals("", stripNonSpeechTranscriptArtifacts("[SOUND]"))
+        assertEquals("", stripNonSpeechTranscriptArtifacts("  [BLANK_AUDIO] (wind blowing) ♪  "))
+        assertEquals(
+            "Hey Aegin, what's the weather?",
+            stripNonSpeechTranscriptArtifacts("[Music] Hey Aegin, what's the weather?")
+        )
+    }
+    @Test
+    fun chunkerContinuesAfterSpokenTextWhenFinalReplyDiffersFromStream() {
+        val chunker = StreamingSentenceChunker()
+        val spoken = chunker.pollCompletedSentences("Your card ending 4242 is active. It renews in May. ")
+        assertTrue(spoken.isNotEmpty())
+        // Final authoritative reply has a redaction earlier in the text plus a new last sentence.
+        val rest = chunker.flushRemaining("Your card ending [REDACTED] is active. It renews in May. Anything else?")
+        // The last streamed sentence was still held back (end of stream), so it is spoken now with the new one.
+        assertEquals(listOf("It renews in May. Anything else?"), rest)
+    }
+
+    @Test
+    fun chunkerDoesNotRepeatWhenFinalReplyIsUnrelated() {
+        val chunker = StreamingSentenceChunker()
+        chunker.pollCompletedSentences("The weather is sunny and warm today. ")
+        assertTrue(chunker.flushRemaining("Completely different final wording here.").isEmpty())
+    }
+    @Test
+    fun sanitizerDropsConfidenceScores() {
+        assertEquals("Anything else?", SpeechTextSanitizer.sanitize("Confidence: 0.99. Anything else?"))
+        assertEquals("Tokyo is the capital.", SpeechTextSanitizer.sanitize("Tokyo is the capital.\n**Confidence score:** 95%"))
+        assertEquals("I am confident about this.", SpeechTextSanitizer.sanitize("I am confident about this."))
+    }
+}

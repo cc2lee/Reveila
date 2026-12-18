@@ -332,33 +332,110 @@ open class KnowledgeVault(
     }
 
     /**
-     * Reads the full indexed text of a single document by exact ID, relative path, or filename.
+     * Reads indexed text of a single document by exact ID, relative path, or filename,
+     * supporting character-offset pagination so agents can inspect complete large files
+     * across multiple turns without silent data loss.
      */
-    open fun readDocumentContent(docIdOrPath: String, maxChars: Int = 8000): String {
+    open fun readDocumentContent(
+        docIdOrPath: String,
+        maxChars: Int = 8000,
+        offset: Int = 0
+    ): String {
         val needle = docIdOrPath.trim().replace('\\', '/').trimStart('/')
         if (needle.isBlank()) return "Error: document path is required."
         return lock.withLock {
-            val matchedMeta = documentIndex[needle]
-                ?: documentIndex.values.firstOrNull {
-                    it.relativePath.equals(needle, ignoreCase = true) ||
-                        it.id.equals(needle, ignoreCase = true)
-                }
-                ?: documentIndex.values.firstOrNull {
-                    it.relativePath.endsWith("/$needle", ignoreCase = true) ||
-                        it.title.equals(needle, ignoreCase = true)
-                }
+            val matchedMeta = findDocumentLocked(needle)
             if (matchedMeta == null) {
                 "Document not found in Knowledge Vault: '$docIdOrPath'."
             } else {
                 val body = documentContents[matchedMeta.id].orEmpty()
-                val clipped = if (body.length > maxChars) {
-                    body.take(maxChars) + "\n...[truncated ${body.length - maxChars} chars]"
-                } else {
-                    body
+                val totalLen = body.length
+                val safeMax = maxChars.coerceAtLeast(1)
+                val safeOffset = offset.coerceIn(0, totalLen)
+                val end = (safeOffset + safeMax).coerceAtMost(totalLen)
+                val slice = body.substring(safeOffset, end)
+                val remaining = totalLen - end
+                when {
+                    safeOffset == 0 && remaining == 0 ->
+                        "[File: ${matchedMeta.relativePath} ($totalLen chars, complete)]\n$slice"
+                    remaining > 0 ->
+                        "[File: ${matchedMeta.relativePath} (chars $safeOffset..$end of $totalLen)]\n$slice\n...[truncated $remaining remaining chars — call knowledge_vault with action=\"read_file\", path=\"${matchedMeta.relativePath}\", offset=$end to continue, or action=\"grep\" to search all lines]"
+                    else ->
+                        "[File: ${matchedMeta.relativePath} (chars $safeOffset..$end of $totalLen, end of file)]\n$slice"
                 }
-                "[File: ${matchedMeta.relativePath} (${matchedMeta.length} chars)]\n$clipped"
             }
         }
+    }
+
+    /**
+     * Searches every line of a single document (regardless of file size) for one or more
+     * case-insensitive terms (supports '|' OR-separated terms such as "RaceTrac|Walmart|fee").
+     */
+    open fun searchInDocument(
+        docIdOrPath: String,
+        query: String,
+        maxMatches: Int = 40,
+        contextLines: Int = 1
+    ): String {
+        val needle = docIdOrPath.trim().replace('\\', '/').trimStart('/')
+        if (needle.isBlank()) return "Error: document path is required."
+        val terms = query.split('|')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        if (terms.isEmpty()) return "Error: 'query' parameter is required for grep."
+
+        return lock.withLock {
+            val matchedMeta = findDocumentLocked(needle)
+                ?: return@withLock "Document not found in Knowledge Vault: '$docIdOrPath'."
+            val body = documentContents[matchedMeta.id].orEmpty()
+            val lines = body.lines()
+            val matchedLineIndices = mutableListOf<Int>()
+            for (idx in lines.indices) {
+                val lower = lines[idx].lowercase()
+                if (terms.any { lower.contains(it) }) {
+                    matchedLineIndices.add(idx)
+                }
+            }
+            if (matchedLineIndices.isEmpty()) {
+                return@withLock "[Grep: ${matchedMeta.relativePath} (${lines.size} lines, ${body.length} chars)] No matches for '$query'."
+            }
+            val safeMax = maxMatches.coerceIn(1, 200)
+            val safeCtx = contextLines.coerceIn(0, 3)
+            val shownMatches = matchedLineIndices.take(safeMax)
+            val includedLines = linkedSetOf<Int>()
+            for (mIdx in shownMatches) {
+                val start = (mIdx - safeCtx).coerceAtLeast(0)
+                val end = (mIdx + safeCtx).coerceAtMost(lines.lastIndex)
+                for (i in start..end) {
+                    includedLines.add(i)
+                }
+            }
+            val sortedIncluded = includedLines.sorted()
+            val sb = StringBuilder()
+            sb.appendLine("[Grep: ${matchedMeta.relativePath} (${lines.size} lines, ${body.length} chars) — ${matchedLineIndices.size} matching line(s) for '$query'${if (matchedLineIndices.size > safeMax) ", showing first $safeMax" else ""}]")
+            var prevLine = -2
+            for (lineIdx in sortedIncluded) {
+                if (prevLine >= 0 && lineIdx > prevLine + 1) {
+                    sb.appendLine("---")
+                }
+                val marker = if (lineIdx in shownMatches) ">" else " "
+                sb.appendLine("$marker L${lineIdx + 1}: ${lines[lineIdx]}")
+                prevLine = lineIdx
+            }
+            sb.toString().trimEnd()
+        }
+    }
+
+    private fun findDocumentLocked(needle: String): DocumentMeta? {
+        return documentIndex[needle]
+            ?: documentIndex.values.firstOrNull {
+                it.relativePath.equals(needle, ignoreCase = true) ||
+                    it.id.equals(needle, ignoreCase = true)
+            }
+            ?: documentIndex.values.firstOrNull {
+                it.relativePath.endsWith("/$needle", ignoreCase = true) ||
+                    it.title.equals(needle, ignoreCase = true)
+            }
     }
 
     /**
@@ -409,14 +486,19 @@ open class KnowledgeVault(
     }
 
     /**
-     * Builds an exhaustive multi-file dossier across EVERY file in [scopePaths] (or active scope),
-     * dynamically budgeting per-file characters so all files are represented for aggregation
-     * and relationship / cause-effect reasoning.
+     * Builds a multi-file dossier across [scopePaths] (or active scope) with a pre-flight size gate:
+     * - When the scope fits cleanly within [maxInlineFiles] and [maxTotalChars] * 2, includes
+     *   budgeted content from every file for direct aggregation and relationship analysis.
+     * - When the scope is oversized (too many files or too much text for a single context window),
+     *   switches automatically to Catalog-First Manifest Mode so the agent can pick the exact
+     *   relevant files to `read_file` / `grep` or ask the user to narrow scope instead of swimming
+     *   in truncated fragments.
      */
     open fun buildFolderDossier(
         scopePaths: List<String> = emptyList(),
         maxTotalChars: Int = 24_000,
-        maxPerFileChars: Int = 3_200
+        maxPerFileChars: Int = 3_200,
+        maxInlineFiles: Int = 12
     ): String {
         val docs = listDocumentsInScope(scopePaths)
         if (docs.isEmpty()) {
@@ -424,11 +506,19 @@ open class KnowledgeVault(
         }
         val scopeLabel = (if (scopePaths.isNotEmpty()) scopePaths else getSearchScope())
             .joinToString(", ")
-            .ifBlank { "All Indexed Files" }
+            .ifBlank { "Reference Library (Unscoped)" }
+        val totalChars = docs.sumOf { it.length }
+
+        // Pre-flight size gate: avoid dumping oversized folders into the LLM context
+        val isOversized = docs.size > maxInlineFiles || totalChars > (maxTotalChars * 2)
+        if (isOversized) {
+            return buildCatalogManifest(docs = docs, scopeLabel = scopeLabel, totalChars = totalChars)
+        }
+
         val perFileBudget = (maxTotalChars / docs.size).coerceIn(450, maxPerFileChars)
 
         val sb = StringBuilder()
-        sb.appendLine("[Exhaustive Folder Analysis Scope: $scopeLabel | Total Files: ${docs.size}]")
+        sb.appendLine("[Scoped Folder Analysis: $scopeLabel | Files: ${docs.size} | Total: $totalChars chars]")
         sb.appendLine("File Manifest: ${docs.joinToString(", ") { it.relativePath }}")
 
         var usedChars = sb.length
@@ -436,18 +526,56 @@ open class KnowledgeVault(
             val content = lock.withLock { documentContents[meta.id].orEmpty() }.trim()
             val remaining = (maxTotalChars - usedChars).coerceAtLeast(0)
             if (remaining < 120) {
-                sb.appendLine("\n[File ${idx + 1}/${docs.size}: ${meta.relativePath}] (omitted due to context budget; use knowledge_vault read_file to inspect)")
+                sb.appendLine("\n[File ${idx + 1}/${docs.size}: ${meta.relativePath}] (omitted due to context budget; use knowledge_vault read_file with offset or grep to inspect)")
                 continue
             }
             val sliceLen = minOf(perFileBudget, remaining)
             val snippet = if (content.length > sliceLen) {
-                content.take(sliceLen) + " ...[+${content.length - sliceLen} chars]"
+                content.take(sliceLen) + " ...[+${content.length - sliceLen} chars; call read_file(path=\"${meta.relativePath}\", offset=$sliceLen) to continue]"
             } else {
                 content
             }
             val block = "\n[File ${idx + 1}/${docs.size}: ${meta.relativePath}]\n$snippet\n"
             sb.append(block)
             usedChars += block.length
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * Catalog-first manifest for large folders / unscoped Reference Library queries.
+     * Gives the LLM complete visibility into what files exist (path, size, modified date,
+     * and 1-line preview) without flooding the context window.
+     */
+    open fun buildCatalogManifest(
+        docs: List<DocumentMeta>,
+        scopeLabel: String,
+        totalChars: Int,
+        maxEntries: Int = 60
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("[Vault Catalog Manifest — Scope Too Large for Inline Dump]")
+        sb.appendLine("Scope: $scopeLabel | Total Files: ${docs.size} | Total Size: $totalChars chars")
+        sb.appendLine("Guidance: Do NOT guess from partial text. Select the 2-5 most relevant files below and call knowledge_vault(action=\"read_file\", path=..., offset=0) or knowledge_vault(action=\"grep\", path=..., query=...), OR ask the user to narrow to a specific subfolder/working files (or run a Background Task).")
+        val folderCounts = docs.groupingBy { meta ->
+            val slash = meta.relativePath.lastIndexOf('/')
+            if (slash > 0) meta.relativePath.substring(0, slash + 1) else "__ROOT__"
+        }.eachCount()
+        if (folderCounts.size > 1) {
+            sb.appendLine("Subfolders: ${folderCounts.entries.joinToString(", ") { "${it.key} (${it.value})" }}")
+        }
+        sb.appendLine("Files:")
+        val shown = docs.take(maxEntries)
+        for ((idx, meta) in shown.withIndex()) {
+            val preview = lock.withLock { documentContents[meta.id].orEmpty() }
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(100)
+                .let { if (it.length == 100) "$it…" else it }
+            sb.appendLine("${idx + 1}. ${meta.relativePath} (${meta.length} chars, modified=${formatTimestamp(meta.lastModified)}) — \"$preview\"")
+        }
+        if (docs.size > maxEntries) {
+            sb.appendLine("...and ${docs.size - maxEntries} more file(s). Narrow with folder=\"subfolder/\" or use action=\"search\".")
         }
         return sb.toString().trim()
     }

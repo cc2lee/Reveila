@@ -137,6 +137,14 @@ fun SettingsScreen(
     var vaultDocCount by remember { mutableStateOf(0) }
     var vaultChunkCount by remember { mutableStateOf(0) }
     var isVaultScanning by remember { mutableStateOf(false) }
+    var aiDocsFolder by remember { mutableStateOf("") }
+    var aiDocsDefaultPath by remember { mutableStateOf("") }
+    var isAiDocsDefault by remember { mutableStateOf(true) }
+    var isAiDocsWritable by remember { mutableStateOf(true) }
+    var aiDocsStatusNotice by remember { mutableStateOf("") }
+    var aiDocsFileCount by remember { mutableStateOf(0) }
+    var isSavingAiDocs by remember { mutableStateOf(false) }
+    var showCustomAiDocsDialog by remember { mutableStateOf(false) }
     var browserSearchUrlDraft by remember { mutableStateOf(com.reveila.aegin.bridge.BrowserSearchConfig.DEFAULT_DUCKDUCKGO_URL) }
     var savedBrowserSearchUrl by remember { mutableStateOf(com.reveila.aegin.bridge.BrowserSearchConfig.DEFAULT_DUCKDUCKGO_URL) }
     var browserSearchPresets by remember { mutableStateOf(com.reveila.aegin.bridge.BrowserSearchConfig.defaultPresets()) }
@@ -411,6 +419,7 @@ fun SettingsScreen(
             if (result.ok) {
                 configuredMap[target.name] = true
                 testedMap[target.name] = true
+                AeginBridge.setStorageItem("reveila_setup_completed", "true")
             } else {
                 testedMap[target.name] = false
                 if (workerProvider.equals(target.name, ignoreCase = true)) {
@@ -520,9 +529,22 @@ fun SettingsScreen(
         }
 
         try {
+            // Fast delta-sync on Settings open so externally added/removed files refresh automatically
+            AeginBridge.scanVault()
             val s = AeginBridge.getVaultStats()
             vaultDocCount = s.documentCount
             vaultChunkCount = s.chunkCount
+        } catch (_: Exception) {
+        }
+
+        try {
+            val aiDocsCfg = AeginBridge.getAiDocsFolder()
+            aiDocsFolder = aiDocsCfg.resolvedPath.ifBlank { aiDocsCfg.folder }
+            aiDocsDefaultPath = aiDocsCfg.defaultPath
+            isAiDocsDefault = aiDocsCfg.isDefault
+            isAiDocsWritable = aiDocsCfg.isWritable
+            aiDocsStatusNotice = aiDocsCfg.statusNotice
+            aiDocsFileCount = aiDocsCfg.fileCount
         } catch (_: Exception) {
         }
 
@@ -806,7 +828,9 @@ fun SettingsScreen(
                 refreshConfiguredAndTestedStates()
 
                 val isConf = configuredMap[savedEdit.name] == true
-                if (!savedEdit.tested && isConf) {
+                if (savedEdit.tested && isConf) {
+                    AeginBridge.setStorageItem("reveila_setup_completed", "true")
+                } else if (!savedEdit.tested && isConf) {
                     val passed = runConnectionTestAndPersist(savedEdit.name, showFeedbackDialog = false)
                     if (!passed) {
                         showAlert(
@@ -863,10 +887,17 @@ fun SettingsScreen(
                 val stats = AeginBridge.getVaultStats()
                 vaultDocCount = stats.documentCount
                 vaultChunkCount = stats.chunkCount
+                val unextractableSuffix = if (res.unextractableFiles.isNotEmpty()) {
+                    val sample = res.unextractableFiles.take(3).joinToString(", ")
+                    val more = if (res.unextractableFiles.size > 3) " (+${res.unextractableFiles.size - 3} more)" else ""
+                    "\n\n⚠️ ${res.unextractableFiles.size} file(s) had no extractable text (likely scanned or image-only PDF): $sample$more."
+                } else {
+                    ""
+                }
                 val noticeSuffix = if (refreshedCfg.statusNotice.isNotBlank()) "\n\n${refreshedCfg.statusNotice}" else ""
                 showAlert(
                     "Files indexed",
-                    "Knowledge Vault: '$effectivePath'. Files indexed: ${res.filesScanned}, searchable sections: ${stats.chunkCount}.$noticeSuffix"
+                    "Knowledge Vault: '$effectivePath'. Files indexed: ${res.filesScanned}, searchable sections: ${stats.chunkCount}.$unextractableSuffix$noticeSuffix"
                 )
             } catch (e: Exception) {
                 showAlert("Indexing error", e.message ?: "Failed to index Knowledge Vault.")
@@ -1156,7 +1187,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.VAULT,
-                        text = "Knowledge Vault",
+                        text = "Knowledge Vault (Reference Library)",
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -1164,7 +1195,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "This folder organizes your personal knowledge. Add documents to this folder to use them in AI inference. Supported formats: PDF (.pdf), Word (.docx), plain text (.txt, .md, .log), and structured text (.csv, .json, .xml, .yaml, .html).",
+                        text = "Your curated, read-only reference library (authoritative docs such as policies, specs, manuals, and records). Aegin searches relevant files on demand — pin specific files or subfolders to a Space for active working context. Supports PDF, DOCX, TXT, MD, CSV, JSON, XML, YAML, and HTML.",
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -1172,7 +1203,8 @@ fun SettingsScreen(
 
                     OutlinedTextField(
                         value = vaultFolder,
-                        onValueChange = { vaultFolder = it },
+                        onValueChange = {},
+                        readOnly = true,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         placeholder = { Text("Active Folder Path", color = theme.subText) },
@@ -1326,7 +1358,7 @@ fun SettingsScreen(
                                 )
                             } else {
                                 Text(
-                                    text = "Save & Re-Index",
+                                    text = "Re-Index",
                                     color = resolvedTheme.pillButton.primaryEnabledText,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp,
@@ -1364,6 +1396,193 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                // AI Generated Docs (Persistent AI Memory) Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AeginIconLabel(
+                        icon = AeginIconType.CLIPBOARD,
+                        text = "AI Generated Docs (AI Memory)",
+                        tint = theme.cyan,
+                        textColor = theme.text,
+                        iconSize = 15.dp,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Stores Aegin's outputs and persistent AI memory — including summaries, drafted documents, saved notes, exports, and personal profile details you ask Aegin to remember.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+
+                    OutlinedTextField(
+                        value = aiDocsFolder,
+                        onValueChange = { aiDocsFolder = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("AI Generated Docs Folder Path", color = theme.subText) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = theme.text,
+                            unfocusedTextColor = theme.text,
+                            focusedContainerColor = theme.inputBg,
+                            unfocusedContainerColor = theme.inputBg,
+                            focusedBorderColor = theme.primary,
+                            unfocusedBorderColor = theme.border
+                        )
+                    )
+
+                    if (aiDocsStatusNotice.isNotBlank()) {
+                        val noticeColor = if (!isAiDocsWritable) theme.danger else Color(0xFFF59E0B)
+                        Text(
+                            text = "${if (!isAiDocsWritable) "⚠️" else "ℹ️"} $aiDocsStatusNotice",
+                            color = noticeColor,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(noticeColor.copy(alpha = 0.08f))
+                                .border(1.dp, noticeColor.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isCustomAiDocs = !isAiDocsDefault
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(if (isAiDocsDefault) theme.primary.copy(alpha = 0.15f) else theme.inputBg)
+                                .border(
+                                    1.dp,
+                                    if (isAiDocsDefault) theme.primary else theme.border,
+                                    CircleShape
+                                )
+                                .clickable(enabled = !isSavingAiDocs) {
+                                    scope.launch {
+                                        isSavingAiDocs = true
+                                        try {
+                                            val cfg = AeginBridge.resetAiDocsFolderToDefault()
+                                            aiDocsFolder = cfg.resolvedPath.ifBlank { cfg.folder }
+                                            aiDocsDefaultPath = cfg.defaultPath
+                                            isAiDocsDefault = cfg.isDefault
+                                            isAiDocsWritable = cfg.isWritable
+                                            aiDocsStatusNotice = cfg.statusNotice
+                                            aiDocsFileCount = cfg.fileCount
+                                            showAlert("AI Generated Docs", "Reset to default persistent folder:\n${cfg.resolvedPath}")
+                                        } catch (e: Exception) {
+                                            showAlert("AI Generated Docs", "Failed to reset folder: ${e.message ?: "Unknown error"}")
+                                        } finally {
+                                            isSavingAiDocs = false
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Default",
+                                color = if (isAiDocsDefault) theme.primary else theme.subText,
+                                fontWeight = if (isAiDocsDefault) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(if (isCustomAiDocs) theme.primary.copy(alpha = 0.15f) else theme.inputBg)
+                                .border(
+                                    1.dp,
+                                    if (isCustomAiDocs) theme.primary else theme.border,
+                                    CircleShape
+                                )
+                                .clickable(enabled = !isSavingAiDocs) {
+                                    showCustomAiDocsDialog = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Custom",
+                                color = if (isCustomAiDocs) theme.primary else theme.subText,
+                                fontWeight = if (isCustomAiDocs) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(resolvedTheme.pillButton.primaryEnabledBrush)
+                                .clickable(enabled = !isSavingAiDocs) {
+                                    scope.launch {
+                                        isSavingAiDocs = true
+                                        try {
+                                            val cfg = AeginBridge.setAiDocsFolder(aiDocsFolder)
+                                            aiDocsFolder = cfg.resolvedPath.ifBlank { cfg.folder }
+                                            aiDocsDefaultPath = cfg.defaultPath
+                                            isAiDocsDefault = cfg.isDefault
+                                            isAiDocsWritable = cfg.isWritable
+                                            aiDocsStatusNotice = cfg.statusNotice
+                                            aiDocsFileCount = cfg.fileCount
+                                            showAlert("AI Generated Docs", "Saved AI Generated Docs folder:\n${cfg.resolvedPath}")
+                                        } catch (e: Exception) {
+                                            showAlert("AI Generated Docs", "Failed to save folder: ${e.message ?: "Unknown error"}")
+                                        } finally {
+                                            isSavingAiDocs = false
+                                        }
+                                    }
+                                }
+                                .pillMinWidthAtLeastHeight()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSavingAiDocs) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = resolvedTheme.pillButton.primaryEnabledText
+                                )
+                            } else {
+                                Text(
+                                    text = "Save Path",
+                                    color = resolvedTheme.pillButton.primaryEnabledText,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "$aiDocsFileCount saved ${if (aiDocsFileCount == 1) "file" else "files"}",
+                            color = theme.subText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 
@@ -1689,13 +1908,16 @@ fun SettingsScreen(
                     )
                 }
 
-                // 0b. COMPANION PERSONALITY SELECTOR (Aegi Pup, Lumi Fox, Nyx Owl, A + Key, Classic Dog)
+                // 0b. COMPANION PERSONALITY SELECTOR (Classic Dog, Lumi Fox, Nyx Owl, A + Key)
                 val companionController = com.reveila.aegin.ui.mascot.LocalAeginMascotController.current
                 val companionState by companionController.state.collectAsState()
                 com.reveila.aegin.ui.components.CompanionSelectorCard(
                     selectedSpecies = companionState.species,
                     onSelectSpecies = { species ->
                         companionController.setSpecies(species)
+                        scope.launch {
+                            AeginBridge.setStorageItem("aegin_companion_species", species.id)
+                        }
                     }
                 )
 
@@ -1873,16 +2095,6 @@ fun SettingsScreen(
                         }
                     }
                 )
-
-                // 4. SELF-IMPROVING PLUGIN FORGE (AI self-programming toggle & approval queue)
-                com.reveila.aegin.ui.components.PluginForgeSettingsCard(
-                    onNotify = { title, msg -> showAlert(title, msg) }
-                )
-
-                // 5. SELF-HEALING RUNTIME (AI log watcher & 1-tap hot-patch approval queue)
-                com.reveila.aegin.ui.components.SelfHealingSettingsCard(
-                    onNotify = { title, msg -> showAlert(title, msg) }
-                )
             }
 
             if (currentTab == "Advanced") {
@@ -2022,6 +2234,11 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                // 1b. SELF-HEALING & SELF-IMPROVEMENT (error-watching & self-forging sub-items)
+                com.reveila.aegin.ui.components.SelfHealingAndImprovementCard(
+                    onNotify = { title, msg -> showAlert(title, msg) }
+                )
 
                 // 2. ON-DEVICE AI HARDWARE READINESS (scannable metric tiles)
                 Column(
@@ -2292,6 +2509,40 @@ fun SettingsScreen(
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "How Your 3 Document Folders Work",
+                        color = theme.text,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "1. Knowledge Vault (Reference Library — Truth)\nCurated, read-only reference docs (policies, contracts, manuals, records) in Documents/Reveila (or your custom folder). Aegin searches relevant files on demand and never modifies them. Auto-syncs when you return to the app.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Text(
+                        text = "2. Space Working Docs (Active Source Inputs)\nFiles attached via + in chat or placed in Documents/Reveila-Working/<space>/. Isolated per Space so temporary statements, receipts, or drafts never pollute your Reference Library. Read live on every turn.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Text(
+                        text = "3. AI Memory (AI Generated Docs)\nAegin's read/write folder (Documents/Reveila-Memory) for summaries, reports, notes, and personal details you ask Aegin to remember permanently. Read live — edit or delete files anytime in your OS file manager.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
                     )
                 }
                 Column(
@@ -2977,6 +3228,31 @@ fun SettingsScreen(
         }
     )
 
+    VaultFolderPickerDialog(
+        visible = showCustomAiDocsDialog,
+        initialFolderPath = aiDocsFolder.ifBlank { aiDocsDefaultPath },
+        onDismiss = { showCustomAiDocsDialog = false },
+        onFolderSelected = { chosenPath ->
+            aiDocsFolder = chosenPath
+            showCustomAiDocsDialog = false
+            scope.launch {
+                isSavingAiDocs = true
+                try {
+                    val cfg = AeginBridge.setAiDocsFolder(chosenPath)
+                    aiDocsFolder = cfg.resolvedPath.ifBlank { cfg.folder }
+                    aiDocsDefaultPath = cfg.defaultPath
+                    isAiDocsDefault = cfg.isDefault
+                    isAiDocsWritable = cfg.isWritable
+                    aiDocsStatusNotice = cfg.statusNotice
+                    aiDocsFileCount = cfg.fileCount
+                } catch (_: Exception) {
+                } finally {
+                    isSavingAiDocs = false
+                }
+            }
+        }
+    )
+
     PlatformBackHandler {
         when {
             pendingModelDownloadPrompt != null -> pendingModelDownloadPrompt = null
@@ -2987,6 +3263,7 @@ fun SettingsScreen(
             showConfirmDeleteDialog -> showConfirmDeleteDialog = false
             showConfirmResetDialog -> showConfirmResetDialog = false
             showCustomVaultDialog -> showCustomVaultDialog = false
+            showCustomAiDocsDialog -> showCustomAiDocsDialog = false
             isEditModalVisible -> {
                 isAddingNewProvider = false
                 isEditModalVisible = false

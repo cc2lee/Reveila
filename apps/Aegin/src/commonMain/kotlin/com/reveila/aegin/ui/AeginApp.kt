@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,7 +38,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -137,8 +140,26 @@ fun AeginApp(
     // Non-blocking startup activation of the Reveila background engine + first-run readiness check
     var engineStarted by remember { mutableStateOf(false) }
     var startupVaultNotice by remember { mutableStateOf<String?>(null) }
+    var isBiometricLocked by remember { mutableStateOf(false) }
+    val appScope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(120)
+        try {
+            val useBio = AeginBridge.getStorageItem("use_biometrics") == "true"
+            if (useBio && AeginBridge.getBiometricSupportStatus().isSupported) {
+                isBiometricLocked = true
+                val unlocked = AeginBridge.authenticateBiometric()
+                if (unlocked) {
+                    isBiometricLocked = false
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val savedSpecies = AeginBridge.getStorageItem("aegin_companion_species")
+            mascotController.setSpeciesById(savedSpecies)
+        } catch (_: Exception) {
+        }
         engineStarted = try {
             AeginBridge.startService()
         } catch (_: Exception) {
@@ -421,6 +442,48 @@ fun AeginApp(
                             }
                         }
                     )
+                }
+                if (isBiometricLocked) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.bg)
+                            .clickable(enabled = false) {},
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.padding(32.dp)
+                        ) {
+                            AeginVectorIcon(
+                                type = AeginIconType.LOCK,
+                                tint = colors.cyan,
+                                size = 40.dp
+                            )
+                            Text(
+                                text = "Aegin is Locked",
+                                color = colors.text,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Authenticate with biometrics to access your chats and Reference Library.",
+                                color = colors.subText,
+                                fontSize = 13.sp
+                            )
+                            Button(
+                                onClick = {
+                                    appScope.launch {
+                                        val ok = AeginBridge.authenticateBiometric()
+                                        if (ok) isBiometricLocked = false
+                                    }
+                                }
+                            ) {
+                                Text("Unlock")
+                            }
+                        }
+                    }
                 }
                 } // end LocalTextStyle CompositionLocalProvider
             }

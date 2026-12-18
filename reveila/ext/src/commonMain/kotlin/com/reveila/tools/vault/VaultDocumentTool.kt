@@ -4,15 +4,15 @@ import com.reveila.system.io.PlatformFileSystem
 import com.reveila.util.json.JsonUtil
 
 /**
- * Sandboxed document persistence tool for AI-generated artifacts (to-do lists, summaries, reports,
- * markdown/JSON/text exports).
+ * Sandboxed document & persistent AI memory tool for AI-generated artifacts (personal info,
+ * resumes/CVs, to-do lists, summaries, reports, markdown/JSON/text exports).
  *
- * Always writes inside `<VaultRoot>/AI-Generated/` by default (or an explicitly user-selected
- * directory verified by [VaultPathGuard] against allowed Knowledge Vault roots), preventing the
- * agent from invoking [TerminalTool] to wander across arbitrary OS directories.
+ * Writes and reads inside the dedicated AI Generated Docs root (`<aiDocsRoot>`) which is
+ * decoupled from the user's swappable Knowledge Vault folder, so AI memory and generated
+ * documents persist even when the user switches their Knowledge Vault to a different project.
  */
 class VaultDocumentTool(
-    private val vaultRootProvider: () -> String,
+    private val aiDocsRootProvider: () -> String,
     private val extraAllowedRootsProvider: () -> List<String> = { emptyList() },
     private val fs: PlatformFileSystem = PlatformFileSystem()
 ) : ReveilaTool {
@@ -20,29 +20,37 @@ class VaultDocumentTool(
     override fun getName(): String = "vault_save_document"
 
     override fun getDescription(): String = """
-        Saves AI-generated documents (txt, md, json, csv, etc.) safely into the user's Knowledge Vault output folder (<VaultRoot>/${VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER}/).
-        ALWAYS use this tool instead of 'terminal' when saving generated documents, summaries, or to-do lists.
-        All paths are strictly sandboxed to the Knowledge Vault and explicitly pinned folders.
+        Persistent AI Generated Docs & AI Memory folder — stored SEPARATELY from the swappable Knowledge Vault so documents here are NEVER lost when the user switches project vault folders.
+        Use this tool to store, list, search, and read:
+        - Reusable personal memory (e.g. personal-info.md, resume.md / CV, bio, preferences)
+        - AI-generated documents (txt, md, json, csv, summaries, reports, to-do lists)
+        For tasks needing personal info or a resume (e.g. applying for a job online): ALWAYS check this folder first via 'list' or 'search' (and 'read'). If not found, ask the user in chat to provide the info or resume, then immediately save it here so you remember it next time.
+        ALWAYS use this tool instead of 'terminal' when saving generated documents or AI memory files.
         Actions:
-        - save: { "action": "save", "filename": "todo.md", "content": "...", "subfolder": "${VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER}", "targetDir": "(optional allowed dir)", "overwrite": true }
-        - save_batch: { "action": "save_batch", "subfolder": "${VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER}", "files": [ { "filename": "todo.txt", "content": "..." }, { "filename": "todo.md", "content": "..." }, { "filename": "todo.json", "content": "..." } ] }
-        - list: { "action": "list", "subfolder": "${VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER}" }
-        - info: { "action": "info" } (returns default output directory and allowed sandbox roots)
+        - list: { "action": "list", "subfolder": "(optional subfolder)" } (lists all files in AI Generated Docs)
+        - search: { "action": "search", "query": "resume", "subfolder": "(optional subfolder)" } (searches filenames and text contents across AI Generated Docs)
+        - read: { "action": "read", "filename": "resume.md", "subfolder": "(optional subfolder)", "maxChars": 12000 } (reads full text of a saved AI doc)
+        - save: { "action": "save", "filename": "personal-info.md", "content": "...", "subfolder": "(optional subfolder)", "targetDir": "(optional allowed dir)", "overwrite": true }
+        - save_batch: { "action": "save_batch", "subfolder": "(optional subfolder)", "files": [ { "filename": "todo.txt", "content": "..." }, { "filename": "todo.md", "content": "..." } ] }
+        - delete: { "action": "delete", "filename": "old-draft.md", "subfolder": "(optional subfolder)" }
+        - info: { "action": "info" } (returns the AI Generated Docs root directory and allowed sandbox roots)
     """.trimIndent()
 
     override fun execute(args: Map<String, Any?>): String {
         val action = (args["action"] as? String)?.trim()?.lowercase() ?: when {
             args.containsKey("files") -> "save_batch"
-            args.containsKey("filename") -> "save"
-            else -> "info"
+            args.containsKey("content") && (args.containsKey("filename") || args.containsKey("path")) -> "save"
+            args.containsKey("query") || args.containsKey("q") -> "search"
+            args.containsKey("filename") || args.containsKey("path") -> "read"
+            else -> "list"
         }
 
-        val vaultRoot = vaultRootProvider().trim()
-        if (vaultRoot.isBlank()) {
+        val aiDocsRoot = aiDocsRootProvider().trim()
+        if (aiDocsRoot.isBlank()) {
             return JsonUtil.toJsonString(
                 mapOf(
                     "ok" to false,
-                    "error" to "Knowledge Vault root directory is not configured."
+                    "error" to "AI Generated Docs directory is not configured."
                 )
             )
         }
@@ -50,10 +58,13 @@ class VaultDocumentTool(
 
         return try {
             when (action) {
-                "save", "write", "create" -> handleSaveSingle(args, vaultRoot, extraRoots)
-                "save_batch", "batch", "save_all" -> handleSaveBatch(args, vaultRoot, extraRoots)
-                "list" -> handleList(args, vaultRoot)
-                "info" -> handleInfo(vaultRoot, extraRoots)
+                "save", "write", "create" -> handleSaveSingle(args, aiDocsRoot, extraRoots)
+                "save_batch", "batch", "save_all" -> handleSaveBatch(args, aiDocsRoot, extraRoots)
+                "list", "list_files" -> handleList(args, aiDocsRoot)
+                "read", "read_file", "get", "open" -> handleRead(args, aiDocsRoot, extraRoots)
+                "search", "find", "lookup" -> handleSearch(args, aiDocsRoot)
+                "delete", "remove" -> handleDelete(args, aiDocsRoot, extraRoots)
+                "info" -> handleInfo(aiDocsRoot, extraRoots)
                 else -> JsonUtil.toJsonString(
                     mapOf("ok" to false, "error" to "Unsupported vault_save_document action '$action'.")
                 )
@@ -63,14 +74,14 @@ class VaultDocumentTool(
                 mapOf(
                     "ok" to false,
                     "blocked" to true,
-                    "error" to (se.message ?: "Path outside allowed Knowledge Vault roots.")
+                    "error" to (se.message ?: "Path outside allowed AI Generated Docs roots.")
                 )
             )
         } catch (e: Exception) {
             JsonUtil.toJsonString(
                 mapOf(
                     "ok" to false,
-                    "error" to (e.message ?: "Failed to save document.")
+                    "error" to (e.message ?: "Failed to access AI Generated Docs.")
                 )
             )
         }
@@ -78,19 +89,18 @@ class VaultDocumentTool(
 
     private fun handleSaveSingle(
         args: Map<String, Any?>,
-        vaultRoot: String,
+        aiDocsRoot: String,
         extraRoots: List<String>
     ): String {
-        val filename = (args["filename"] as? String)?.trim().orEmpty()
+        val filename = ((args["filename"] as? String) ?: (args["path"] as? String))?.trim().orEmpty()
         val content = (args["content"] as? String)
             ?: return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "'content' parameter is required."))
-        val subfolder = (args["subfolder"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER
+        val subfolder = (args["subfolder"] as? String)?.trim().orEmpty()
         val targetDir = (args["targetDir"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val overwrite = (args["overwrite"] as? Boolean) ?: true
 
         val savedPath = saveOneFile(
-            vaultRoot = vaultRoot,
+            aiDocsRoot = aiDocsRoot,
             extraRoots = extraRoots,
             filename = filename,
             content = content,
@@ -103,7 +113,7 @@ class VaultDocumentTool(
                 "ok" to true,
                 "action" to "save",
                 "savedPath" to savedPath,
-                "defaultOutputDir" to VaultPathGuard.resolveDefaultOutputDir(vaultRoot, subfolder, fs),
+                "defaultOutputDir" to VaultPathGuard.resolveAiDocsDir(aiDocsRoot, subfolder, fs),
                 "bytesWritten" to content.encodeToByteArray().size
             )
         )
@@ -111,7 +121,7 @@ class VaultDocumentTool(
 
     private fun handleSaveBatch(
         args: Map<String, Any?>,
-        vaultRoot: String,
+        aiDocsRoot: String,
         extraRoots: List<String>
     ): String {
         val rawFiles = args["files"] as? List<*>
@@ -119,8 +129,7 @@ class VaultDocumentTool(
         if (rawFiles.isEmpty()) {
             return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "'files' array must not be empty."))
         }
-        val subfolder = (args["subfolder"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER
+        val subfolder = (args["subfolder"] as? String)?.trim().orEmpty()
         val targetDir = (args["targetDir"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val overwrite = (args["overwrite"] as? Boolean) ?: true
 
@@ -130,7 +139,7 @@ class VaultDocumentTool(
             val filename = (map["filename"] as? String)?.trim().orEmpty()
             val content = (map["content"] as? String) ?: ""
             val path = saveOneFile(
-                vaultRoot = vaultRoot,
+                aiDocsRoot = aiDocsRoot,
                 extraRoots = extraRoots,
                 filename = filename,
                 content = content,
@@ -152,14 +161,14 @@ class VaultDocumentTool(
                 "ok" to true,
                 "action" to "save_batch",
                 "count" to saved.size,
-                "outputDir" to (targetDir ?: VaultPathGuard.resolveDefaultOutputDir(vaultRoot, subfolder, fs)),
+                "outputDir" to (targetDir ?: VaultPathGuard.resolveAiDocsDir(aiDocsRoot, subfolder, fs)),
                 "files" to saved
             )
         )
     }
 
     private fun saveOneFile(
-        vaultRoot: String,
+        aiDocsRoot: String,
         extraRoots: List<String>,
         filename: String,
         content: String,
@@ -167,8 +176,8 @@ class VaultDocumentTool(
         targetDir: String?,
         overwrite: Boolean
     ): String {
-        val safePath = VaultPathGuard.resolveSafeSavePath(
-            vaultRoot = vaultRoot,
+        val safePath = VaultPathGuard.resolveSafeAiDocsSavePath(
+            aiDocsRoot = aiDocsRoot,
             filename = filename,
             subfolder = subfolder,
             explicitTargetDir = targetDir,
@@ -186,30 +195,184 @@ class VaultDocumentTool(
         return safePath
     }
 
-    private fun handleList(args: Map<String, Any?>, vaultRoot: String): String {
-        val subfolder = (args["subfolder"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER
-        val dir = VaultPathGuard.resolveDefaultOutputDir(vaultRoot, subfolder, fs)
-        val files = if (fs.exists(dir)) fs.listRelativePaths(dir) else emptyList()
+    private fun handleList(args: Map<String, Any?>, aiDocsRoot: String): String {
+        val subfolder = (args["subfolder"] as? String)?.trim().orEmpty()
+        val dir = VaultPathGuard.resolveAiDocsDir(aiDocsRoot, subfolder, fs)
+        val files = if (fs.exists(dir)) fs.listRelativePaths(dir).sorted() else emptyList()
         return JsonUtil.toJsonString(
             mapOf(
                 "ok" to true,
                 "action" to "list",
                 "outputDir" to dir,
+                "count" to files.size,
                 "files" to files
             )
         )
     }
 
-    private fun handleInfo(vaultRoot: String, extraRoots: List<String>): String {
-        val defaultOut = VaultPathGuard.resolveDefaultOutputDir(vaultRoot, VaultPathGuard.DEFAULT_OUTPUT_SUBFOLDER, fs)
+    private fun handleRead(
+        args: Map<String, Any?>,
+        aiDocsRoot: String,
+        extraRoots: List<String>
+    ): String {
+        val rawPath = ((args["filename"] as? String)
+            ?: (args["path"] as? String)
+            ?: (args["file"] as? String))?.trim().orEmpty()
+        if (rawPath.isBlank()) {
+            return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "'filename' or 'path' is required for read."))
+        }
+        val subfolder = (args["subfolder"] as? String)?.trim().orEmpty()
+        val maxChars = (args["maxChars"] as? Number)?.toInt()?.coerceIn(500, 48_000) ?: 16_000
+        val resolved = VaultPathGuard.resolveSafeAiDocsReadPath(
+            aiDocsRoot = aiDocsRoot,
+            rawPath = rawPath,
+            subfolder = subfolder,
+            extraAllowedRoots = extraRoots,
+            fs = fs
+        )
+        if (!fs.exists(resolved)) {
+            return JsonUtil.toJsonString(
+                mapOf(
+                    "ok" to false,
+                    "found" to false,
+                    "path" to resolved,
+                    "error" to "File '$rawPath' not found in AI Generated Docs."
+                )
+            )
+        }
+        val fullText = fs.readText(resolved)
+        val truncated = fullText.length > maxChars
+        val content = if (truncated) fullText.take(maxChars) else fullText
+        return JsonUtil.toJsonString(
+            mapOf(
+                "ok" to true,
+                "action" to "read",
+                "found" to true,
+                "path" to resolved,
+                "truncated" to truncated,
+                "totalChars" to fullText.length,
+                "content" to content
+            )
+        )
+    }
+
+    private fun handleSearch(args: Map<String, Any?>, aiDocsRoot: String): String {
+        val query = ((args["query"] as? String)
+            ?: (args["q"] as? String)
+            ?: (args["text"] as? String))?.trim().orEmpty()
+        if (query.isBlank()) {
+            return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "'query' is required for search."))
+        }
+        val subfolder = (args["subfolder"] as? String)?.trim().orEmpty()
+        val limit = (args["limit"] as? Number)?.toInt()?.coerceIn(1, 25) ?: 10
+        val dir = VaultPathGuard.resolveAiDocsDir(aiDocsRoot, subfolder, fs)
+        if (!fs.exists(dir)) {
+            return JsonUtil.toJsonString(
+                mapOf(
+                    "ok" to true,
+                    "action" to "search",
+                    "query" to query,
+                    "outputDir" to dir,
+                    "matchCount" to 0,
+                    "matches" to emptyList<Any>()
+                )
+            )
+        }
+
+        val terms = query.lowercase()
+            .split(Regex("[\\s,;_/\\-]+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .ifEmpty { listOf(query.lowercase()) }
+
+        val matches = mutableListOf<Map<String, Any>>()
+        val relPaths = fs.listRelativePaths(dir).sorted()
+        for (rel in relPaths) {
+            val fullPath = fs.toSafePath(dir, rel)
+            val lowerRel = rel.lowercase()
+            val nameHits = terms.count { lowerRel.contains(it) }
+            val text = try {
+                fs.readText(fullPath)
+            } catch (_: Exception) {
+                ""
+            }
+            val lowerText = text.lowercase()
+            val contentHits = terms.count { lowerText.contains(it) }
+            val score = nameHits * 3 + contentHits
+            if (score > 0) {
+                val firstIdx = terms.mapNotNull { term ->
+                    val idx = lowerText.indexOf(term)
+                    if (idx >= 0) idx else null
+                }.minOrNull() ?: 0
+                val start = (firstIdx - 120).coerceAtLeast(0)
+                val end = (start + 420).coerceAtMost(text.length)
+                val snippet = text.substring(start, end).trim()
+                matches.add(
+                    mapOf(
+                        "relativePath" to rel,
+                        "path" to fullPath,
+                        "score" to score,
+                        "totalChars" to text.length,
+                        "snippet" to snippet
+                    )
+                )
+            }
+        }
+        val ranked = matches.sortedByDescending { (it["score"] as? Int) ?: 0 }.take(limit)
+        return JsonUtil.toJsonString(
+            mapOf(
+                "ok" to true,
+                "action" to "search",
+                "query" to query,
+                "outputDir" to dir,
+                "matchCount" to ranked.size,
+                "matches" to ranked
+            )
+        )
+    }
+
+    private fun handleDelete(
+        args: Map<String, Any?>,
+        aiDocsRoot: String,
+        extraRoots: List<String>
+    ): String {
+        val rawPath = ((args["filename"] as? String)
+            ?: (args["path"] as? String)
+            ?: (args["file"] as? String))?.trim().orEmpty()
+        if (rawPath.isBlank()) {
+            return JsonUtil.toJsonString(mapOf("ok" to false, "error" to "'filename' or 'path' is required for delete."))
+        }
+        val subfolder = (args["subfolder"] as? String)?.trim().orEmpty()
+        val resolved = VaultPathGuard.resolveSafeAiDocsReadPath(
+            aiDocsRoot = aiDocsRoot,
+            rawPath = rawPath,
+            subfolder = subfolder,
+            extraAllowedRoots = extraRoots,
+            fs = fs
+        )
+        if (!fs.exists(resolved)) {
+            return JsonUtil.toJsonString(mapOf("ok" to false, "deleted" to false, "error" to "File '$rawPath' not found."))
+        }
+        val deleted = fs.delete(resolved, recursive = false)
+        return JsonUtil.toJsonString(
+            mapOf(
+                "ok" to deleted,
+                "action" to "delete",
+                "deleted" to deleted,
+                "path" to resolved
+            )
+        )
+    }
+
+    private fun handleInfo(aiDocsRoot: String, extraRoots: List<String>): String {
+        val defaultOut = VaultPathGuard.resolveAiDocsDir(aiDocsRoot, "", fs)
         return JsonUtil.toJsonString(
             mapOf(
                 "ok" to true,
                 "action" to "info",
-                "vaultRoot" to fs.normalize(vaultRoot),
+                "aiDocsRoot" to defaultOut,
                 "defaultOutputDir" to defaultOut,
-                "allowedRoots" to (listOf(fs.normalize(vaultRoot)) + extraRoots.map { fs.normalize(it) })
+                "allowedRoots" to (listOf(defaultOut) + extraRoots.map { fs.normalize(it) }).distinct()
             )
         )
     }

@@ -95,8 +95,7 @@ actual object PlatformEngineBridge {
             "configs/templates/prompts/families/qwen2.5.md",
             "configs/templates/prompts/families/gemma.md",
             "configs/templates/prompts/families/llama3.md",
-            "models/manifest.json",
-            "ReveilaVault/Reveila_Sovereign_Architecture.md"
+            "models/manifest.json"
         )
         val loader = PlatformEngineBridge::class.java.classLoader
         for (rel in bundledFiles) {
@@ -114,7 +113,7 @@ actual object PlatformEngineBridge {
                 }
             }
         }
-        listOf("logs", "data", "temp", "plugins", "libs", "ReveilaVault", "models").forEach {
+        listOf("logs", "data", "temp", "plugins", "libs", "ReveilaVault", "AI-Generated", "models").forEach {
             File(targetDir, it).mkdirs()
         }
     }
@@ -168,10 +167,18 @@ actual object PlatformEngineBridge {
             props.setProperty("system.home", activeSystemHome.absolutePath)
             props.setProperty("platform", "java")
             props.setProperty("launch.strict.mode", "false")
+            val configuredAiDocs = resolveAiDocsDirectory(getStorageItem("ai_generated_docs_path").orEmpty())
+            props.setProperty("ai.generated.docs.dir", configuredAiDocs.absolutePath)
 
             val adapter = DefaultPlatformAdapter(props)
             engine.start(adapter)
             isStarted.set(engine.isRunning())
+
+            // Sync decoupled AI Generated Docs root and active Knowledge Vault root with AgenticFabric
+            syncStoragePathsToEngine(
+                vaultResolvedPath = getVaultFolder().resolvedPath,
+                aiDocsResolvedPath = configuredAiDocs.absolutePath
+            )
 
             // Initial vault scan so vectors are ready immediately
             performLocalVaultScan(getVaultFolder().folder)
@@ -385,6 +392,8 @@ actual object PlatformEngineBridge {
             if (focusKeywords.isNotBlank()) {
                 setStorageItem("vault_focus_keywords", focusKeywords)
             }
+            val resolvedDir = resolveVaultDirectory(canonical)
+            syncStoragePathsToEngine(vaultResolvedPath = resolvedDir.absolutePath)
             performLocalVaultScan(canonical)
         }
 
@@ -402,6 +411,113 @@ actual object PlatformEngineBridge {
             isAppPrivateStorage = false,
             statusNotice = if (!writable) "Folder '${dir.absolutePath}' is not writable. Please choose a writable directory." else ""
         )
+    }
+
+    private fun defaultAiDocsDirectory(): File {
+        val publicDir = File(File(System.getProperty("user.home"), "Documents"), "Reveila-Memory")
+        if ((publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+            return publicDir
+        }
+        val dir = File(activeSystemHome, "AI-Generated")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun defaultSpaceWorkingRootDir(): File {
+        val publicDir = File(File(System.getProperty("user.home"), "Documents"), "Reveila-Working")
+        if ((publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+            return publicDir
+        }
+        val dir = File(activeSystemHome, "Working")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun resolveAiDocsDirectory(rawPath: String): File {
+        val trimmed = rawPath.trim()
+        val dir = if (trimmed.isBlank()) {
+            defaultAiDocsDirectory()
+        } else {
+            val normalized = trimmed.replace('\\', '/')
+            val direct = File(trimmed)
+            when {
+                direct.isAbsolute -> direct
+                normalized.startsWith("Download/", ignoreCase = true) ||
+                    normalized.startsWith("Downloads/", ignoreCase = true) -> {
+                    val sub = normalized.substringAfter('/', "Reveila-AI-Docs").ifBlank { "Reveila-AI-Docs" }
+                    File(File(System.getProperty("user.home"), "Downloads"), sub)
+                }
+                normalized.startsWith("Documents/", ignoreCase = true) -> {
+                    val sub = normalized.substringAfter('/', "Reveila-AI-Docs").ifBlank { "Reveila-AI-Docs" }
+                    File(File(System.getProperty("user.home"), "Documents"), sub)
+                }
+                else -> File(activeSystemHome, normalized)
+            }
+        }
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    private fun countFilesRecursively(dir: File): Int {
+        if (!dir.exists() || !dir.isDirectory) return 0
+        return dir.walkTopDown().count { it.isFile && !it.name.startsWith(".") }
+    }
+
+    private fun syncStoragePathsToEngine(
+        vaultResolvedPath: String? = null,
+        aiDocsResolvedPath: String? = null
+    ) {
+        if (!engine.isRunning()) return
+        try {
+            if (!vaultResolvedPath.isNullOrBlank()) {
+                engine.invoke("AgenticFabric", "setActiveVaultRoot", arrayOf<Any?>(vaultResolvedPath), "127.0.0.1", uiSubject)
+            }
+            if (!aiDocsResolvedPath.isNullOrBlank()) {
+                engine.invoke("AgenticFabric", "setAiDocsRoot", arrayOf<Any?>(aiDocsResolvedPath), "127.0.0.1", uiSubject)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    actual suspend fun getAiDocsFolder(): AiDocsFolderConfig = withContext(Dispatchers.IO) {
+        val defaultDir = defaultAiDocsDirectory()
+        val rawStored = getStorageItem("ai_generated_docs_path").orEmpty().trim()
+        val dir = resolveAiDocsDirectory(rawStored)
+        val writable = dir.exists() && dir.isDirectory && dir.canWrite()
+        val isDefault = rawStored.isBlank() ||
+            dir.absolutePath.equals(defaultDir.absolutePath, ignoreCase = true)
+        AiDocsFolderConfig(
+            folder = dir.absolutePath,
+            resolvedPath = dir.absolutePath,
+            defaultPath = defaultDir.absolutePath,
+            isDefault = isDefault,
+            isWritable = writable,
+            fileCount = countFilesRecursively(dir),
+            statusNotice = if (!writable) "Folder '${dir.absolutePath}' is not writable. Please choose a writable directory." else ""
+        )
+    }
+
+    actual suspend fun setAiDocsFolder(folderPath: String): AiDocsFolderConfig = withContext(Dispatchers.IO) {
+        val trimmed = folderPath.trim()
+        val dir = resolveAiDocsDirectory(trimmed)
+        if (trimmed.isBlank()) {
+            storageMap.remove("ai_generated_docs_path")
+            saveStorageToDisk()
+        } else {
+            setStorageItem("ai_generated_docs_path", dir.absolutePath)
+        }
+        syncStoragePathsToEngine(aiDocsResolvedPath = dir.absolutePath)
+        getAiDocsFolder()
+    }
+
+    actual suspend fun resetAiDocsFolderToDefault(): AiDocsFolderConfig = withContext(Dispatchers.IO) {
+        storageMap.remove("ai_generated_docs_path")
+        saveStorageToDisk()
+        val defaultDir = defaultAiDocsDirectory()
+        syncStoragePathsToEngine(aiDocsResolvedPath = defaultDir.absolutePath)
+        getAiDocsFolder()
     }
 
     actual suspend fun ensureVaultDirectory(folderPath: String): String = withContext(Dispatchers.IO) {
@@ -531,13 +647,21 @@ actual object PlatformEngineBridge {
                 skipped++
             }
         }
-        if (imported > 0) {
+        val scanRes = if (imported > 0) {
             performLocalVaultScan(targetDir.absolutePath)
+        } else {
+            null
         }
         val msg = buildString {
             append("Copied $imported file(s) into ${targetDir.absolutePath}")
             if (skipped > 0) append(" ($skipped skipped)")
             append(".")
+            val unextractable = scanRes?.unextractableFiles.orEmpty()
+            if (unextractable.isNotEmpty()) {
+                val sample = unextractable.take(3).joinToString(", ")
+                val more = if (unextractable.size > 3) " (+${unextractable.size - 3} more)" else ""
+                append("\n\n⚠️ ${unextractable.size} file(s) had no extractable text (likely scanned or image-only PDF) and could not be text-indexed: $sample$more.")
+            }
         }
         VaultImportResult(
             importedCount = imported,
@@ -546,6 +670,78 @@ actual object PlatformEngineBridge {
             message = msg
         )
     }
+
+    actual suspend fun importFilesToSpaceWorkingDocs(spaceId: String): VaultImportResult = withContext(Dispatchers.IO) {
+        val chosenFiles = mutableListOf<File>()
+        try {
+            javax.swing.SwingUtilities.invokeAndWait {
+                javax.swing.UIManager.put("FileChooser.useShellFolder", java.lang.Boolean.FALSE)
+                val chooser = javax.swing.JFileChooser().apply {
+                    dialogTitle = "Add Working Docs to Space"
+                    fileSelectionMode = javax.swing.JFileChooser.FILES_ONLY
+                    isMultiSelectionEnabled = true
+                    currentDirectory = File(System.getProperty("user.home"), "Documents").apply { mkdirs() }
+                }
+                if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                    val selected = chooser.selectedFiles
+                    if (selected != null && selected.isNotEmpty()) {
+                        chosenFiles.addAll(selected)
+                    } else if (chooser.selectedFile != null) {
+                        chosenFiles.add(chooser.selectedFile)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (chosenFiles.isEmpty()) {
+            return@withContext VaultImportResult(importedCount = 0, message = "No files selected.")
+        }
+        val targetDir = com.reveila.aegin.model.SpaceWorkingDocsManager.resolveSpaceDir(
+            workingRootDir = defaultSpaceWorkingRootDir(),
+            spaceId = spaceId,
+            createIfMissing = true
+        )
+        var imported = 0
+        var skipped = 0
+        val importedNames = mutableListOf<String>()
+        for (src in chosenFiles) {
+            try {
+                if (!src.isFile) {
+                    skipped++
+                    continue
+                }
+                val dest = File(targetDir, src.name)
+                if (src.canonicalFile != dest.canonicalFile) {
+                    src.copyTo(dest, overwrite = true)
+                }
+                imported++
+                importedNames.add(src.name)
+            } catch (_: Exception) {
+                skipped++
+            }
+        }
+        val msg = buildString {
+            append("Added $imported working file(s) to Space folder (${targetDir.absolutePath})")
+            if (skipped > 0) append(" ($skipped skipped)")
+            append(".")
+        }
+        VaultImportResult(
+            importedCount = imported,
+            skippedCount = skipped,
+            targetPath = targetDir.absolutePath,
+            message = msg,
+            importedFileNames = importedNames
+        )
+    }
+
+    actual suspend fun buildSpaceWorkingDocsPromptContext(spaceId: String, maxTotalChars: Int): String =
+        withContext(Dispatchers.IO) {
+            com.reveila.aegin.model.SpaceWorkingDocsManager.buildPromptContext(
+                workingRootDir = defaultSpaceWorkingRootDir(),
+                spaceId = spaceId,
+                maxTotalChars = maxTotalChars
+            )
+        }
 
     actual suspend fun scanVault(): VaultScanResult = withContext(Dispatchers.IO) {
         val folder = getVaultFolder().folder
@@ -709,7 +905,8 @@ actual object PlatformEngineBridge {
             filesScanned = summary.totalIndexedFiles,
             entitiesFound = summary.totalEntitiesFound,
             chunkCount = summary.chunkCount,
-            status = "SUCCESS"
+            status = "SUCCESS",
+            unextractableFiles = summary.unextractableFiles
         )
     }
 
@@ -904,6 +1101,11 @@ actual object PlatformEngineBridge {
     actual fun observeLocalModelDownloadState(): StateFlow<LocalModelDownloadState> =
         desktopDownloadManager.state
 
+    actual fun subscribeLiveAnswer(spaceId: String, onText: (String) -> Unit): () -> Unit {
+        val listener = com.reveila.ai.LiveAnswerStreamHub.Listener { text -> onText(text) }
+        com.reveila.ai.LiveAnswerStreamHub.register(spaceId, listener)
+        return { com.reveila.ai.LiveAnswerStreamHub.unregister(spaceId, listener) }
+    }
     actual fun streamAgent(
         prompt: String,
         sessionId: String?,

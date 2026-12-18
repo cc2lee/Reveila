@@ -1,0 +1,219 @@
+package com.reveila.voice
+
+/**
+ * How a continuous listening session should treat incoming speech.
+ */
+enum class ContinuousListenMode {
+    /** Idle until the on-device keyword spotter hears the wake word; side conversations never reach STT. */
+    WAKE_WORD,
+
+    /**
+     * The wake word was just heard (e.g. during barge-in or right before a "Yes?" prompt): capture the next
+     * utterance without requiring the wake word again. Falls back to [WAKE_WORD] standby if nobody speaks
+     * within the follow-up window.
+     */
+    WAKE_CONFIRMED,
+
+    /** Every utterance is captured and transcribed (Wake Word mode off). */
+    OPEN_MIC
+}
+
+/**
+ * Callbacks from a platform's continuous listening engine. All callbacks must arrive on the controller's
+ * (UI/main) thread.
+ */
+interface ContinuousListeningListener {
+    /** The keyword spotter heard the wake word (e.g. "Aegin", "Hey_Aegin"). */
+    fun onWakeWordDetected(keyword: String) {}
+
+    /** Voice activity started an utterance capture (pre-roll included). */
+    fun onSpeechStarted() {}
+
+    fun onPartialTranscript(text: String) {}
+
+    /**
+     * A complete utterance was transcribed. [wakeWordConfirmed] is true when the keyword spotter already
+     * confirmed the wake word for this utterance, so the transcript need not start with it.
+     */
+    fun onUtterance(transcript: String, wakeWordConfirmed: Boolean)
+
+    /** Speech was captured but produced no usable transcript (noise, too short, recognizer no-match). */
+    fun onUtteranceDiscarded() {}
+
+    /** In [ContinuousListenMode.WAKE_CONFIRMED], nobody spoke within the follow-up window; now in wake standby. */
+    fun onFollowUpWindowExpired() {}
+
+    /** In [ContinuousListenMode.OPEN_MIC], no speech for a while (lets the controller apply its silence policy). */
+    fun onIdleTimeout() {}
+
+    fun onRmsLevel(level: Float) {}
+
+    /**
+     * An error occurred. When [recoverable] is false the engine has stopped and the controller should fall back
+     * to classic per-utterance listening for the rest of the session.
+     */
+    fun onError(message: String, recoverable: Boolean)
+}
+
+/**
+ * Stream-level energy endpointer for continuous capture: keeps an adaptive noise floor across the whole
+ * session (so it is already calibrated when an utterance starts), detects speech onset after a short
+ * sustained run of voiced frames, and ends the utterance after conversational trailing silence.
+ */
+class UtteranceEndpointer(
+    private val onsetMs: Long = 160L,
+    private val endSilenceMs: Long = 1300L,
+    private val maxUtteranceMs: Long = 30_000L,
+    private val minSpeechMs: Long = 250L,
+    private val minOnsetThreshold: Float = 0.03f,
+    private val onsetMultiplier: Float = 2.2f,
+    private val onsetMargin: Float = 0.012f,
+    private val releaseMultiplier: Float = 1.5f,
+    private val releaseMargin: Float = 0.006f
+) {
+    enum class Event { NONE, SPEECH_START, SPEECH_END, TOO_SHORT, MAX_LENGTH }
+
+    var noiseFloor: Float = 0.01f
+        private set
+    private var floorInitialized = false
+    var inUtterance: Boolean = false
+        private set
+    private var candidateMs = 0L
+    private var speechMs = 0L
+    private var silenceMs = 0L
+    private var utteranceMs = 0L
+
+    /** Ends any utterance in progress but keeps the calibrated noise floor. */
+    fun resetUtterance() {
+        inUtterance = false
+        candidateMs = 0L
+        speechMs = 0L
+        silenceMs = 0L
+        utteranceMs = 0L
+    }
+
+    /** Starts an utterance immediately (e.g. the wake word was just spoken and speech may be ongoing). */
+    fun forceStart() {
+        inUtterance = true
+        candidateMs = 0L
+        speechMs = minSpeechMs
+        silenceMs = 0L
+        utteranceMs = 0L
+    }
+
+    fun feed(rms: Float, frameMs: Long): Event {
+        if (frameMs <= 0L) return Event.NONE
+        val level = rms.coerceIn(0f, 1f)
+        if (!floorInitialized) {
+            noiseFloor = level.coerceIn(0.004f, 0.2f)
+            floorInitialized = true
+            return Event.NONE
+        }
+        val onsetThreshold = maxOf(minOnsetThreshold, noiseFloor * onsetMultiplier + onsetMargin)
+        val releaseThreshold = maxOf(minOnsetThreshold * 0.7f, noiseFloor * releaseMultiplier + releaseMargin)
+        val voiced = if (inUtterance) level >= releaseThreshold else level >= onsetThreshold
+        return step(voiced, level, frameMs)
+    }
+
+    /**
+     * Same segmentation driven by a neural voice-activity decision (e.g. Silero VAD) instead of energy.
+     * [rms] is still used to keep the energy noise floor calibrated for seamless fallback.
+     */
+    fun feedVoicing(isSpeech: Boolean, rms: Float, frameMs: Long): Event {
+        if (frameMs <= 0L) return Event.NONE
+        val level = rms.coerceIn(0f, 1f)
+        if (!floorInitialized) {
+            noiseFloor = level.coerceIn(0.004f, 0.2f)
+            floorInitialized = true
+        }
+        return step(isSpeech, level, frameMs)
+    }
+
+    private fun step(voiced: Boolean, level: Float, frameMs: Long): Event {
+        if (!inUtterance) {
+            if (voiced) {
+                candidateMs += frameMs
+                if (candidateMs >= onsetMs) {
+                    inUtterance = true
+                    speechMs = candidateMs
+                    silenceMs = 0L
+                    utteranceMs = candidateMs
+                    candidateMs = 0L
+                    return Event.SPEECH_START
+                }
+            } else {
+                candidateMs = 0L
+                adaptFloor(level)
+            }
+            return Event.NONE
+        }
+
+        utteranceMs += frameMs
+        if (voiced) {
+            speechMs += frameMs
+            silenceMs = 0L
+        } else {
+            silenceMs += frameMs
+        }
+        if (utteranceMs >= maxUtteranceMs) {
+            resetUtterance()
+            return Event.MAX_LENGTH
+        }
+        if (silenceMs >= endSilenceMs) {
+            val enough = speechMs >= minSpeechMs
+            resetUtterance()
+            return if (enough) Event.SPEECH_END else Event.TOO_SHORT
+        }
+        return Event.NONE
+    }
+
+    private fun adaptFloor(level: Float) {
+        val alpha = if (level < noiseFloor) 0.2f else 0.04f
+        noiseFloor = ((1f - alpha) * noiseFloor + alpha * level).coerceIn(0.004f, 0.2f)
+    }
+}
+
+private val WAKE_GREETINGS = setOf("hey", "hi", "ok", "okay", "hello", "yo")
+
+private val COMMON_UTTERANCE_STARTERS = setOf(
+    "what", "whats", "what's", "how", "who", "whos", "when", "where", "why", "which", "can", "could", "would",
+    "will", "should", "tell", "please", "is", "are", "was", "were", "do", "does", "did", "set", "play", "turn",
+    "call", "text", "send", "open", "show", "find", "give", "make", "remind", "i", "im", "i'm", "my", "the", "a",
+    "an", "and", "so", "ok", "okay", "yes", "no", "stop", "start", "read", "search", "navigate", "take", "add",
+    "let", "lets", "let's", "hey", "hi", "hello", "thanks", "thank", "explain", "write", "translate", "check"
+)
+
+/**
+ * Resolves the user's request from a transcript whose wake word was already confirmed by the keyword spotter
+ * (the pre-roll audio usually contains the wake word, which STT may render as "bacon", "Megan", ...).
+ * Returns "" when the utterance was only the wake word.
+ */
+fun resolveWakeConfirmedPrompt(transcript: String): String {
+    val cleaned = transcript.trim()
+    if (cleaned.isEmpty()) return ""
+    when (val m = matchHandsFreeWakeWord(cleaned)) {
+        is WakeWordMatch.MatchedWithPrompt -> return m.strippedPrompt
+        WakeWordMatch.WakeWordOnly -> return ""
+        WakeWordMatch.NoMatch -> {}
+    }
+    val words = cleaned.split(Regex("\\s+"))
+    val firstWord = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+    if (firstWord in WAKE_GREETINGS && words.size >= 2) {
+        // "Hey <misheard wake word> ..." (e.g. "hey 80", "hi Hagen what's the weather"): drop the greeting and
+        // resolve the rest the same way, so the misheard wake word is never sent as the request.
+        return resolveWakeConfirmedPrompt(words.drop(1).joinToString(" ").trimStart(',', '.', ' '))
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+    if (words.size == 1) {
+        // A lone unknown word right after the wake word is almost always the mis-transcribed wake word itself.
+        return ""
+    }
+    val first = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+    val looksLikeMisheardWakeWord = words.size >= 3 &&
+        first.length in 3..8 &&
+        first.all { it.isLetter() } &&
+        first !in COMMON_UTTERANCE_STARTERS
+    if (!looksLikeMisheardWakeWord) return cleaned
+    val rest = words.drop(1).joinToString(" ").trimStart(',', '.', ':', ';', '-', ' ')
+    return rest.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+}

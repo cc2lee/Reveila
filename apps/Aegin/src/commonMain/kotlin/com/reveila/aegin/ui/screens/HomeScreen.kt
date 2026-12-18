@@ -135,25 +135,73 @@ import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 import com.reveila.aegin.ui.theme.LocalAeginTheme
+import com.reveila.voice.HandsFreePhase
+import com.reveila.voice.HandsFreeConversationController
+import com.reveila.aegin.voice.AeginVoicePlatform
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import androidx.compose.runtime.derivedStateOf
 import com.reveila.aegin.voice.PlatformVoiceController
 import com.reveila.aegin.voice.VoiceCaptureMode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+
+internal fun formatChatTimestampLabel(
+    epochMs: Long,
+    nowMs: Long = Clock.System.now().toEpochMilliseconds()
+): String {
+    if (epochMs <= 0L) return ""
+    return try {
+        val tz = TimeZone.currentSystemDefault()
+        val msgDt = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(tz)
+        val nowDt = Instant.fromEpochMilliseconds(nowMs).toLocalDateTime(tz)
+        val hour24 = msgDt.hour
+        val hour12 = when {
+            hour24 == 0 -> 12
+            hour24 > 12 -> hour24 - 12
+            else -> hour24
+        }
+        val amPm = if (hour24 < 12) "AM" else "PM"
+        val minuteStr = msgDt.minute.toString().padStart(2, '0')
+        val timePart = "$hour12:$minuteStr $amPm"
+        val monthShort = msgDt.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() }
+        val sameDay = msgDt.year == nowDt.year && msgDt.dayOfYear == nowDt.dayOfYear
+        val isYesterday = (msgDt.year == nowDt.year && msgDt.dayOfYear == nowDt.dayOfYear - 1) ||
+            (nowDt.dayOfYear == 1 && msgDt.year == nowDt.year - 1 && msgDt.monthNumber == 12 && msgDt.dayOfMonth == 31)
+        when {
+            sameDay -> timePart
+            isYesterday -> "Yesterday, $timePart"
+            msgDt.year == nowDt.year -> "$monthShort ${msgDt.dayOfMonth}, $timePart"
+            else -> "$monthShort ${msgDt.dayOfMonth}, ${msgDt.year}"
+        }
+    } catch (_: Exception) {
+        ""
+    }
+}
 
 data class ChatMessage(
     val id: String,
     val sender: String, // "user" | "agent" | "system"
     val text: String,
     val modeBadge: String = "",
-    val timestampLabel: String = "Just now",
+    val timestampLabel: String = "",
+    val timestampMs: Long = 0L,
     val toolAttachment: ChatToolAttachment? = null,
     val isRetryableError: Boolean = false,
     val retryPrompt: String? = null,
     val turnId: String? = null,
     val turnStatus: TurnStatus? = null,
     val queuePosition: Int = 0,
-    val promotedTaskId: String? = null
+    val promotedTaskId: String? = null,
+    val promotedTaskPrompt: String? = null,
+    val promotedTaskStatus: String? = null,
+    val isBackgroundTaskResult: Boolean = false,
+    val fullTaskResultText: String? = null
 )
 
 private data class QuickChipSpec(
@@ -162,6 +210,41 @@ private data class QuickChipSpec(
     val icon: AeginIconType,
     val prompt: String
 )
+
+/** Follow-up window after a reply during which the wake word is not required. 0 = always require the wake word. */
+private const val HANDS_FREE_FOLLOW_UP_WINDOW_MS = 0L
+
+/**
+ * Leaf composable: reads the audio level only in the draw phase so RMS updates (15-30 Hz)
+ * never trigger recomposition of the huge parent HomeScreen.
+ */
+@Composable
+internal fun VoiceLevelBars(
+    level: () -> Float,
+    factors: List<Float>,
+    idleColor: Color,
+    activeColor: Color
+) {
+    androidx.compose.foundation.Canvas(
+        modifier = androidx.compose.ui.Modifier
+            .width((factors.size * 3 + (factors.size - 1) * 2).dp)
+            .height(16.dp)
+    ) {
+        val lvl = level().coerceIn(0f, 1f)
+        val color = if (lvl > 0.03f) activeColor else idleColor
+        val barW = 3.dp.toPx()
+        val gap = 2.dp.toPx()
+        factors.forEachIndexed { i, f ->
+            val h = (4f + lvl * f * 12f).dp.toPx()
+            drawRoundRect(
+                color = color,
+                topLeft = androidx.compose.ui.geometry.Offset(i * (barW + gap), (size.height - h) / 2f),
+                size = androidx.compose.ui.geometry.Size(barW, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2f)
+            )
+        }
+    }
+}
 
 @Composable
 fun HomeScreen(
@@ -179,23 +262,25 @@ fun HomeScreen(
     onConsumedSharedDraft: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
+    // Plain UI state lives in one remembered holder (one remember slot instead of ~100) to keep HomeScreen under ART's JIT limit.
+    val ui = remember { HomeScreenStateHolder() }
     val windowSizeClass = LocalAeginWindowSizeClass.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val mascotController = LocalAeginMascotController.current
     val mascotState by mascotController.state.collectAsState()
 
-    var prompt by remember { mutableStateOf("") }
-    var promptSelection by remember { mutableStateOf(TextRange.Zero) }
-    val composerFocusRequester = remember { FocusRequester() }
-    val attachedDraftFiles = remember { mutableStateListOf<Pair<String, String>>() }
+    var prompt by ui.prompt
+    var promptSelection by ui.promptSelection
+    val composerFocusRequester = ui.composerFocusRequester
+    val attachedDraftFiles = ui.attachedDraftFiles
     val normalizedSpaceId = remember(activeSpaceId) { AeginBridge.normalizeSpaceId(activeSpaceId) }
     val allTurnsBySpace by ChatTurnCoordinator.Default.turnsBySpace.collectAsState()
     val spaceTurns = allTurnsBySpace[normalizedSpaceId].orEmpty()
     val activeTurn = spaceTurns.firstOrNull { it.status.isActive() }
     val queuedTurnCount = spaceTurns.count { it.status == TurnStatus.QUEUED }
     val isThinking = activeTurn != null
-    var activeTickNowMs by remember { mutableStateOf(Clock.System.now().toEpochMilliseconds()) }
+    var activeTickNowMs by ui.activeTickNowMs
     LaunchedEffect(isThinking) {
         if (isThinking) {
             while (true) {
@@ -211,33 +296,34 @@ fun HomeScreen(
             promptSelection = TextRange(clampedStart, clampedEnd)
         }
     }
-    var vaultFolder by remember { mutableStateOf("Documents/Reveila") }
-    var vaultStats by remember { mutableStateOf(VaultStats(1, 1, "READY")) }
-    var activeSelection by remember { mutableStateOf("NONE") } // "NONE" | "AUTO" | "LOCAL" | "CLOUD"
-    var isLocalReady by remember { mutableStateOf(false) }
-    var isCloudReady by remember { mutableStateOf(false) }
-    var isClusterPairedReady by remember { mutableStateOf(false) }
-    var pairedClusterStatus by remember { mutableStateOf(PairedClusterStatus()) }
-    var clusterToggleRequested by remember { mutableStateOf(false) }
-    var isAutoReady by remember { mutableStateOf(false) }
-    var cloudProviderName by remember { mutableStateOf("") }
-    var cloudProviderIsSelfHosted by remember { mutableStateOf(false) }
-    val configuredModelsList = remember { mutableStateListOf<com.reveila.aegin.bridge.LlmProviderConfig>() }
-    var capabilityMismatchPrompt by remember { mutableStateOf<String?>(null) }
-    var capabilityMismatchScope by remember { mutableStateOf<List<String>>(emptyList()) }
-    var capabilityMismatchAssessment by remember { mutableStateOf<com.reveila.aegin.bridge.PromptCapabilityAssessment?>(null) }
-    var pendingGovernanceConfirmPrompt by remember { mutableStateOf<String?>(null) }
-    var pendingGovernanceConfirmScope by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pendingGovernanceConfirmMessage by remember { mutableStateOf<String?>(null) }
-    var isStatusExpanded by remember { mutableStateOf(false) }
-    var isMenuExpanded by remember { mutableStateOf(false) }
-    var activeProcessNote by remember { mutableStateOf("Idle • Checking configured AI models...") }
-    var activeInferenceStepLabel by remember { mutableStateOf("") }
-    val allPersistedSpaces = remember { mutableStateListOf<SpaceThreadSummary>() }
-    var toolSnapshot by remember { mutableStateOf(ToolHubSnapshot()) }
-    var activeLargeWindow by remember { mutableStateOf(ActiveLargeToolWindow.NONE) }
-    var isAuthorizingTool by remember { mutableStateOf(false) }
-    var appEdition by remember { mutableStateOf("individual") }
+    var vaultFolder by ui.vaultFolder
+    var vaultStats by ui.vaultStats
+    var activeSelection by ui.activeSelection
+    var isLocalReady by ui.isLocalReady
+    var isCloudReady by ui.isCloudReady
+    var isClusterPairedReady by ui.isClusterPairedReady
+    var pairedClusterStatus by ui.pairedClusterStatus
+    var clusterToggleRequested by ui.clusterToggleRequested
+    var isAutoReady by ui.isAutoReady
+    var cloudProviderName by ui.cloudProviderName
+    var cloudProviderIsSelfHosted by ui.cloudProviderIsSelfHosted
+    val configuredModelsList = ui.configuredModelsList
+    var capabilityMismatchPrompt by ui.capabilityMismatchPrompt
+    var capabilityMismatchScope by ui.capabilityMismatchScope
+    var capabilityMismatchAssessment by ui.capabilityMismatchAssessment
+    var pendingGovernanceConfirmPrompt by ui.pendingGovernanceConfirmPrompt
+    var pendingGovernanceConfirmScope by ui.pendingGovernanceConfirmScope
+    var pendingGovernanceConfirmMessage by ui.pendingGovernanceConfirmMessage
+    var isStatusExpanded by ui.isStatusExpanded
+    var isMenuExpanded by ui.isMenuExpanded
+    var activeProcessNote by ui.activeProcessNote
+    var activeInferenceStepLabel by ui.activeInferenceStepLabel
+    val allPersistedSpaces = ui.allPersistedSpaces
+    val toolSnapshotState = remember { mutableStateOf(ToolHubSnapshot()) }
+    var toolSnapshot by toolSnapshotState
+    var activeLargeWindow by ui.activeLargeWindow
+    var isAuthorizingTool by ui.isAuthorizingTool
+    var appEdition by ui.appEdition
     LaunchedEffect(Unit) {
         appEdition = AeginBridge.getAppEdition()
     }
@@ -250,23 +336,48 @@ fun HomeScreen(
     val hasNoActiveModel = activeSelection == "NONE"
 
     // Non-blocking background task telemetry & status reporting
-    val inFlightTasks = remember { mutableStateListOf<TaskItem>() }
-    val seenTaskEvents = remember { mutableSetOf<String>() }
-    var initializedTaskEvents by remember { mutableStateOf(false) }
-    var isVoiceListening by remember { mutableStateOf(false) }
-    var isVoiceTranscribing by remember { mutableStateOf(false) }
-    var pendingAutoSendAfterVoice by remember { mutableStateOf(false) }
-    var voiceStatusBanner by remember { mutableStateOf<String?>(null) }
-    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    val inFlightTasks = ui.inFlightTasks
+    val seenTaskEvents = ui.seenTaskEvents
+    var initializedTaskEvents by ui.initializedTaskEvents
+    var isVoiceListening by ui.isVoiceListening
+    var isVoiceTranscribing by ui.isVoiceTranscribing
+    var pendingAutoSendAfterVoice by ui.pendingAutoSendAfterVoice
+    var voiceStatusBanner by ui.voiceStatusBanner
+    var speakingMessageId by ui.speakingMessageId
 
-    DisposableEffect(Unit) {
-        onDispose {
-            PlatformVoiceController.cancelListening()
-            PlatformVoiceController.stopSpeaking()
+    // Hands-Free conversation: logic lives in reveila/ext (package com.reveila.voice); HomeScreen only wires it up.
+    val hfBridge = remember { HomeHandsFreeBridge() }
+    val handsFree = remember { HandsFreeConversationController(AeginVoicePlatform, hfBridge, scope) }
+    // collectAsState makes the flow snapshot-observable; derivedStateOf limits HomeScreen recomposition to
+    // active/inactive changes (captions & mic level are read only inside HandsFreePanel).
+    val handsFreeStateRef = handsFree.state.collectAsState()
+    val isHandsFreeActive by remember { derivedStateOf { handsFreeStateRef.value.isActive } }
+    LaunchedEffect(Unit) {
+        try {
+            handsFree.setWakeWordEnabled(AeginBridge.getStorageItem("hands_free_wake_word") == "true")
+            handsFree.setBargeInEnabled(AeginBridge.getStorageItem("hands_free_barge_in") == "true")
+            handsFree.onNeuralVadSettingChanged = { on ->
+                scope.launch {
+                    try {
+                        AeginBridge.setStorageItem("hands_free_neural_vad", on.toString())
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            if (AeginBridge.getStorageItem("hands_free_neural_vad") == "true") handsFree.setNeuralVadEnabled(true)
+        } catch (_: Exception) {
         }
     }
+    LaunchedEffect(handsFree) {
+        handsFree.state.map { it.phase == HandsFreePhase.LISTENING }.distinctUntilChanged().collect { listening ->
+            if (listening) speakingMessageId = null
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { handsFree.dispose() }
+    }
 
-    var voiceRmsLevel by remember { mutableStateOf(0f) }
+    var voiceRmsLevel by ui.voiceRmsLevel
 
     fun toggleVoiceInput(onAutoSend: (String) -> Unit = {}) {
         if (isVoiceTranscribing) return
@@ -365,15 +476,26 @@ fun HomeScreen(
         }
     }
 
-    var showSummarizeScopeDialog by remember { mutableStateOf(false) }
-    var showCredentialVaultDialog by remember { mutableStateOf(false) }
-    var showNewChatSpaceDialog by remember { mutableStateOf(false) }
-    var newChatSpaceNameInput by remember { mutableStateOf("") }
-    var vaultScopeDialogMode by remember { mutableStateOf("SUMMARIZE") } // "SUMMARIZE" | "ANALYZE" | "PIN"
-    var pinnedVaultScopePaths by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pinnedVaultScopeLabels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var knowledgeFilesList by remember { mutableStateOf<List<KnowledgeFileItem>>(emptyList()) }
-    var isRefreshingScopeFiles by remember { mutableStateOf(false) }
+    var showSummarizeScopeDialog by ui.showSummarizeScopeDialog
+    var showCredentialVaultDialog by ui.showCredentialVaultDialog
+    var showNewChatSpaceDialog by ui.showNewChatSpaceDialog
+    var newChatSpaceNameInput by ui.newChatSpaceNameInput
+    var vaultScopeDialogMode by ui.vaultScopeDialogMode
+    var pinnedVaultScopePaths by ui.pinnedVaultScopePaths
+    var pinnedVaultScopeLabels by ui.pinnedVaultScopeLabels
+    var pendingShortcutSpec by ui.pendingShortcutSpec
+    var knowledgeFilesList by ui.knowledgeFilesList
+    var isRefreshingScopeFiles by ui.isRefreshingScopeFiles
+
+    fun persistSpaceWorkingDocs(spaceKey: String, paths: List<String>, labels: List<String>) {
+        scope.launch {
+            try {
+                AeginBridge.setStorageItem("space_working_docs_paths_$spaceKey", paths.joinToString("\n"))
+                AeginBridge.setStorageItem("space_working_docs_labels_$spaceKey", labels.joinToString("\n"))
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     // Active persisted conversation Space & session key
     val activeThread = remember(normalizedSpaceId) { "space-$normalizedSpaceId" }
@@ -391,7 +513,7 @@ fun HomeScreen(
         )
     }
 
-    val messages = remember { mutableStateListOf<ChatMessage>() }
+    val messages = ui.messages
 
     fun syncThreadMessages(spaceKey: String) {
         messages.clear()
@@ -792,13 +914,17 @@ fun HomeScreen(
                         id = "db-reset-$spaceKey-$idx-${entry.timestamp}",
                         sender = "context_reset",
                         text = "Context Reset • AI starts fresh from here",
-                        modeBadge = "Context Reset"
+                        modeBadge = "Context Reset",
+                        timestampLabel = formatChatTimestampLabel(entry.timestamp),
+                        timestampMs = entry.timestamp
                     )
                     AeginBridge.isConversationSummaryEntry(entry) -> ChatMessage(
                         id = "db-summary-$spaceKey-$idx-${entry.timestamp}",
                         sender = "summary",
                         text = AeginBridge.extractConversationSummaryText(entry.content),
-                        modeBadge = "Earlier Summary"
+                        modeBadge = "Earlier Summary",
+                        timestampLabel = formatChatTimestampLabel(entry.timestamp),
+                        timestampMs = entry.timestamp
                     )
                     entry.role.equals("USER", ignoreCase = true) -> {
                         if (entry.content.startsWith("Authorized tool execution finished with results:") ||
@@ -815,7 +941,9 @@ fun HomeScreen(
                                 id = "db-$spaceKey-$idx-${entry.timestamp}",
                                 sender = "user",
                                 text = displayUserText,
-                                modeBadge = spaceLabel
+                                modeBadge = spaceLabel,
+                                timestampLabel = formatChatTimestampLabel(entry.timestamp),
+                                timestampMs = entry.timestamp
                             )
                         }
                     }
@@ -826,6 +954,8 @@ fun HomeScreen(
                             sender = "agent",
                             text = displayText,
                             modeBadge = spaceLabel,
+                            timestampLabel = formatChatTimestampLabel(entry.timestamp),
+                            timestampMs = entry.timestamp,
                             toolAttachment = attachment
                         )
                     }
@@ -834,19 +964,18 @@ fun HomeScreen(
             }
             if (hydrated.isNotEmpty() && !isThinking) {
                 val prev = threadMessagesMap[spaceKey].orEmpty()
-                val preservedEphemeral = prev.filter { m ->
-                    m.promotedTaskId != null ||
-                        m.turnStatus == TurnStatus.QUEUED ||
-                        m.turnStatus == TurnStatus.PROMOTED_TO_TASK
-                }.filterNot { eph ->
-                    hydrated.any { it.id == eph.id || (it.sender == eph.sender && it.text == eph.text) }
-                }
                 val mergedHydrated = normalizeContextResetDividers(
-                    if (preservedEphemeral.isEmpty()) hydrated else hydrated + preservedEphemeral
+                    mergeHydratedMessagesPreservingEphemeral(
+                        hydrated = hydrated,
+                        previous = prev
+                    )
                 )
                 val hasChanged = prev.size != mergedHydrated.size ||
                     prev.lastOrNull()?.id != mergedHydrated.lastOrNull()?.id ||
-                    prev.lastOrNull()?.text != mergedHydrated.lastOrNull()?.text
+                    prev.lastOrNull()?.text != mergedHydrated.lastOrNull()?.text ||
+                    prev.zip(mergedHydrated).any { (a, b) ->
+                        a.id != b.id || a.text != b.text || a.promotedTaskStatus != b.promotedTaskStatus
+                    }
                 val hasNewMessages = mergedHydrated.size > prev.size ||
                     (prev.isNotEmpty() && prev.lastOrNull()?.id != mergedHydrated.lastOrNull()?.id)
                 if (hasChanged) {
@@ -883,7 +1012,8 @@ fun HomeScreen(
                     turnId = turn.turnId,
                     turnStatus = turn.status,
                     queuePosition = turn.queuePosition,
-                    promotedTaskId = turn.promotedTaskId
+                    promotedTaskId = turn.promotedTaskId,
+                    promotedTaskPrompt = if (turn.promotedTaskId != null) turn.rawPrompt else existingUser.promotedTaskPrompt
                 )
             }
         }
@@ -894,7 +1024,14 @@ fun HomeScreen(
                 // Keep queued user prompt visible without adding an empty assistant placeholder yet.
             }
             TurnStatus.ROUTING, TurnStatus.STREAMING -> {
-                val displayText = turn.streamedText.ifBlank { "Synthesizing response..." }
+                val rawStream = turn.streamedText.trimStart()
+                val looksLikeStreamingAgentJson = rawStream.startsWith("{") ||
+                    rawStream.startsWith("```json", ignoreCase = true)
+                val displayText = if (rawStream.isBlank() || looksLikeStreamingAgentJson) {
+                    "Synthesizing response..."
+                } else {
+                    turn.streamedText
+                }
                 val updated = ChatMessage(
                     id = turn.agentMsgId,
                     sender = "agent",
@@ -914,20 +1051,50 @@ fun HomeScreen(
                 }
             }
             TurnStatus.PROMOTED_TO_TASK -> {
-                val promotedText = "Moved to Background Task. You can continue chatting here while it runs."
+                val existingAnchorIdx = messages.indexOfFirst {
+                    it.id == turn.agentMsgId ||
+                        (turn.promotedTaskId != null &&
+                            it.sender == "agent" &&
+                            !it.isBackgroundTaskResult &&
+                            it.promotedTaskId == turn.promotedTaskId)
+                }
+                if (existingAnchorIdx >= 0) {
+                    val existing = messages[existingAnchorIdx]
+                    if (existing.promotedTaskId == turn.promotedTaskId &&
+                        (existing.promotedTaskStatus == PROMOTED_TASK_STATUS_RUNNING ||
+                            isPromotedTaskTerminalStatus(existing.promotedTaskStatus))
+                    ) {
+                        // Already anchored (running or already reconciled to a terminal state):
+                        // do not overwrite or move it when later turns update spaceTurns.
+                        return
+                    }
+                }
+                val promotedText = "Moved to Background Task. Keep chatting here — I'll post the result when it finishes, or check Tasks anytime."
                 val updated = ChatMessage(
                     id = turn.agentMsgId,
                     sender = "agent",
                     text = promotedText,
-                    modeBadge = "Background Task",
+                    modeBadge = "Background Task • Running",
                     turnId = turn.turnId,
                     turnStatus = turn.status,
-                    promotedTaskId = turn.promotedTaskId
+                    promotedTaskId = turn.promotedTaskId,
+                    promotedTaskPrompt = turn.rawPrompt,
+                    promotedTaskStatus = PROMOTED_TASK_STATUS_RUNNING
                 )
-                if (agentIdx >= 0) {
-                    messages[agentIdx] = updated
-                } else if (userIdx >= 0) {
-                    messages.add(userIdx + 1, updated)
+                val anchorUserIdx = if (userIdx >= 0) {
+                    userIdx
+                } else {
+                    val promptNorm = turn.rawPrompt.trim()
+                    if (promptNorm.isNotEmpty()) {
+                        messages.indexOfLast { it.sender == "user" && it.text.trim() == promptNorm }
+                    } else {
+                        -1
+                    }
+                }
+                if (existingAnchorIdx >= 0) {
+                    messages[existingAnchorIdx] = updated
+                } else if (anchorUserIdx >= 0) {
+                    messages.add(anchorUserIdx + 1, updated)
                 } else {
                     messages.add(updated)
                 }
@@ -944,11 +1111,20 @@ fun HomeScreen(
                     pendingGovernanceConfirmMessage = turn.governancePromptMessage
                     activeProcessNote = "Awaiting your confirmation..."
                 } else {
+                    val rawFinal = turn.streamedText
+                    val finalDisplayText = if (rawFinal.trimStart().startsWith("{")) {
+                        AeginBridge.parseAgentReplyText(rawFinal).first.ifBlank { rawFinal }
+                    } else {
+                        rawFinal
+                    }
+                    val completedTs = turn.completedAtMs.takeIf { it > 0L } ?: Clock.System.now().toEpochMilliseconds()
                     val updated = ChatMessage(
                         id = turn.agentMsgId,
                         sender = "agent",
-                        text = turn.streamedText,
+                        text = finalDisplayText,
                         modeBadge = turn.modeBadge,
+                        timestampLabel = formatChatTimestampLabel(completedTs),
+                        timestampMs = completedTs,
                         toolAttachment = turn.toolAttachment ?: if (agentIdx >= 0) messages[agentIdx].toolAttachment else null,
                         turnId = turn.turnId,
                         turnStatus = turn.status
@@ -1031,8 +1207,20 @@ fun HomeScreen(
                 spaceId = normalizedSpaceId,
                 turnId = turnId
             ) { turn ->
+                val scopeRefs = turn.vaultScopePaths
+                    .filter { it.isNotBlank() && it != "__ROOT__" }
+                    .map { p ->
+                        val clean = p.trim().removeSuffix("/")
+                        if (clean.contains(" ")) "@\"$clean\"" else "@$clean"
+                    }
+                    .filter { ref -> !turn.rawPrompt.contains(ref, ignoreCase = true) }
+                val scopedPrompt = if (scopeRefs.isNotEmpty()) {
+                    "${scopeRefs.joinToString(" ")}\n${turn.rawPrompt}"
+                } else {
+                    turn.rawPrompt
+                }
                 AeginBridge.promotePromptToBackgroundTask(
-                    prompt = turn.rawPrompt,
+                    prompt = scopedPrompt,
                     assistantMode = turn.assistantMode
                 )
             }
@@ -1086,13 +1274,26 @@ fun HomeScreen(
     }
 
     fun extractPromptAtReferences(text: String): List<String> {
-        val regex = Regex("(?:^|(?<=[\\s(\\[{,:;]))@(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_./\\\\-]+))")
         val tokens = LinkedHashSet<String>()
-        for (m in regex.findAll(text)) {
+        // Support literal "@file <path>" or "@file \"<path>\"" syntax in addition to "@<filename>"
+        val atFileRegex = Regex(
+            "(?:^|(?<=[\\s(\\[{,:;]))@file\\s+(?:\"([^\"]+)\"|'([^']+)'|([^\\r\\n]+))",
+            setOf(RegexOption.IGNORE_CASE)
+        )
+        for (m in atFileRegex.findAll(text)) {
             val raw = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }
                 .trim()
                 .trimEnd('.', ',', ';', ':', '?', '!', ')', ']')
             if (raw.isNotEmpty() && !raw.contains("@")) {
+                tokens.add(raw)
+            }
+        }
+        val regex = Regex("(?:^|(?<=[\\s(\\[{,:;]))@(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_./\\\\-]+))")
+        for (m in regex.findAll(text)) {
+            val raw = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }
+                .trim()
+                .trimEnd('.', ',', ';', ':', '?', '!', ')', ']')
+            if (raw.isNotEmpty() && !raw.contains("@") && !(raw.equals("file", ignoreCase = true) && tokens.isNotEmpty())) {
                 tokens.add(raw)
             }
         }
@@ -1165,7 +1366,9 @@ fun HomeScreen(
                 id = nowMs.toString(),
                 sender = "user",
                 text = trimmedInput,
-                modeBadge = "Command"
+                modeBadge = "Command",
+                timestampLabel = formatChatTimestampLabel(nowMs),
+                timestampMs = nowMs
             )
         )
         prompt = ""
@@ -1272,15 +1475,22 @@ fun HomeScreen(
                 }
                 else -> "Unknown command '/$cmd'. Type /help to see available commands."
             }
+            val replyTs = Clock.System.now().toEpochMilliseconds() + 1
             messages.add(
                 ChatMessage(
-                    id = (Clock.System.now().toEpochMilliseconds() + 1).toString(),
+                    id = replyTs.toString(),
                     sender = "agent",
                     text = replyText,
-                    modeBadge = "Command"
+                    modeBadge = "Command",
+                    timestampLabel = formatChatTimestampLabel(replyTs),
+                    timestampMs = replyTs
                 )
             )
             persistCurrentThreadMessages()
+            delay(40)
+            if (messages.isNotEmpty()) {
+                runCatching { listState.animateScrollToItem(messages.lastIndex) }
+            }
         }
         return true
     }
@@ -1289,12 +1499,61 @@ fun HomeScreen(
         rawInput: String,
         vaultScopePaths: List<String> = emptyList(),
         skipCapabilityCheck: Boolean = false,
-        confirmGovernanceOverride: Boolean = false
+        confirmGovernanceOverride: Boolean = false,
+        onTurnEnqueued: (String) -> Unit = {}
     ) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
         if (trimmed.startsWith("/") && !confirmGovernanceOverride) {
             if (tryHandleInAppSlashCommand(trimmed)) return
+        }
+        val explicitAtTokens = extractPromptAtReferences(trimmed)
+        if (explicitAtTokens.isNotEmpty() && vaultScopePaths.isEmpty() && !confirmGovernanceOverride) {
+            scope.launch {
+                val resolvedRefs = resolveAtReferencesToVaultPaths(trimmed)
+                if (resolvedRefs.isEmpty()) {
+                    val nowMs = Clock.System.now().toEpochMilliseconds()
+                    messages.add(
+                        ChatMessage(
+                            id = nowMs.toString(),
+                            sender = "user",
+                            text = trimmed,
+                            modeBadge = ""
+                        )
+                    )
+                    val missingList = explicitAtTokens.joinToString(", ") { "\"$it\"" }
+                    val helpMsg = buildString {
+                        appendLine("Could not find $missingList in your Knowledge Vault ($vaultFolder).")
+                        appendLine()
+                        appendLine("• Tap + → Attach File from Device to import a file from your device into the Vault.")
+                        appendLine("• Type /files to see currently indexed Vault documents.")
+                        append("• Type @ in the message box to pick from your indexed Vault files.")
+                    }
+                    messages.add(
+                        ChatMessage(
+                            id = (nowMs + 1).toString(),
+                            sender = "agent",
+                            text = helpMsg,
+                            modeBadge = "Knowledge Vault"
+                        )
+                    )
+                    prompt = ""
+                    persistCurrentThreadMessages()
+                    delay(40)
+                    if (messages.isNotEmpty()) {
+                        runCatching { listState.animateScrollToItem(messages.lastIndex) }
+                    }
+                } else {
+                    dispatchPrompt(
+                        rawInput = trimmed,
+                        vaultScopePaths = resolvedRefs,
+                        skipCapabilityCheck = skipCapabilityCheck,
+                        confirmGovernanceOverride = confirmGovernanceOverride,
+                        onTurnEnqueued = onTurnEnqueued
+                    )
+                }
+            }
+            return
         }
         val wirePrompt = if (confirmGovernanceOverride) {
             "[[AEGIN_GOVERNANCE_CONFIRMED]] $trimmed"
@@ -1332,8 +1591,14 @@ fun HomeScreen(
                         capabilityMismatchPrompt = trimmed
                         capabilityMismatchScope = vaultScopePaths
                         capabilityMismatchAssessment = check
+                        handsFree.pauseForExternalConfirmation("Model switch confirmation needed on screen")
                     } else {
-                        dispatchPrompt(trimmed, vaultScopePaths, skipCapabilityCheck = true)
+                        dispatchPrompt(
+                            rawInput = trimmed,
+                            vaultScopePaths = vaultScopePaths,
+                            skipCapabilityCheck = true,
+                            onTurnEnqueued = onTurnEnqueued
+                        )
                     }
                 }
                 return
@@ -1362,6 +1627,8 @@ fun HomeScreen(
                 sender = "user",
                 text = trimmed,
                 modeBadge = currentBadge,
+                timestampLabel = formatChatTimestampLabel(nowMs),
+                timestampMs = nowMs,
                 turnId = turnId,
                 turnStatus = if (willQueue) TurnStatus.QUEUED else TurnStatus.ROUTING,
                 queuePosition = if (willQueue) queuedTurnCount + 1 else 0
@@ -1377,9 +1644,9 @@ fun HomeScreen(
                 mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
             }
             activeInferenceStepLabel = when {
-                liveAutoMode -> "Routing request..."
-                liveLocalMode -> "Preparing local context..."
-                else -> "Reasoning ($liveCloudProviderName)..."
+                liveAutoMode || liveLocalMode -> "Working..."
+                liveCloudProviderName.isNotBlank() -> "Working ($liveCloudProviderName)..."
+                else -> "Working..."
             }
             activeProcessNote = when {
                 liveAutoMode -> "Choosing the best AI for your request..."
@@ -1417,6 +1684,19 @@ fun HomeScreen(
             val baseScope = if (turn.vaultScopePaths.isNotEmpty()) turn.vaultScopePaths else pinnedSnapshot
             val effectiveVaultScope = (baseScope + atRefPaths).distinct()
             AeginBridge.setVaultSearchScope(effectiveVaultScope)
+            val spaceWorkingCtx = try {
+                AeginBridge.buildSpaceWorkingDocsPromptContext(
+                    spaceId = turn.spaceId,
+                    maxTotalChars = if (liveLocalMode) 6_000 else 24_000
+                )
+            } catch (_: Exception) {
+                ""
+            }
+            val effectiveWirePrompt = if (spaceWorkingCtx.isNotBlank()) {
+                "$spaceWorkingCtx\n\nUser request:\n${turn.wirePrompt}"
+            } else {
+                turn.wirePrompt
+            }
             var replyIsRetryable = false
 
             try {
@@ -1426,7 +1706,7 @@ fun HomeScreen(
                     val streamStartMs = Clock.System.now().toEpochMilliseconds()
                     var chunkCount = 0
                     AeginBridge.streamPrompt(
-                        prompt = turn.wirePrompt,
+                        prompt = effectiveWirePrompt,
                         sessionId = turn.sessionId,
                         prevSummary = null,
                         assistantMode = turn.assistantMode,
@@ -1448,10 +1728,10 @@ fun HomeScreen(
                         replyIsRetryable = AeginBridge.looksLikeConnectivityError(combined)
                         combined
                     } else {
-                        sink.onStep("Reasoning...")
+                        sink.onStep("Working...")
                         mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "AI Model" })
                         val detailed = AeginBridge.askAgentInSpaceDetailed(
-                            prompt = turn.wirePrompt,
+                            prompt = effectiveWirePrompt,
                             spaceId = turn.spaceId,
                             spaceName = turn.spaceName,
                             sessionId = turn.sessionId,
@@ -1463,14 +1743,26 @@ fun HomeScreen(
                     }
                 } else {
                     mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
-                    sink.onStep("Reasoning ($liveCloudProviderName)...")
-                    val detailed = AeginBridge.askAgentInSpaceDetailed(
-                        prompt = turn.wirePrompt,
+                    sink.onStep(
+                        if (liveCloudProviderName.isNotBlank()) "Working ($liveCloudProviderName)..." else "Working..."
+                    )
+                    // Cloud models stream governance-checked answer text live (SSE), so chat and hands-free voice
+                    // can show/speak the first sentence in ~1s instead of waiting for the whole reply.
+                    var liveStreamStarted = false
+                    val detailed = AeginBridge.askAgentInSpaceStreaming(
+                        prompt = effectiveWirePrompt,
                         spaceId = turn.spaceId,
                         spaceName = turn.spaceName,
                         sessionId = turn.sessionId,
                         prevSummary = null,
-                        assistantMode = turn.assistantMode
+                        assistantMode = turn.assistantMode,
+                        onLiveText = { safeText ->
+                            if (!liveStreamStarted) {
+                                liveStreamStarted = true
+                                sink.onStep("Streaming response...")
+                            }
+                            sink.onStreamText(safeText, 0f)
+                        }
                     )
                     replyIsRetryable = detailed.retryable
                     detailed.text
@@ -1587,6 +1879,39 @@ fun HomeScreen(
                 }
             }
         )
+        onTurnEnqueued(turnId)
+    }
+
+    hfBridge.submit = { prompt, onEnqueued -> dispatchPrompt(rawInput = prompt, onTurnEnqueued = onEnqueued) }
+    hfBridge.cancel = { turnId ->
+        scope.launch {
+            if (turnId != null) {
+                ChatTurnCoordinator.Default.cancelTurn(normalizedSpaceId, turnId)
+            } else if (isThinking) {
+                ChatTurnCoordinator.Default.cancelActiveTurn(normalizedSpaceId)
+            }
+        }
+    }
+    LaunchedEffect(spaceTurns) {
+        handsFree.onTurnsChanged(spaceTurns.map { it.toHandsFreeSnapshot() })
+    }
+
+    fun persistHandsFreeSetting(key: String, value: Boolean) {
+        scope.launch {
+            try {
+                AeginBridge.setStorageItem(key, value.toString())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun startHandsFreeSession() {
+        if (isVoiceListening) {
+            isVoiceListening = false
+            isVoiceTranscribing = false
+            PlatformVoiceController.cancelListening()
+        }
+        voiceStatusBanner = handsFree.start()
     }
 
     fun refreshKnowledgeScopeList(forceRescan: Boolean) {
@@ -1619,6 +1944,59 @@ fun HomeScreen(
         refreshKnowledgeScopeList(forceRescan = false)
     }
 
+    fun buildScopedQuickActionPrompt(
+        shortcutKey: String,
+        fallbackPrompt: String,
+        scopePaths: List<String>,
+        scopeLabels: List<String>
+    ): String {
+        val cleanPaths = scopePaths.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanPaths.isEmpty()) return fallbackPrompt
+
+        val displayLabels = cleanPaths.mapIndexed { idx, path ->
+            scopeLabels.getOrNull(idx)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (path == "__ROOT__") "Root Vault Files" else path.trimEnd('/').substringAfterLast('/')
+        }
+        val isSingleFile = cleanPaths.size == 1 &&
+            cleanPaths[0] != "__ROOT__" &&
+            !cleanPaths[0].endsWith("/")
+        val singleName = displayLabels.first()
+        val multiList = displayLabels.joinToString(", ")
+
+        return when (shortcutKey) {
+            "Summarize Files" -> if (isSingleFile) {
+                "Summarize the key insights, main points, and takeaways from \"$singleName\". Use only this selected file."
+            } else {
+                "Summarize the key insights, main points, and decisions across only the selected scope ($multiList). Exclude all other Knowledge Vault files."
+            }
+            "Analyze Folder" -> if (isSingleFile) {
+                "Analyze key patterns, drivers, and ranked breakdowns in \"$singleName\". Cite specific dates, sections, and figures from this file only."
+            } else {
+                "Analyze relationships, cause-and-effect patterns, key drivers, and ranked breakdowns across only the selected scope ($multiList). Cite specific filenames, dates, and figures, and exclude all other files."
+            }
+            "Action Items" -> if (isSingleFile) {
+                "Extract the most urgent action items, tasks, deadlines, and follow-ups from \"$singleName\" only."
+            } else {
+                "Review only the selected scope ($multiList) and list the most urgent action items, deadlines, and follow-ups. Exclude all other files."
+            }
+            "Find Milestones" -> if (isSingleFile) {
+                "Extract all project plans, timelines, due dates, and key milestones from \"$singleName\" only."
+            } else {
+                "Search only the selected scope ($multiList) for project plans, roadmaps, due dates, and key milestones. Exclude all other files."
+            }
+            "Privacy Check" -> if (isSingleFile) {
+                "Review \"$singleName\" only and flag any sensitive, personal, financial, or confidential details."
+            } else {
+                "Review only the selected scope ($multiList) and flag any sensitive, personal, financial, or confidential details. Exclude all other files."
+            }
+            else -> if (isSingleFile) {
+                "$fallbackPrompt Use only \"$singleName\"."
+            } else {
+                "$fallbackPrompt Use only the selected scope ($multiList)."
+            }
+        }
+    }
+
     fun dispatchKnowledgeShortcut(shortcutLabel: String, shortcutPrompt: String) {
         if (hasNoActiveModel) {
             dispatchPrompt(shortcutPrompt)
@@ -1627,20 +2005,25 @@ fun HomeScreen(
         scope.launch {
             refreshVaultSummary()
             if (vaultStats.documentCount <= 0) {
+                val nowMs = Clock.System.now().toEpochMilliseconds()
                 messages.add(
                     ChatMessage(
-                        id = Clock.System.now().toEpochMilliseconds().toString(),
+                        id = nowMs.toString(),
                         sender = "user",
                         text = shortcutPrompt,
-                        modeBadge = ""
+                        modeBadge = "",
+                        timestampLabel = formatChatTimestampLabel(nowMs),
+                        timestampMs = nowMs
                     )
                 )
-                messages.add(
+                    messages.add(
                     ChatMessage(
-                        id = (Clock.System.now().toEpochMilliseconds() + 1).toString(),
+                        id = (nowMs + 1).toString(),
                         sender = "agent",
-                        text = "No files are indexed in your Knowledge Vault ($vaultFolder) yet, so \"$shortcutLabel\" has nothing to scan.\n\nAdd supported files (.pdf, .docx, .txt, .md, .log, .csv, .json, .xml, .yaml, .html) to that folder, choose a folder in Menu → Settings, or paste your text directly in this chat.",
-                        modeBadge = "Knowledge Vault"
+                        text = "No files are indexed in your Reference Library ($vaultFolder) yet, so \"$shortcutLabel\" has nothing to scan.\n\nAdd curated reference docs (.pdf, .docx, .txt, .md, .csv, .json) to that folder, choose a folder in Menu → Settings, or attach working files directly via + in this Space.",
+                        modeBadge = "Reference Library",
+                        timestampLabel = formatChatTimestampLabel(nowMs + 1),
+                        timestampMs = nowMs + 1
                     )
                 )
                 persistCurrentThreadMessages()
@@ -1648,18 +2031,45 @@ fun HomeScreen(
                 if (messages.isNotEmpty()) {
                     listState.animateScrollToItem(messages.lastIndex)
                 }
+            } else if (pinnedVaultScopePaths.isEmpty() && vaultStats.documentCount > 3) {
+                // Prevent blindly swimming across the whole Reference Library:
+                // prompt the user to select bounded Working Docs / a subfolder for this Space.
+                pendingShortcutSpec = shortcutLabel to shortcutPrompt
+                openVaultScopeSelector("SPACE_SHORTCUT")
             } else {
-                val effectivePrompt = if (pinnedVaultScopePaths.isNotEmpty() && pinnedVaultScopeLabels.isNotEmpty()) {
-                    "$shortcutPrompt (Focus strictly on: ${pinnedVaultScopeLabels.joinToString(", ")}.)"
-                } else {
-                    shortcutPrompt
-                }
+                val effectivePrompt = buildScopedQuickActionPrompt(
+                    shortcutKey = shortcutLabel,
+                    fallbackPrompt = shortcutPrompt,
+                    scopePaths = pinnedVaultScopePaths,
+                    scopeLabels = pinnedVaultScopeLabels
+                )
                 dispatchPrompt(effectivePrompt, vaultScopePaths = pinnedVaultScopePaths)
             }
         }
     }
 
-    var engineReady by remember { mutableStateOf(false) }
+    var engineReady by ui.engineReady
+
+    LaunchedEffect(engineReady, normalizedSpaceId) {
+        if (!engineReady) return@LaunchedEffect
+        try {
+            val rawPaths = AeginBridge.getStorageItem("space_working_docs_paths_$normalizedSpaceId").orEmpty()
+            val rawLabels = AeginBridge.getStorageItem("space_working_docs_labels_$normalizedSpaceId").orEmpty()
+            val loadedPaths = rawPaths.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val loadedLabels = rawLabels.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            pinnedVaultScopePaths = loadedPaths
+            pinnedVaultScopeLabels = if (loadedLabels.size == loadedPaths.size) {
+                loadedLabels
+            } else {
+                loadedPaths.map { p ->
+                    if (p == "__ROOT__") "Root Files" else p.trimEnd('/').substringAfterLast('/')
+                }
+            }
+        } catch (_: Exception) {
+            pinnedVaultScopePaths = emptyList()
+            pinnedVaultScopeLabels = emptyList()
+        }
+    }
 
     LaunchedEffect(Unit) {
         delay(120)
@@ -1699,6 +2109,79 @@ fun HomeScreen(
                 inFlightTasks.clear()
                 inFlightTasks.addAll(activeSandboxes)
 
+                // Reconcile promoted background tasks back into the originating chat thread.
+                val notificationsByTaskId = dashboard.notifications
+                    .sortedByDescending { it.timestamp }
+                    .associateBy { it.taskId }
+                val promotedTaskIdsInActiveThread = messages
+                    .mapNotNull { m ->
+                        if (m.sender == "agent" && !m.isBackgroundTaskResult) m.promotedTaskId else null
+                    }
+                    .toSet()
+
+                var reconciledAnyPromoted = false
+                var appendedPromotedCompletion = false
+                var latestReconciledStatus: String? = null
+                if (promotedTaskIdsInActiveThread.isNotEmpty()) {
+                    var currentList = messages.toList()
+                    for (taskId in promotedTaskIdsInActiveThread) {
+                        val task = dashboard.tasks.firstOrNull { it.taskId == taskId } ?: continue
+                        val res = reconcilePromotedTaskUpdate(
+                            messages = currentList,
+                            task = task,
+                            toolAttachment = notificationsByTaskId[taskId]?.toolAttachment
+                        )
+                        if (res.updated) {
+                            currentList = res.messages
+                            reconciledAnyPromoted = true
+                            if (res.appendedCompletionCard) appendedPromotedCompletion = true
+                            latestReconciledStatus = res.terminalStatus
+                        }
+                    }
+                    if (reconciledAnyPromoted) {
+                        messages.clear()
+                        messages.addAll(currentList)
+                        persistCurrentThreadMessages()
+                        if (!isThinking) {
+                            activeProcessNote = when (latestReconciledStatus) {
+                                PROMOTED_TASK_STATUS_COMPLETED -> "Background task finished"
+                                PROMOTED_TASK_STATUS_WAITING_APPROVAL -> "Background task needs approval"
+                                PROMOTED_TASK_STATUS_FAILED -> "Background task failed"
+                                else -> activeProcessNote
+                            }
+                        }
+                        if (appendedPromotedCompletion && messages.isNotEmpty()) {
+                            listState.animateScrollToItem(messages.lastIndex)
+                        }
+                    }
+                }
+
+                // Also reconcile any promoted tasks residing in other cached spaces.
+                for ((spaceKey, cachedList) in threadMessagesMap.toMap()) {
+                    if (spaceKey == normalizedSpaceId) continue
+                    val spacePromotedIds = cachedList
+                        .mapNotNull { m -> if (m.sender == "agent" && !m.isBackgroundTaskResult) m.promotedTaskId else null }
+                        .toSet()
+                    if (spacePromotedIds.isEmpty()) continue
+                    var updatedSpaceList = cachedList
+                    var spaceChanged = false
+                    for (taskId in spacePromotedIds) {
+                        val task = dashboard.tasks.firstOrNull { it.taskId == taskId } ?: continue
+                        val res = reconcilePromotedTaskUpdate(
+                            messages = updatedSpaceList,
+                            task = task,
+                            toolAttachment = notificationsByTaskId[taskId]?.toolAttachment
+                        )
+                        if (res.updated) {
+                            updatedSpaceList = res.messages
+                            spaceChanged = true
+                        }
+                    }
+                    if (spaceChanged) {
+                        threadMessagesMap[spaceKey] = updatedSpaceList
+                    }
+                }
+
                 if (!initializedTaskEvents) {
                     dashboard.notifications.forEach { seenTaskEvents.add(it.eventId) }
                     initializedTaskEvents = true
@@ -1708,27 +2191,44 @@ fun HomeScreen(
                         .sortedBy { it.timestamp }
                     for (evt in newEvents) {
                         seenTaskEvents.add(evt.eventId)
+                        // Promoted chat tasks are reconciled above (anchored + adaptive completion card),
+                        // so skip emitting a duplicate raw notification card for them.
+                        if (evt.taskId.isNotBlank() && promotedTaskIdsInActiveThread.contains(evt.taskId)) {
+                            continue
+                        }
                         if (evt.status in listOf("COMPLETED", "WAITING_APPROVAL", "FAILED", "KILLED")) {
-                            val statusIcon = when (evt.status) {
-                                "COMPLETED" -> "✅"
-                                "WAITING_APPROVAL" -> "⚠️"
-                                "KILLED" -> "⏹"
-                                else -> "❌"
+                            val cleanEvtSummary = stripTechnicalTaskHeaders(evt.summary)
+                            val effectiveEvtStatus = if (evt.status == "COMPLETED" && (
+                                    cleanEvtSummary.contains("Request timed out", ignoreCase = true) ||
+                                        cleanEvtSummary.contains("timed out after", ignoreCase = true) ||
+                                        cleanEvtSummary.startsWith("Execution error:", ignoreCase = true)
+                                )
+                            ) {
+                                "FAILED"
+                            } else {
+                                evt.status
                             }
-                            val friendlyEvtStatus = AeginDisplayMapper.taskStatus(evt.status)
-                            val cardText = buildString {
-                                appendLine("$statusIcon Background Task $friendlyEvtStatus: ${evt.title}")
-                                if (evt.summary.isNotBlank()) {
-                                    append(evt.summary)
-                                }
-                            }.trim()
+                            val friendlyEvtStatus = AeginDisplayMapper.taskStatus(effectiveEvtStatus)
+                            val (displayBody, fullBody) = if (effectiveEvtStatus == "COMPLETED") {
+                                formatAdaptiveTaskResult(cleanEvtSummary.ifBlank { "Task completed." })
+                            } else {
+                                cleanEvtSummary.ifBlank { "Background task $friendlyEvtStatus." } to null
+                            }
+                            val evtTs = evt.timestamp.takeIf { it > 0L } ?: Clock.System.now().toEpochMilliseconds()
                             messages.add(
                                 ChatMessage(
                                     id = evt.eventId,
                                     sender = "agent",
-                                    text = cardText,
-                                    modeBadge = "Task • $friendlyEvtStatus",
-                                    toolAttachment = evt.toolAttachment
+                                    text = displayBody,
+                                    modeBadge = "Background Task • $friendlyEvtStatus",
+                                    timestampLabel = formatChatTimestampLabel(evtTs),
+                                    timestampMs = evtTs,
+                                    toolAttachment = evt.toolAttachment,
+                                    promotedTaskId = evt.taskId.ifBlank { null },
+                                    promotedTaskPrompt = evt.title.ifBlank { null },
+                                    promotedTaskStatus = effectiveEvtStatus,
+                                    isBackgroundTaskResult = true,
+                                    fullTaskResultText = fullBody
                                 )
                             )
                             persistCurrentThreadMessages()
@@ -1745,6 +2245,12 @@ fun HomeScreen(
                 pairedClusterStatus = AeginBridge.getPairedClusterStatus()
             } catch (_: Exception) {
             }
+            val hasPendingPromotedTasks = messages.any {
+                it.sender == "agent" &&
+                    !it.isBackgroundTaskResult &&
+                    it.promotedTaskId != null &&
+                    !isPromotedTaskTerminalStatus(it.promotedTaskStatus)
+            }
             val fastToolTick = isThinking ||
                 toolSnapshot.waitingForUserInput ||
                 toolSnapshot.terminal.status == "RUNNING" ||
@@ -1753,14 +2259,14 @@ fun HomeScreen(
                 when {
                     isThinking -> 450L
                     fastToolTick -> 750L
-                    inFlightTasks.isNotEmpty() -> 1000L
+                    inFlightTasks.isNotEmpty() || hasPendingPromotedTasks -> 1000L
                     else -> 2400L
                 }
             )
         }
     }
 
-    var hydratedSpaceId by remember { mutableStateOf<String?>(null) }
+    var hydratedSpaceId by ui.hydratedSpaceId
 
     LaunchedEffect(engineReady, normalizedSpaceId) {
         val cached = threadMessagesMap[normalizedSpaceId]
@@ -2193,7 +2699,7 @@ fun HomeScreen(
         val overlayPillText = when {
             backendInferenceStep != null -> backendInferenceStep
             isThinking && activeInferenceStepLabel.isNotBlank() -> activeInferenceStepLabel
-            isThinking -> "Reasoning..."
+            isThinking -> "Working..."
             runningTaskStep != null -> runningTaskStep
             else -> "Powered by Reveila"
         }
@@ -2552,12 +3058,27 @@ fun HomeScreen(
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
-                            Text(
-                                text = if (summaryExpanded) "▾" else "▸",
-                                color = theme.subText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val summaryTs = msg.timestampLabel.ifBlank {
+                                    if (msg.timestampMs > 0L) formatChatTimestampLabel(msg.timestampMs) else ""
+                                }
+                                if (summaryTs.isNotBlank()) {
+                                    Text(
+                                        text = summaryTs,
+                                        color = theme.subText.copy(alpha = 0.78f),
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                Text(
+                                    text = if (summaryExpanded) "▾" else "▸",
+                                    color = theme.subText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                         if (summaryExpanded) {
                             FormattedChatText(
@@ -2683,21 +3204,55 @@ fun HomeScreen(
                                     fontSize = 10.sp,
                                     modifier = Modifier.padding(top = 3.dp, end = 4.dp)
                                 )
+                            } else {
+                                val userTs = msg.timestampLabel.ifBlank {
+                                    if (msg.timestampMs > 0L) formatChatTimestampLabel(msg.timestampMs) else ""
+                                }
+                                if (userTs.isNotBlank()) {
+                                    Text(
+                                        text = userTs,
+                                        color = theme.subText.copy(alpha = 0.72f),
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(top = 3.dp, end = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 } else {
-                    // Full-width Assistant / System Message Card
+                    // Full-width Assistant / System / Background Task Result Card
+                    val isTaskResultCard = msg.isBackgroundTaskResult
+                    val taskStatusAccent = when (msg.promotedTaskStatus?.uppercase()) {
+                        PROMOTED_TASK_STATUS_COMPLETED -> theme.success
+                        PROMOTED_TASK_STATUS_WAITING_APPROVAL -> theme.warning
+                        PROMOTED_TASK_STATUS_FAILED -> theme.danger
+                        PROMOTED_TASK_STATUS_KILLED -> theme.subText
+                        else -> theme.cyan
+                    }
+                    var taskResultExpanded by remember(msg.id) { mutableStateOf(false) }
+                    val renderedCardText = if (taskResultExpanded && !msg.fullTaskResultText.isNullOrBlank()) {
+                        msg.fullTaskResultText
+                    } else {
+                        msg.text
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(
-                                if (isSystem) theme.danger.copy(alpha = 0.12f) else theme.card
+                                when {
+                                    isSystem -> theme.danger.copy(alpha = 0.12f)
+                                    isTaskResultCard -> taskStatusAccent.copy(alpha = if (theme.isDark) 0.08f else 0.06f)
+                                    else -> theme.card
+                                }
                             )
                             .border(
                                 width = 1.dp,
-                                color = if (isSystem) theme.danger.copy(alpha = 0.4f) else theme.glassBorder,
+                                color = when {
+                                    isSystem -> theme.danger.copy(alpha = 0.4f)
+                                    isTaskResultCard -> taskStatusAccent.copy(alpha = 0.42f)
+                                    else -> theme.glassBorder
+                                },
                                 shape = RoundedCornerShape(18.dp)
                             )
                             .padding(14.dp),
@@ -2712,43 +3267,76 @@ fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    val cardHeaderTitle = when {
+                                        isSystem -> "System Alert"
+                                        isTaskResultCard -> when (msg.promotedTaskStatus?.uppercase()) {
+                                            PROMOTED_TASK_STATUS_COMPLETED -> "Background Task Finished"
+                                            PROMOTED_TASK_STATUS_WAITING_APPROVAL -> "Background Task Needs Approval"
+                                            PROMOTED_TASK_STATUS_FAILED -> "Background Task Failed"
+                                            PROMOTED_TASK_STATUS_KILLED -> "Background Task Stopped"
+                                            else -> "Background Task Update"
+                                        }
+                                        else -> "Aegin"
+                                    }
                                     Text(
-                                        text = if (isSystem) "System Alert" else "Aegin",
-                                        color = if (isSystem) theme.danger else theme.text,
+                                        text = cardHeaderTitle,
+                                        color = when {
+                                            isSystem -> theme.danger
+                                            isTaskResultCard -> taskStatusAccent
+                                            else -> theme.text
+                                        },
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                     val badgeLabel = msg.modeBadge.trim()
                                     if (badgeLabel.isNotEmpty()) {
+                                        val badgeTint = when {
+                                            msg.promotedTaskId != null -> taskStatusAccent
+                                            isAutoMode -> theme.success
+                                            isLocalMode -> theme.primary
+                                            else -> theme.cyan
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    when {
-                                                        isAutoMode -> theme.success.copy(alpha = 0.14f)
-                                                        isLocalMode -> theme.primary.copy(alpha = 0.14f)
-                                                        else -> theme.cyan.copy(alpha = 0.14f)
-                                                    }
-                                                )
+                                                .background(badgeTint.copy(alpha = 0.14f))
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
                                             Text(
                                                 text = badgeLabel,
-                                                color = when {
-                                                    isAutoMode -> theme.success
-                                                    isLocalMode -> theme.primary
-                                                    else -> theme.cyan
-                                                },
+                                                color = badgeTint,
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }
                                 }
+                                val cardTs = msg.timestampLabel.ifBlank {
+                                    if (msg.timestampMs > 0L) formatChatTimestampLabel(msg.timestampMs) else ""
+                                }
+                                if (cardTs.isNotBlank() && !msg.id.startsWith("init-")) {
+                                    Text(
+                                        text = cardTs,
+                                        color = theme.subText.copy(alpha = 0.78f),
+                                        fontSize = 10.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            if (isTaskResultCard && !msg.promotedTaskPrompt.isNullOrBlank()) {
+                                Text(
+                                    text = "For: \"${msg.promotedTaskPrompt.trim()}\"",
+                                    color = theme.subText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             FormattedChatText(
-                                text = msg.text,
+                                text = renderedCardText,
                                 baseColor = theme.text,
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,
@@ -2805,11 +3393,70 @@ fun HomeScreen(
                             }
 
                             if (msg.promotedTaskId != null) {
-                                AeginPillButton(
-                                    text = "View Background Task →",
-                                    leadingIcon = AeginIconType.CLOUD,
-                                    onClick = { onNavigateToTasks(null) }
-                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AeginPillButton(
+                                        text = if (msg.promotedTaskStatus == PROMOTED_TASK_STATUS_WAITING_APPROVAL) {
+                                            "Review in Tasks →"
+                                        } else {
+                                            "Open Task →"
+                                        },
+                                        leadingIcon = AeginIconType.CLOUD,
+                                        onClick = { onNavigateToTasks(null) }
+                                    )
+                                    if (!msg.fullTaskResultText.isNullOrBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(theme.inputBg)
+                                                .border(1.dp, theme.glassBorder, CircleShape)
+                                                .clickable { taskResultExpanded = !taskResultExpanded }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (taskResultExpanded) "Collapse" else "Show full",
+                                                color = theme.subText,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    if (isTaskResultCard && msg.promotedTaskStatus == PROMOTED_TASK_STATUS_COMPLETED) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(theme.primary.copy(alpha = 0.14f))
+                                                .border(1.dp, theme.primary.copy(alpha = 0.42f), CircleShape)
+                                                .clickable {
+                                                    val refTopic = msg.promotedTaskPrompt
+                                                        ?.trim()
+                                                        ?.take(48)
+                                                        ?.ifBlank { null }
+                                                    val draft = if (refTopic != null) {
+                                                        "Following up on \"$refTopic\": "
+                                                    } else {
+                                                        "Following up on the background task: "
+                                                    }
+                                                    prompt = draft
+                                                    promptSelection = TextRange(draft.length)
+                                                    try {
+                                                        composerFocusRequester.requestFocus()
+                                                    } catch (_: Exception) {
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Follow up",
+                                                color = theme.primary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             if (!msg.id.startsWith("init-") && !isThinking && msg.text.isNotBlank()) {
@@ -2932,11 +3579,26 @@ fun HomeScreen(
                         att.url.isNotBlank() &&
                         att.url.equals(toolSnapshot.browser.url, ignoreCase = true)
                 } == true
+                val isBrowserUserOrTakeover = toolSnapshot.browser.waitingForUser ||
+                    toolSnapshot.browser.controlOwner == "USER"
+                val activeTurnStartMs = activeTurn?.let { t ->
+                    if (t.startedAtMs > 0L) t.startedAtMs else t.createdAtMs
+                } ?: 0L
+                val isStaleBrowserSnapshot = isThinking &&
+                    activeTurnStartMs > 0L &&
+                    toolSnapshot.browser.updatedAtMs < activeTurnStartMs
+                val browserPreviewTrim = toolSnapshot.browser.contentPreview.trimStart()
+                val browserRawTrim = toolSnapshot.browser.rawHtml.trimStart()
+                val isRawJsonBrowserResponse = (browserPreviewTrim.startsWith("{") || browserPreviewTrim.startsWith("[")) &&
+                    !browserRawTrim.startsWith("<", ignoreCase = true)
+                val hideIdleBrowserCard = !isBrowserUserOrTakeover && (
+                    !isThinking || isStaleBrowserSnapshot || isRawJsonBrowserResponse
+                )
                 item(key = "live_tool_mini_cards") {
                     LiveToolMiniCardsPanel(
                         snapshot = toolSnapshot,
                         isLocalMode = isLocalMode,
-                        suppressBrowserCard = lastHasSameBrowserCard,
+                        suppressBrowserCard = lastHasSameBrowserCard || hideIdleBrowserCard,
                         onOpenWindow = { win -> activeLargeWindow = win }
                     )
                 }
@@ -3051,311 +3713,38 @@ fun HomeScreen(
         // ─────────────────────────────────────────────────────────────────────
         // 5. QUICK SUGGESTION CHIPS + FLOATING PILL COMPOSER + RECENT SPACES STRIP
         // ─────────────────────────────────────────────────────────────────────
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(theme.navBarBg),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(theme.border)
+        // Plain (non-composable) builder: its lambdas compile into a separate method and are not memoized in HomeScreen.
+        fun homeDockActions() = HomeDockActions(
+            openVaultScopeSelector = { mode -> openVaultScopeSelector(mode) },
+            dispatchKnowledgeShortcut = { key, shortcutPrompt -> dispatchKnowledgeShortcut(key, shortcutPrompt) },
+            persistHandsFreeSetting = { key, value -> persistHandsFreeSetting(key, value) },
+            dispatchPrompt = { text, scopes -> dispatchPrompt(text, vaultScopePaths = scopes) },
+            refreshKnowledgeScopeList = { force -> refreshKnowledgeScopeList(forceRescan = force) },
+            toggleVoiceInput = { onAutoSend -> toggleVoiceInput(onAutoSend = onAutoSend) },
+            startHandsFreeSession = { startHandsFreeSession() },
+            toggleQuickMode = { toggleQuickMode() },
+            cancelActivePrompt = { cancelActivePrompt() }
         )
-        Column(
-            modifier = Modifier
-                .widthIn(max = 820.dp)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                .padding(horizontal = 14.dp)
-                .padding(top = 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            HomeQuickActionPillsBar(
-                pillsEnabled = !isThinking && !hasNoActiveModel,
-                pinnedFolderCount = pinnedVaultScopePaths.size,
-                onOpenFolderPin = { openVaultScopeSelector("PIN") },
-                onDispatchShortcut = { key, shortcutPrompt -> dispatchKnowledgeShortcut(key, shortcutPrompt) }
-            )
+        HomeComposerDockSection(
+            ui = ui,
+            theme = theme,
+            isThinking = isThinking,
+            hasNoActiveModel = hasNoActiveModel,
+            isAutoMode = isAutoMode,
+            isLocalMode = isLocalMode,
+            isClusterMode = isClusterMode,
+            isCloudMode = isCloudMode,
+            isHandsFreeActive = isHandsFreeActive,
+            handsFree = handsFree,
+            mascotController = mascotController,
+            normalizedSpaceId = normalizedSpaceId,
+            activeSpaceName = activeSpaceName,
+            scope = scope,
+            onSelectSpace = onSelectSpace,
+            onNavigateToSpaces = onNavigateToSpaces,
+            actions = homeDockActions()
+        )
 
-            // Floating Pill Composer Bar (extracted to keep HomeScreen DEX register count well below ART limits)
-            if (!voiceStatusBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isVoiceListening) {
-                        val barFactors = listOf(0.45f, 0.8f, 1.0f, 0.75f, 0.5f)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.height(16.dp)
-                        ) {
-                            barFactors.forEach { factor ->
-                                val hDp = (4f + (voiceRmsLevel.coerceIn(0f, 1f) * factor * 12f)).dp
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .height(hDp)
-                                        .clip(CircleShape)
-                                        .background(if (voiceRmsLevel > 0.03f) theme.cyan else theme.danger.copy(alpha = 0.75f))
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = voiceStatusBanner.orEmpty(),
-                        color = if (isVoiceListening) theme.danger else theme.cyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!isVoiceListening && !isVoiceTranscribing) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(theme.cardAlt)
-                                .border(1.dp, theme.glassBorder, CircleShape)
-                                .clickable { voiceStatusBanner = null }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "Dismiss",
-                                color = theme.text,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            fun commitAndSendDraft(textToSend: String) {
-                val cleanText = textToSend.trim()
-                val attachedList = attachedDraftFiles.toList()
-                if (cleanText.isEmpty() && attachedList.isEmpty()) return
-                val refTokens = attachedList.map { (_, path) ->
-                    val clean = path.trim().removeSuffix("/")
-                    if (clean.contains(" ")) "@\"$clean\"" else "@$clean"
-                }
-                val finalPrompt = when {
-                    refTokens.isEmpty() -> cleanText
-                    cleanText.isEmpty() -> "Analyze ${refTokens.joinToString(" ")}"
-                    else -> "${refTokens.joinToString(" ")}\n$cleanText"
-                }
-                val extraScopes = attachedList.map { it.second }.filter { it.isNotBlank() }
-                attachedDraftFiles.clear()
-                dispatchPrompt(finalPrompt, vaultScopePaths = (pinnedVaultScopePaths + extraScopes).distinct())
-            }
-
-            HomeFloatingComposerBar(
-                prompt = prompt,
-                promptSelection = promptSelection,
-                focusRequester = composerFocusRequester,
-                attachedFiles = attachedDraftFiles.toList(),
-                onRemoveAttachedFile = { pathToRemove ->
-                    attachedDraftFiles.removeAll { it.second == pathToRemove }
-                },
-                onPromptFieldChange = { newText, newSelection ->
-                    prompt = newText
-                    promptSelection = newSelection
-                    if (newText.isNotBlank() && !isVoiceListening && !isVoiceTranscribing) {
-                        voiceStatusBanner = null
-                    }
-                    mascotController.onUserInputActive(newText.isNotBlank())
-                },
-                onFocusInput = {
-                    isStatusExpanded = false
-                    isMenuExpanded = false
-                },
-                isAutoMode = isAutoMode,
-                isLocalMode = isLocalMode,
-                isClusterMode = isClusterMode,
-                isCloudMode = isCloudMode,
-                cloudProviderIsSelfHosted = cloudProviderIsSelfHosted,
-                cloudProviderName = cloudProviderName,
-                isThinking = isThinking,
-                isVoiceSupported = PlatformVoiceController.isVoiceInputSupported,
-                isVoiceListening = isVoiceListening,
-                isVoiceTranscribing = isVoiceTranscribing,
-                onToggleVoice = { toggleVoiceInput(onAutoSend = { commitAndSendDraft(it) }) },
-                onToggleQuickMode = { toggleQuickMode() },
-                onOpenAttachVaultRef = { openVaultScopeSelector("ATTACH_REF") },
-                onAttachDeviceFile = {
-                    scope.launch {
-                        val beforeIds = AeginBridge.listKnowledgeFiles().map { it.id }.toSet()
-                        val res = AeginBridge.importFilesToVault()
-                        if (res.importedCount > 0) {
-                            refreshVaultSummary()
-                            val afterFiles = AeginBridge.listKnowledgeFiles()
-                            val newlyAdded = afterFiles.filter { it.id !in beforeIds }
-                            if (newlyAdded.isNotEmpty()) {
-                                newlyAdded.forEach { f ->
-                                    val displayName = f.title.ifBlank { f.relativePath.replace('\\', '/').substringAfterLast('/') }
-                                    val refPath = f.relativePath.ifBlank { displayName }
-                                    if (attachedDraftFiles.none { it.second == refPath }) {
-                                        attachedDraftFiles.add(displayName to refPath)
-                                    }
-                                }
-                            } else if (res.targetPath.isNotBlank()) {
-                                val fallbackName = res.targetPath.replace('\\', '/').substringAfterLast('/')
-                                if (attachedDraftFiles.none { it.second == res.targetPath }) {
-                                    attachedDraftFiles.add(fallbackName to res.targetPath)
-                                }
-                            }
-                            voiceStatusBanner = "Attached ${res.importedCount} file(s) from device."
-                        } else if (res.message.isNotBlank() && !res.message.contains("cancel", ignoreCase = true)) {
-                            voiceStatusBanner = res.message
-                        }
-                    }
-                },
-                onOpenCredentialVault = { showCredentialVaultDialog = true },
-                onSend = {
-                    if (isVoiceListening) {
-                        pendingAutoSendAfterVoice = true
-                        isVoiceListening = false
-                        isVoiceTranscribing = true
-                        voiceStatusBanner = "Transcribing & sending..."
-                        PlatformVoiceController.stopListening()
-                    } else {
-                        commitAndSendDraft(prompt)
-                    }
-                },
-                onStop = { cancelActivePrompt() }
-            )
-
-            Text(
-                text = "Tip: Tap + or type @file to reference Vault docs • Type /help for commands",
-                color = theme.subText.copy(alpha = 0.78f),
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-
-            // Compact Horizontal Strip: 3 Most Recent Spaces + "•••" (All Spaces)
-            val recentSpaces = remember(allPersistedSpaces.toList(), normalizedSpaceId, activeSpaceName) {
-                AeginBridge.selectRecentSpacesForStrip(
-                    persistedSpaces = allPersistedSpaces,
-                    activeSpaceId = normalizedSpaceId,
-                    activeSpaceName = activeSpaceName,
-                    maxCount = 3
-                )
-            }
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp)
-            ) {
-                val spaceCount = recentSpaces.size.coerceAtLeast(1)
-                val reservedForOverflowAndGaps = 46.dp + (8.dp * spaceCount)
-                val perPillMaxWidth = ((maxWidth - reservedForOverflowAndGaps) / spaceCount)
-                    .coerceIn(72.dp, if (maxWidth >= 500.dp) 148.dp else 124.dp)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        recentSpaces.forEach { spaceItem ->
-                            val isActiveSpace = spaceItem.spaceId == normalizedSpaceId
-                            Row(
-                                modifier = Modifier
-                                    .widthIn(min = 60.dp, max = perPillMaxWidth)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isActiveSpace) theme.cyan.copy(alpha = 0.16f)
-                                        else theme.card
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isActiveSpace) theme.cyan.copy(alpha = 0.65f) else theme.glassBorder,
-                                        shape = CircleShape
-                                    )
-                                    .clickable(enabled = !isThinking) {
-                                        isStatusExpanded = false
-                                        isMenuExpanded = false
-                                        onSelectSpace(spaceItem.spaceId, spaceItem.spaceName)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                if (isActiveSpace) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(theme.cyan)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                }
-                                Text(
-                                    text = spaceItem.spaceName,
-                                    color = if (isActiveSpace) theme.text else theme.subText,
-                                    style = TextStyle(
-                                        fontSize = 11.sp,
-                                        lineHeight = 11.sp,
-                                        fontWeight = if (isActiveSpace) FontWeight.Bold else FontWeight.Medium,
-                                        lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
-                                            alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
-                                            trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
-                                        )
-                                    ),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                            }
-                        }
-                    }
-
-                    // "•••" All Spaces Pill
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(theme.card)
-                            .border(1.dp, theme.glassBorder, CircleShape)
-                            .clickable {
-                                isStatusExpanded = false
-                                isMenuExpanded = false
-                                onNavigateToSpaces()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "•••",
-                            color = theme.cyan,
-                            style = TextStyle(
-                                fontSize = 11.sp,
-                                lineHeight = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
-                                    alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
-                                    trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both
-                                )
-                            ),
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        } // end Section 5 inner Column
-        } // end Section 5 dock container Column
         } // end inner content Column
 
             if (isStatusExpanded || isMenuExpanded) {
@@ -3458,17 +3847,30 @@ fun HomeScreen(
                         ) {
                             AeginVectorIcon(type = AeginIconType.BOLT, tint = theme.success, size = 16.dp)
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Auto",
+                                        color = theme.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (isAutoReady) {
+                                        Text(
+                                            text = "Recommended",
+                                            color = theme.success,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = "Auto",
-                                    color = theme.text,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = if (isAutoReady) "Smart routing across your models" else "No models configured yet",
+                                    text = if (isAutoReady) "Picks private on-device or cloud automatically" else "No models configured yet",
                                     color = theme.subText,
                                     fontSize = 10.sp,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -3541,16 +3943,18 @@ fun HomeScreen(
                                             fontWeight = FontWeight.ExtraBold
                                         )
                                     }
-                                    val modelDetail = cfg.model.trim().ifBlank { cfg.provider }
-                                    if (modelDetail.isNotBlank()) {
-                                        Text(
-                                            text = modelDetail,
-                                            color = theme.subText,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                    val capabilityHint = when {
+                                        isLocalCfg -> "Private & offline • Quick chat & your Vault docs"
+                                        isSelfHostedCfg -> "Private server • Chat, Vault docs & deep analysis"
+                                        else -> "Deep analysis, coding, web search & multi-step tasks"
                                     }
+                                    Text(
+                                        text = capabilityHint,
+                                        color = theme.subText,
+                                        fontSize = 10.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 if (isSelectedCfg) {
                                     Text("✓", color = locColor, fontSize = 13.sp, fontWeight = FontWeight.Black)
@@ -3862,360 +4266,76 @@ fun HomeScreen(
     capabilityMismatchAssessment?.let { mismatch ->
         val pendingText = capabilityMismatchPrompt ?: ""
         val pendingScope = capabilityMismatchScope
-        val options = remember(mismatch) {
-            buildList {
-                addAll(mismatch.capableProviders)
-                if (none { it.equals("Auto", ignoreCase = true) }) {
-                    add("Auto")
-                }
-            }
-        }
-        var chosenModel by remember(mismatch) { mutableStateOf(options.firstOrNull() ?: "Auto") }
-        var dropdownOpen by remember(mismatch) { mutableStateOf(false) }
-        val friendlyCap = if (mismatch.isCustomCapability) {
-            mismatch.requiredCapability
-        } else {
-            AeginDisplayMapper.taskCategory(mismatch.requiredCapability)
-        }
-
-        AlertDialog(
-            onDismissRequest = {
+        CapabilityMismatchDialog(
+            mismatch = mismatch,
+            theme = theme,
+            onDismiss = {
                 capabilityMismatchAssessment = null
                 capabilityMismatchPrompt = null
             },
-            title = { Text("Model Not Configured for Task") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val displayReason = mismatch.reason
-                        .takeIf { it.isNotBlank() }
-                        ?.let { raw ->
-                            if (!mismatch.isCustomCapability && mismatch.requiredCapability.isNotBlank()) {
-                                raw.replace(mismatch.requiredCapability, friendlyCap)
-                            } else {
-                                raw
-                            }
-                        }
-                        ?: "${mismatch.selectedProvider} does not support '$friendlyCap'."
-                    Text(
-                        text = displayReason,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "Select a capable model to run this prompt:",
-                        color = theme.subText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(theme.inputBg)
-                                .border(1.dp, theme.glassBorder, RoundedCornerShape(10.dp))
-                                .clickable { dropdownOpen = true }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (chosenModel == "Auto") "Auto (Smart Routing)" else chosenModel,
-                                color = theme.text,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text("Select ▾", color = theme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                        DropdownMenu(
-                            expanded = dropdownOpen,
-                            onDismissRequest = { dropdownOpen = false },
-                            modifier = Modifier.background(theme.card)
-                        ) {
-                            options.forEach { opt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (opt == "Auto") "Auto (Smart Routing)" else opt,
-                                            color = if (opt == chosenModel) theme.primary else theme.text,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (opt == chosenModel) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    },
-                                    onClick = {
-                                        chosenModel = opt
-                                        dropdownOpen = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val target = chosenModel
-                        capabilityMismatchAssessment = null
-                        capabilityMismatchPrompt = null
-                        selectActiveMode(target)
-                        scope.launch {
-                            delay(150)
-                            dispatchPrompt(pendingText, pendingScope, skipCapabilityCheck = true)
-                        }
-                    }
-                ) {
-                    Text("Switch & Send")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        capabilityMismatchAssessment = null
-                        capabilityMismatchPrompt = null
-                    }
-                ) {
-                    Text("Cancel")
+            onSwitchAndSend = { target ->
+                selectActiveMode(target)
+                scope.launch {
+                    delay(150)
+                    dispatchPrompt(pendingText, pendingScope, skipCapabilityCheck = true)
                 }
             }
         )
     }
 
     if (showNewChatSpaceDialog) {
-        val confirmCreateNewSpace = {
-            val cleanedName = newChatSpaceNameInput.trim()
-            if (cleanedName.isNotEmpty()) {
-                val baseId = AeginBridge.normalizeSpaceId(cleanedName)
-                val targetSpaceId = if (baseId == "main-space") {
-                    "chat-${Clock.System.now().toEpochMilliseconds()}"
-                } else {
-                    baseId
-                }
+        NewChatSpaceDialog(
+            name = newChatSpaceNameInput,
+            theme = theme,
+            onNameChange = { newChatSpaceNameInput = it },
+            onDismiss = { showNewChatSpaceDialog = false },
+            onCreate = { targetSpaceId, cleanedName ->
                 showNewChatSpaceDialog = false
                 newChatSpaceNameInput = ""
                 onSelectSpace(targetSpaceId, cleanedName)
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { showNewChatSpaceDialog = false },
-            containerColor = theme.card,
-            titleContentColor = theme.text,
-            textContentColor = theme.text,
-            title = {
-                Text(
-                    text = "New Chat Space",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Give this chat space a name so it is easy to find in your recent spaces.",
-                        color = theme.subText,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                    OutlinedTextField(
-                        value = newChatSpaceNameInput,
-                        onValueChange = { newChatSpaceNameInput = it },
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = "e.g. Urgent Tasks, Q3 Roadmap, Taxes",
-                                color = theme.subText.copy(alpha = 0.7f),
-                                fontSize = 13.sp
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { confirmCreateNewSpace() }),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = newChatSpaceNameInput.trim().isNotEmpty(),
-                    onClick = { confirmCreateNewSpace() }
-                ) {
-                    Text("Create Space", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewChatSpaceDialog = false }) {
-                    Text("Cancel")
-                }
             }
         )
     }
 
     pendingGovernanceConfirmMessage?.let { noticeMsg ->
-        AlertDialog(
-            onDismissRequest = {
+        GovernanceNoticeDialog(
+            noticeMsg = noticeMsg,
+            theme = theme,
+            onDismiss = {
                 pendingGovernanceConfirmMessage = null
                 pendingGovernanceConfirmPrompt = null
             },
-            containerColor = theme.card,
-            titleContentColor = theme.text,
-            textContentColor = theme.text,
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AeginVectorIcon(type = AeginIconType.SHIELD, tint = theme.warning, size = 18.dp)
-                    Text(
-                        text = "Governance Policy Notice",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
+            onContinue = {
+                val toProceed = pendingGovernanceConfirmPrompt.orEmpty()
+                val scopeToProceed = pendingGovernanceConfirmScope
+                pendingGovernanceConfirmMessage = null
+                pendingGovernanceConfirmPrompt = null
+                if (toProceed.isNotBlank()) {
+                    dispatchPrompt(
+                        rawInput = toProceed,
+                        vaultScopePaths = scopeToProceed,
+                        skipCapabilityCheck = true,
+                        confirmGovernanceOverride = true
                     )
                 }
             },
-            text = {
-                Text(
-                    text = noticeMsg,
-                    color = theme.subText,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val toProceed = pendingGovernanceConfirmPrompt.orEmpty()
-                        val scopeToProceed = pendingGovernanceConfirmScope
-                        pendingGovernanceConfirmMessage = null
-                        pendingGovernanceConfirmPrompt = null
-                        if (toProceed.isNotBlank()) {
-                            dispatchPrompt(
-                                rawInput = toProceed,
-                                vaultScopePaths = scopeToProceed,
-                                skipCapabilityCheck = true,
-                                confirmGovernanceOverride = true
-                            )
-                        }
-                    }
-                ) {
-                    Text("Continue Anyway", color = theme.primary, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        pendingGovernanceConfirmMessage = null
-                        pendingGovernanceConfirmPrompt = null
-                        activeProcessNote = "Cancelled by governance notice."
-                    }
-                ) {
-                    Text("Cancel")
-                }
+            onCancel = {
+                pendingGovernanceConfirmMessage = null
+                pendingGovernanceConfirmPrompt = null
+                activeProcessNote = "Cancelled by governance notice."
             }
         )
     }
 
-    when (activeLargeWindow) {
-        ActiveLargeToolWindow.BROWSER -> {
-            LargeBrowserTakeoverDialog(
-                state = toolSnapshot.browser,
-                onTakeOver = {
-                    scope.launch { toolSnapshot = AeginBridge.browserUserAction("takeover") }
-                },
-                onReturnControlWithCapture = { url, cookieHeader, rawHtml ->
-                    scope.launch {
-                        toolSnapshot = AeginBridge.browserUserAction(
-                            action = "return_control",
-                            url = url,
-                            cookieHeader = cookieHeader,
-                            rawHtml = rawHtml
-                        )
-                        val resumed = AeginBridge.resumeAfterBrowserTakeover()
-                        if (resumed != null) {
-                            toolSnapshot = AeginBridge.getToolActivitySnapshot()
-                            if (resumed.answer.isNotBlank()) {
-                                messages.add(
-                                    ChatMessage(
-                                        id = "browser-resume-${Clock.System.now().toEpochMilliseconds()}",
-                                        sender = "agent",
-                                        text = resumed.answer,
-                                        modeBadge = "Resumed"
-                                    )
-                                )
-                                persistCurrentThreadMessages()
-                            }
-                            syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName)
-                        }
-                    }
-                },
-                onNavigateUrl = { url ->
-                    scope.launch { toolSnapshot = AeginBridge.browserUserAction("navigate", url = url) }
-                },
-                onBack = {
-                    scope.launch { toolSnapshot = AeginBridge.browserUserAction("back") }
-                },
-                onReload = {
-                    scope.launch { toolSnapshot = AeginBridge.browserUserAction("reload") }
-                },
-                onClickElement = { target ->
-                    scope.launch { toolSnapshot = AeginBridge.browserUserAction("click", target = target) }
-                },
-                onTypeElement = { target, text ->
-                    scope.launch { toolSnapshot = AeginBridge.browserUserAction("type", target = target, text = text) }
-                },
-                onSubmitForm = { form ->
-                    scope.launch { toolSnapshot = AeginBridge.browserUserAction("submit", form = form.orEmpty()) }
-                },
-                onClose = { activeLargeWindow = ActiveLargeToolWindow.NONE }
-            )
-        }
-
-        ActiveLargeToolWindow.TERMINAL -> {
-            LargeTerminalTakeoverDialog(
-                state = toolSnapshot.terminal,
-                onTakeOver = {
-                    scope.launch { toolSnapshot = AeginBridge.terminalUserAction("takeover") }
-                },
-                onReturnControl = {
-                    scope.launch { toolSnapshot = AeginBridge.terminalUserAction("return_control") }
-                },
-                onExecuteScript = { script, workingDir ->
-                    scope.launch { toolSnapshot = AeginBridge.terminalUserAction("execute", script = script, workingDir = workingDir) }
-                },
-                onStop = {
-                    scope.launch { toolSnapshot = AeginBridge.terminalUserAction("stop") }
-                },
-                onClearOutput = {
-                    scope.launch { toolSnapshot = AeginBridge.terminalUserAction("clear") }
-                },
-                onClose = { activeLargeWindow = ActiveLargeToolWindow.NONE }
-            )
-        }
-
-        ActiveLargeToolWindow.DOWNLOADS -> {
-            LargeDownloadTakeoverDialog(
-                state = toolSnapshot.downloads,
-                onTakeOver = {
-                    scope.launch { toolSnapshot = AeginBridge.downloadUserAction("takeover") }
-                },
-                onReturnControl = {
-                    scope.launch { toolSnapshot = AeginBridge.downloadUserAction("return_control") }
-                },
-                onPauseDownload = { id ->
-                    scope.launch { toolSnapshot = AeginBridge.downloadUserAction("pause", downloadId = id) }
-                },
-                onResumeDownload = { id ->
-                    scope.launch { toolSnapshot = AeginBridge.downloadUserAction("resume", downloadId = id) }
-                },
-                onCancelDownload = { id ->
-                    scope.launch { toolSnapshot = AeginBridge.downloadUserAction("cancel", downloadId = id) }
-                },
-                onCleanupTemp = {
-                    scope.launch { toolSnapshot = AeginBridge.downloadUserAction("cleanup_temp") }
-                },
-                onClose = { activeLargeWindow = ActiveLargeToolWindow.NONE }
-            )
-        }
-
-        ActiveLargeToolWindow.NONE -> Unit
-    }
+    LargeToolWindowHost(
+        activeLargeWindow = activeLargeWindow,
+        toolSnapshotState = toolSnapshotState,
+        messages = messages,
+        scope = scope,
+        onPersistMessages = { persistCurrentThreadMessages() },
+        onSyncHistory = { syncSpaceHistoryFromDb(normalizedSpaceId, activeSpaceName) },
+        onClose = { activeLargeWindow = ActiveLargeToolWindow.NONE }
+    )
 
     CredentialVaultInputDialog(
         visible = showCredentialVaultDialog,
@@ -4236,44 +4356,68 @@ fun HomeScreen(
         files = knowledgeFilesList,
         isRefreshing = isRefreshingScopeFiles,
         dialogTitle = when (vaultScopeDialogMode) {
-            "ATTACH_REF" -> "Reference Vault File or Folder"
-            "ANALYZE" -> "Analyze Folder Relationships"
-            "PIN" -> "Pin Folder Scope for Chat"
-            else -> "Summarize Files"
+            "ATTACH_REF" -> "Attach Reference or Working File"
+            "ANALYZE" -> "Analyze Working Docs / Folder"
+            "PIN" -> "Space Working Docs • $activeSpaceName"
+            "SPACE_SHORTCUT" -> "Select Working Docs (${pendingShortcutSpec?.first ?: "Action"})"
+            else -> "Summarize Working Docs"
         },
         confirmButtonLabel = when (vaultScopeDialogMode) {
             "ATTACH_REF" -> "+ Insert @Ref"
             "ANALYZE" -> "Analyze"
-            "PIN" -> "Apply Filter"
+            "PIN" -> "Save Working Docs"
+            "SPACE_SHORTCUT" -> "Run on Selected"
             else -> "Summarize"
         },
         initialSelectedScopePaths = if (vaultScopeDialogMode == "PIN") pinnedVaultScopePaths else emptyList(),
         onRefresh = { refreshKnowledgeScopeList(forceRescan = true) },
         onOpenSettings = onNavigateToSettings,
-        onDismiss = { showSummarizeScopeDialog = false },
+        onDismiss = {
+            showSummarizeScopeDialog = false
+            pendingShortcutSpec = null
+        },
         onConfirmScope = { scopePaths, scopeLabels ->
             showSummarizeScopeDialog = false
             when (vaultScopeDialogMode) {
                 "ATTACH_REF" -> {
                     scopePaths
-                        .filter { it.isNotBlank() && it != "__ROOT__" }
+                        .filter { it.isNotBlank() }
                         .forEachIndexed { idx, p ->
-                            val clean = p.trim().removeSuffix("/")
-                            val label = scopeLabels.getOrNull(idx)?.takeIf { it.isNotBlank() }
-                                ?: clean.replace('\\', '/').substringAfterLast('/')
-                            if (attachedDraftFiles.none { it.second == clean }) {
-                                attachedDraftFiles.add(label to clean)
+                            if (p == "__ROOT__") {
+                                if (attachedDraftFiles.none { it.second == "__ROOT__" }) {
+                                    attachedDraftFiles.add("Root Reference Files" to "__ROOT__")
+                                }
+                            } else {
+                                val clean = p.trim().removeSuffix("/")
+                                val label = scopeLabels.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                                    ?: clean.replace('\\', '/').substringAfterLast('/')
+                                if (attachedDraftFiles.none { it.second == clean }) {
+                                    attachedDraftFiles.add(label to clean)
+                                }
                             }
                         }
                 }
                 "PIN" -> {
-                    val isRootOnly = scopePaths.size == 1 && scopePaths.first() == "__ROOT__"
-                    if (scopePaths.isEmpty() || isRootOnly) {
-                        pinnedVaultScopePaths = emptyList()
-                        pinnedVaultScopeLabels = emptyList()
-                    } else {
+                    pinnedVaultScopePaths = scopePaths
+                    pinnedVaultScopeLabels = scopeLabels
+                    persistSpaceWorkingDocs(normalizedSpaceId, scopePaths, scopeLabels)
+                }
+                "SPACE_SHORTCUT" -> {
+                    val spec = pendingShortcutSpec
+                    pendingShortcutSpec = null
+                    if (scopePaths.isNotEmpty()) {
                         pinnedVaultScopePaths = scopePaths
                         pinnedVaultScopeLabels = scopeLabels
+                        persistSpaceWorkingDocs(normalizedSpaceId, scopePaths, scopeLabels)
+                    }
+                    if (spec != null) {
+                        val effectivePrompt = buildScopedQuickActionPrompt(
+                            shortcutKey = spec.first,
+                            fallbackPrompt = spec.second,
+                            scopePaths = scopePaths,
+                            scopeLabels = scopeLabels
+                        )
+                        dispatchPrompt(effectivePrompt, vaultScopePaths = scopePaths)
                     }
                 }
                 "ANALYZE" -> {
@@ -4362,7 +4506,7 @@ private fun SandwichMenuItem(
 }
 
 @Composable
-private fun HomeQuickActionPillsBar(
+internal fun HomeQuickActionPillsBar(
     pillsEnabled: Boolean,
     pinnedFolderCount: Int,
     onOpenFolderPin: () -> Unit,
@@ -4373,11 +4517,11 @@ private fun HomeQuickActionPillsBar(
     val pillStyle = resolvedTheme.pillButton
     val quickChips = remember {
         listOf(
-            QuickChipSpec("Summarize", "Summarize Files", AeginIconType.SPARKLES, "Summarize the key insights and decisions from the files in my Knowledge Vault."),
-            QuickChipSpec("Analyze", "Analyze Folder", AeginIconType.THREAD, "Analyze relationships, cause-and-effect patterns, key drivers, and ranked breakdowns across all files in scope. Cite specific filenames, dates, and figures."),
-            QuickChipSpec("Actions", "Action Items", AeginIconType.BOLT, "Review the files in my Knowledge Vault and list the most urgent action items."),
-            QuickChipSpec("Milestones", "Find Milestones", AeginIconType.CHECK, "Search the files in my Knowledge Vault for project plans, roadmaps, and key milestones."),
-            QuickChipSpec("Privacy", "Privacy Check", AeginIconType.SHIELD, "Review the files in my Knowledge Vault and flag any sensitive or confidential details.")
+            QuickChipSpec("Summarize", "Summarize Files", AeginIconType.SPARKLES, "Summarize the key insights, main points, and decisions across my Knowledge Vault."),
+            QuickChipSpec("Analyze", "Analyze Folder", AeginIconType.THREAD, "Analyze relationships, cause-and-effect patterns, key drivers, and ranked breakdowns across my Knowledge Vault. Cite specific filenames, dates, and figures."),
+            QuickChipSpec("Actions", "Action Items", AeginIconType.BOLT, "Review my Knowledge Vault and list the most urgent action items, deadlines, and follow-ups."),
+            QuickChipSpec("Milestones", "Find Milestones", AeginIconType.CHECK, "Search my Knowledge Vault for project plans, roadmaps, due dates, and key milestones."),
+            QuickChipSpec("Privacy", "Privacy Check", AeginIconType.SHIELD, "Review my Knowledge Vault and flag any sensitive, personal, financial, or confidential details.")
         )
     }
     val hasPinnedScope = pinnedFolderCount > 0
@@ -4538,7 +4682,7 @@ private fun IntelligenceLayerTile(
 }
 
 @Composable
-private fun HomeFloatingComposerBar(
+internal fun HomeFloatingComposerBar(
     prompt: String,
     promptSelection: TextRange = TextRange(prompt.length),
     focusRequester: FocusRequester = remember { FocusRequester() },
@@ -4556,7 +4700,9 @@ private fun HomeFloatingComposerBar(
     isVoiceSupported: Boolean = false,
     isVoiceListening: Boolean = false,
     isVoiceTranscribing: Boolean = false,
+    isHandsFreeActive: Boolean = false,
     onToggleVoice: () -> Unit = {},
+    onToggleHandsFree: () -> Unit = {},
     onToggleQuickMode: () -> Unit,
     onAttachDeviceFile: () -> Unit = {},
     onOpenAttachVaultRef: () -> Unit = {},
@@ -4829,6 +4975,41 @@ private fun HomeFloatingComposerBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (isVoiceSupported) {
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isHandsFreeActive) theme.success.copy(alpha = 0.22f) else theme.cardAlt
+                            )
+                            .border(
+                                1.dp,
+                                if (isHandsFreeActive) theme.success else theme.glassBorder,
+                                CircleShape
+                            )
+                            .clickable(onClick = onToggleHandsFree)
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isHandsFreeActive) theme.success else theme.cyan)
+                            )
+                            Text(
+                                text = if (isHandsFreeActive) "Live" else "Hands-Free",
+                                color = if (isHandsFreeActive) theme.success else theme.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .size(34.dp)

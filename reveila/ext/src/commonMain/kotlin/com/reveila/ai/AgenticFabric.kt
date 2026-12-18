@@ -227,7 +227,8 @@ open class AgenticFabric : SystemComponent() {
             },
             tenantIdProvider = { resolveTenantId() },
             auditLogger = { action, details -> recordAuditLog(action, details) },
-            governancePolicyProvider = { governancePolicy }
+            governancePolicyProvider = { governancePolicy },
+            initialAiDocsRoot = context?.properties?.getProperty(Constants.AI_GENERATED_DOCS_DIR)
         )
         coordinator.loadPersistedDynamicTools()
         coordinator.registerManifests(metadataRegistry)
@@ -237,6 +238,22 @@ open class AgenticFabric : SystemComponent() {
     }
 
     open fun getToolCoordinator(): ReveilaToolCoordinator? = toolCoordinator
+
+    open fun getAiDocsRoot(): String {
+        val coord = toolCoordinator
+        if (coord != null) return coord.getAiDocsRoot()
+        val home = context?.properties?.getProperty("system.home") ?: "system-home/standard"
+        val configured = context?.properties?.getProperty(Constants.AI_GENERATED_DOCS_DIR)?.trim().orEmpty()
+        return configured.ifBlank { PlatformFileSystem().resolve(home, Constants.DEFAULT_AI_GENERATED_DOCS_DIR_NAME) }
+    }
+
+    open fun setAiDocsRoot(path: String): String {
+        return toolCoordinator?.setAiDocsRoot(path) ?: path.trim()
+    }
+
+    open fun setActiveVaultRoot(path: String): String {
+        return toolCoordinator?.setActiveVaultRoot(path) ?: path.trim()
+    }
 
     open fun getMultimodalOrchestrator(): MultimodalOrchestrator {
         val existing = multimodalOrchestrator
@@ -397,11 +414,11 @@ open class AgenticFabric : SystemComponent() {
     ): String {
         return when {
             isMobileHost() && (isOnDevice || isSmallLocal) ->
-                "Target device: mobile phone (on-device model). Keep responses concise and scannable for a phone screen (~100-180 words or 3-5 short bullet points) without repetition, unless the user explicitly asks for more detail."
+                "Response Style (Mobile • Concise Summary First): Always lead with a brief, scannable summary (~60-120 words or 2-4 short bullets) answering the core question directly. Do not dump long tables, raw metadata, or multi-section reports unless the user explicitly asks for a full breakdown; if more detail is available, end with one short line offering to expand."
             isMobileHost() ->
-                "Target device: mobile phone. Format responses cleanly and concisely for a phone screen using short paragraphs or bullet points, unless the user explicitly asks for an in-depth explanation."
+                "Response Style (Mobile • Concise Summary First): Always lead with a concise, scannable summary (~80-150 words or 3-5 short bullets) that fits comfortably on one phone screen. Avoid exhaustive tables, raw page dumps, or secondary trivia unless the user explicitly asks to dive deeper; when richer details exist, end with a brief offer to expand."
             else ->
-                "Target device: desktop. Match detail to the question—give direct, brief answers for simple factual queries, and use structured summaries, tables, or code blocks when helpful for complex requests."
+                "Response Style (Progressive Disclosure): Always lead with a concise, direct summary first. Keep everyday questions brief (2-4 sentences or compact bullets), and avoid dumping exhaustive tables or multi-section reports unless the user explicitly asks for a deep dive; offer to expand when substantial additional detail is available."
         }
     }
 
@@ -715,26 +732,32 @@ open class AgenticFabric : SystemComponent() {
             )
         }
 
+        val actualSessionId = if (sessionId.isNullOrBlank()) Uuid.randomUuid() else sessionId
+        val existingSession = orchestrationService?.getSession(actualSessionId)
+        val routingPrompt = resolveRoutingPromptWithSessionContext(existingSession, cleanIntent)
+
         val systemHome = context?.properties?.getProperty("system.home")
+        val effectiveMode = assistantMode?.trim()?.takeIf { it.isNotEmpty() }
+            ?: llmFactory?.getConfiguredAssistantName()
+            ?: "Auto"
+        val isAutoRequested = effectiveMode.equals("Auto", ignoreCase = true)
         val assessment = TaskCapabilityRouter.assessTask(
             intent = "auto",
-            prompt = cleanIntent,
+            prompt = routingPrompt,
             executionTarget = "auto",
             systemHome = systemHome,
-            localProvider = llmFactory?.getProvider("On-Device Model")
+            localProvider = if (isAutoRequested) llmFactory?.getProvider("On-Device Model") else null,
+            allowLocalSlm = isAutoRequested
         )
         val govSel = llmFactory?.resolveGovernanceProviderForIntent(assessment.taskCategory)
         if (govSel != null && !govSel.isCapable) {
             return mapOf(
                 "error" to "⚠️ ${govSel.errorMessage}",
-                "sessionId" to (sessionId ?: Uuid.randomUuid())
+                "sessionId" to actualSessionId
             )
         }
-        val effectiveMode = assistantMode?.trim()?.takeIf { it.isNotEmpty() }
-            ?: llmFactory?.getConfiguredAssistantName()
-            ?: "Auto"
         val workerSel = when {
-            effectiveMode.equals("Auto", ignoreCase = true) ->
+            isAutoRequested ->
                 llmFactory?.resolveWorkerProviderForIntent(assessment.taskCategory, forceAuto = true)
             else ->
                 llmFactory?.resolveExplicitProviderForIntent(effectiveMode, assessment.taskCategory)
@@ -742,7 +765,7 @@ open class AgenticFabric : SystemComponent() {
         if (workerSel != null && !workerSel.isCapable) {
             return mapOf(
                 "error" to "⚠️ ${workerSel.errorMessage}",
-                "sessionId" to (sessionId ?: Uuid.randomUuid())
+                "sessionId" to actualSessionId
             )
         }
         if (workerSel != null && !workerSel.providerName.equals("On-Device Model", ignoreCase = true)) {
@@ -751,20 +774,19 @@ open class AgenticFabric : SystemComponent() {
                 "routeToCloud" to "true",
                 "providerName" to workerSel.providerName,
                 "taskCategory" to assessment.taskCategory,
-                "sessionId" to (sessionId ?: Uuid.randomUuid())
+                "sessionId" to actualSessionId
             )
         }
         val extraKeywords = metadataRegistry?.getLocalRoutingKeywords().orEmpty()
-        if (toolCoordinator?.shouldRouteToAgenticLoop(cleanIntent, extraKeywords) == true) {
+        if (toolCoordinator?.shouldRouteToAgenticLoop(routingPrompt, extraKeywords) == true) {
             return mapOf(
                 "routeToAgenticLoop" to "true",
                 "taskCategory" to assessment.taskCategory,
-                "sessionId" to (sessionId ?: Uuid.randomUuid())
+                "sessionId" to actualSessionId
             )
         }
 
-        val actualSessionId = if (sessionId.isNullOrBlank()) Uuid.randomUuid() else sessionId
-        var session = orchestrationService?.getSession(actualSessionId)
+        var session = existingSession
         if (session == null) {
             session = orchestrationService?.createSession(actualSessionId, actualSessionId)
             if (!systemPrompt.isNullOrBlank()) {
@@ -781,7 +803,8 @@ open class AgenticFabric : SystemComponent() {
             enforceSlidingWindow(session, preferredProviderName = workerSel?.provider?.getName())
         }
 
-        val ragSnippets = searchKnowledgeVault(cleanIntent)
+        val rawRagSnippets = searchKnowledgeVault(cleanIntent)
+        val ragSnippets = resolveStreamingVaultContext(cleanIntent, rawRagSnippets)
         val activeSpaceName = session?.spaceName?.takeIf { it.isNotBlank() } ?: AgentSession.DEFAULT_SPACE_NAME
         val activeModel = (rawWorker as? BaseLlmProvider)?.model
             ?.takeIf { it.isNotBlank() }
@@ -1371,13 +1394,18 @@ open class AgenticFabric : SystemComponent() {
         val factory = llmFactory
         val effectivePreferredProvider: String? = if (factory != null) {
             val systemHome = context?.properties?.getProperty("system.home")
-            val customCapability = factory.matchCustomCapability(intent)
+            val routingPrompt = resolveRoutingPromptWithSessionContext(session, intent)
+            val customCapability = factory.matchCustomCapability(routingPrompt)
+            val isExplicitNonLocal = !preferredProviderName.isNullOrBlank() &&
+                !preferredProviderName.equals("Auto", ignoreCase = true) &&
+                !preferredProviderName.equals("On-Device Model", ignoreCase = true)
             val assessment = TaskCapabilityRouter.assessTask(
                 intent = "auto",
-                prompt = intent,
+                prompt = routingPrompt,
                 executionTarget = "auto",
                 systemHome = systemHome,
-                localProvider = factory.getProvider("On-Device Model")
+                localProvider = if (isExplicitNonLocal) null else factory.getProvider("On-Device Model"),
+                allowLocalSlm = !isExplicitNonLocal
             )
             val effectiveTaskCategory = customCapability ?: assessment.taskCategory
 
@@ -1503,6 +1531,12 @@ open class AgenticFabric : SystemComponent() {
             }
 
             val turnBudgetMs = minOf(aiLoopTurnTimeoutMs, remainingLoopMs).coerceAtLeast(1L)
+            // Live answer streaming (e.g. hands-free voice): only when a host listens for this Space. The gate
+            // forwards final-answer text only, after the same DLP/safety checks as the final response below.
+            val liveAnswerListener = LiveAnswerStreamHub.listenerFor(session.spaceId)
+            val streamingGate = liveAnswerListener?.let { hubListener ->
+                StreamingAnswerGate(responseValidator) { safeText -> hubListener.onSafeAnswerText(safeText) }
+            }
             var rawResponse: String?
             try {
                 rawResponse = TimeoutExecutor.executeWithTimeout(
@@ -1513,7 +1547,9 @@ open class AgenticFabric : SystemComponent() {
                         session = session,
                         userPrompt = promptForTurn,
                         preferredProviderName = effectivePreferredProvider,
-                        recordUserTurn = (turn == 1 && persistInitialUserTurn)
+                        recordUserTurn = (turn == 1 && persistInitialUserTurn),
+                        recordAssistantTurn = false,
+                        textDeltaListener = streamingGate
                     )
                 }
             } catch (e: ExecutionTimeoutException) {
@@ -1638,6 +1674,9 @@ open class AgenticFabric : SystemComponent() {
                 )
                 recordAuditLog("TASK_COMPLETED", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "task_completed", jsonResponse.filterValues { it != null }.mapValues { it.value as Any })
+                if (!rawResponse.isNullOrBlank()) {
+                    session.addMessage(ReveilaMessage.assistant(rawResponse, spaceId = session.spaceId))
+                }
                 val browserSnap = ToolActivityHub.getSnapshot().browser
                 val enrichedResponse = jsonResponse.toMutableMap()
                 if (!nonBrowserToolsUsedInLoop && (browserUsedInLoop || browserSnap.updatedAtMs > browserUpdatedBefore) && browserSnap.url.isNotBlank()) {
@@ -1660,18 +1699,27 @@ open class AgenticFabric : SystemComponent() {
             } else if (status.equals(Constants.AI_STATUS_INSUFFICIENT_CONTEXT, ignoreCase = true)) {
                 recordAuditLog("INSUFFICIENT_CONTEXT", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "insufficient_context", mapOf("reason" to reasoning))
+                if (!rawResponse.isNullOrBlank()) {
+                    session.addMessage(ReveilaMessage.assistant(rawResponse, spaceId = session.spaceId))
+                }
                 enforceSlidingWindow(session, effectivePreferredProvider)
                 sessionManager?.saveSession(session.sessionId, session)
                 return jsonResponse
             } else if (status.equals(Constants.AI_STATUS_ESCALATE, ignoreCase = true)) {
                 recordAuditLog("ESCALATED", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "escalated_hitl", mapOf("reason" to reasoning))
+                if (!rawResponse.isNullOrBlank()) {
+                    session.addMessage(ReveilaMessage.assistant(rawResponse, spaceId = session.spaceId))
+                }
                 enforceSlidingWindow(session, effectivePreferredProvider)
                 sessionManager?.saveSession(session.sessionId, session)
                 return jsonResponse
             } else if (status.equals(Constants.AI_STATUS_FAILED, ignoreCase = true)) {
                 recordAuditLog("TASK_FAILED", reasoning)
                 flightRecorder?.recordStep(dummyPlugin, "task_failed", mapOf("reason" to reasoning))
+                if (!rawResponse.isNullOrBlank()) {
+                    session.addMessage(ReveilaMessage.assistant(rawResponse, spaceId = session.spaceId))
+                }
                 enforceSlidingWindow(session, effectivePreferredProvider)
                 sessionManager?.saveSession(session.sessionId, session)
                 return jsonResponse
@@ -1902,7 +1950,8 @@ open class AgenticFabric : SystemComponent() {
         val isReadOnlyVaultInspection = pluginId.equals("knowledge_vault", ignoreCase = true) && run {
             val action = argsMap["action"]?.toString()?.trim()?.lowercase().orEmpty()
             action.isEmpty() || action in setOf(
-                "list_files", "list_folders", "search", "read_file", "read", "analyze_folder", "recent_changes", "stats"
+                "list_files", "list_folders", "search", "read_file", "read", "grep",
+                "search_document", "search_file", "find_in_file", "analyze_folder", "recent_changes", "stats"
             )
         }
         val iv = intentValidator
@@ -2411,6 +2460,30 @@ open class AgenticFabric : SystemComponent() {
      * Builds the Space-filtered chat history and Space summary for LLM prompt context.
      * Guarantees messages from unrelated Spaces are excluded before invoking any LLM.
      */
+    internal fun resolveRoutingPromptWithSessionContext(
+        session: AgentSession?,
+        currentPrompt: String
+    ): String {
+        if (session == null) return currentPrompt
+        val recent = try {
+            buildSpaceContextMessages(session, maxHistoryMessages = 4)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val lastUser = recent.lastOrNull {
+            it.role.toString().equals("user", ignoreCase = true) &&
+                !it.content.trim().equals(currentPrompt.trim(), ignoreCase = true)
+        }?.content
+        val lastAssistant = recent.lastOrNull {
+            it.role.toString().equals("assistant", ignoreCase = true)
+        }?.content
+        return TaskCapabilityRouter.buildContextAwareRoutingPrompt(
+            currentPrompt = currentPrompt,
+            recentUserPrompt = lastUser,
+            recentAssistantReply = lastAssistant
+        )
+    }
+
     internal fun buildSpaceContextMessages(session: AgentSession, maxHistoryMessages: Int): List<ReveilaMessage> {
         val targetSpaceId = AgentSession.normalizeSpaceId(session.spaceId)
         val priorSpaceMessages = sessionManager
@@ -2903,7 +2976,9 @@ open class AgenticFabric : SystemComponent() {
         session: AgentSession,
         userPrompt: String,
         preferredProviderName: String? = null,
-        recordUserTurn: Boolean = true
+        recordUserTurn: Boolean = true,
+        recordAssistantTurn: Boolean = true,
+        textDeltaListener: LlmTextDeltaListener? = null
     ): String {
         val worker = if (!preferredProviderName.isNullOrBlank()) {
             llmFactory?.getProvider(preferredProviderName) ?: llmFactory?.getActiveProvider()
@@ -3017,6 +3092,9 @@ open class AgenticFabric : SystemComponent() {
         if (!systemHome.isNullOrBlank()) {
             requestBuilder.addMetadata("system_home", systemHome)
         }
+        if (textDeltaListener != null) {
+            requestBuilder.addMetadata(LlmStreaming.TEXT_DELTA_LISTENER_KEY, textDeltaListener)
+        }
         requestBuilder.addMessage(ReveilaMessage.system(systemInstructions))
 
         if (isDebug) {
@@ -3078,10 +3156,11 @@ open class AgenticFabric : SystemComponent() {
                     }
                     if (isIntermediateToolCall) {
                         session.addMessage(ReveilaMessage.tool(response, spaceId = session.spaceId))
-                    } else {
+                        sessionManager?.saveSession(session.sessionId, session)
+                    } else if (recordAssistantTurn) {
                         session.addMessage(ReveilaMessage.assistant(response, spaceId = session.spaceId))
+                        sessionManager?.saveSession(session.sessionId, session)
                     }
-                    sessionManager?.saveSession(session.sessionId, session)
                 }
             } catch (e: Exception) {
                 logger.severe("Error recording response in chat memory: ${e.message}")
@@ -3106,5 +3185,47 @@ open class AgenticFabric : SystemComponent() {
             logger.warning("Knowledge Vault search failed: ${e.message}")
         }
         return "No relevant internal documents found."
+    }
+
+    /**
+     * When the user explicitly asks about their Knowledge Vault / local docs during on-device
+     * streaming and vector search returned no hits, provide either a compact dossier of indexed
+     * files or a truthful empty-vault status so the small on-device model never falsely claims
+     * it lacks access to the user's vault.
+     */
+    private fun resolveStreamingVaultContext(query: String, rawSnippets: String): String {
+        val noHits = rawSnippets.isBlank() ||
+            rawSnippets.trim().equals("No relevant internal documents found.", ignoreCase = true)
+        if (!noHits) return rawSnippets
+
+        val lower = query.lowercase()
+        val asksAboutVault = listOf(
+            "vault", "my doc", "my file", "my note", "the doc", "the file",
+            "local file", "reference doc", "indexed", "folder"
+        ).any { lower.contains(it) }
+        if (!asksAboutVault) return rawSnippets
+
+        return try {
+            val proxy = context?.getProxy("KnowledgeVault") ?: return rawSnippets
+            val docCount = (proxy.invoke("getDocumentCount", emptyArray()) as? Number)?.toInt() ?: 0
+            if (docCount <= 0) {
+                "Knowledge Vault Status: Connected, currently 0 indexed documents. " +
+                    "Inform the user truthfully that their Knowledge Vault is connected and currently empty, " +
+                    "and they can add or import documents in Settings → Knowledge Vault (or tap + to attach files). " +
+                    "Never claim you lack access to their vault."
+            } else {
+                val dossier = proxy.invoke(
+                    "buildFolderDossier",
+                    arrayOf<Any?>(emptyList<String>(), 3200, 800)
+                )?.toString().orEmpty()
+                if (dossier.isNotBlank() && !dossier.startsWith("No indexed files")) {
+                    dossier
+                } else {
+                    "Knowledge Vault Status: Connected with $docCount indexed document(s), but none matched the query."
+                }
+            }
+        } catch (_: Exception) {
+            rawSnippets
+        }
     }
 }

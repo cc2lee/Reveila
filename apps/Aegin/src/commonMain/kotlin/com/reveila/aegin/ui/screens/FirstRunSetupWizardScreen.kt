@@ -269,6 +269,9 @@ fun FirstRunSetupWizardScreen(
                 AeginBridge.invoke("LlmProviderFactory", "saveSettings", listOf("llm.json", payload))
                 AeginBridge.setStorageItem("selected_llm_mode", "cloud")
                 AeginBridge.setStorageItem("selected_llm_provider", verified.name)
+                if (vaultConfig.isWritable) {
+                    AeginBridge.setStorageItem("reveila_setup_completed", "true")
+                }
                 readyModelName = verified.name
                 readyModelType = "Cloud"
                 quickApiKey = ""

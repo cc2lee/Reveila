@@ -65,7 +65,8 @@ class ReveilaToolCoordinator(
     private val tenantIdProvider: () -> String = { AgentInstruction.DEFAULT_TENANT_ID },
     private val auditLogger: (action: String, details: String) -> Unit = { _, _ -> },
     private val httpEngineProvider: () -> PlatformHttpEngine = { PlatformHttpEngine() },
-    private val governancePolicyProvider: () -> GovernancePolicy = { GovernancePolicy.defaultPolicy() }
+    private val governancePolicyProvider: () -> GovernancePolicy = { GovernancePolicy.defaultPolicy() },
+    private val initialAiDocsRoot: String? = null
 ) {
     data class PendingToolExecution(
         val view: PendingToolAuthorizationView,
@@ -128,13 +129,87 @@ class ReveilaToolCoordinator(
     val workflowPlanStore: WorkflowPlanStore = WorkflowPlanStore(systemHome)
     val userProfileStore: UserProfileStore = UserProfileStore(systemHome)
 
+    private var activeAiDocsRoot: String = ""
+    private var activeVaultRoot: String = fs.resolve(systemHome, "vault")
+
     init {
+        activeAiDocsRoot = loadPersistedAiDocsRoot()
+            .ifBlank { initialAiDocsRoot?.trim().orEmpty() }
+            .ifBlank { defaultAiDocsRoot() }
+        try {
+            if (!fs.exists(activeAiDocsRoot)) fs.createDirectories(activeAiDocsRoot)
+        } catch (_: Exception) {
+        }
         // Clear any unfinished transient activities left over from a previous process / reinstall
         // while preserving persistent vault credentials, user profile, instructions, and scheduled tasks.
         workflowPlanStore.clearStaleActivePlans()
         ToolActivityHub.clearWorkflowRun()
         ToolActivityHub.setPendingAuthorization(null)
         ToolActivityHub.clearInferenceStep()
+    }
+
+    fun defaultAiDocsRoot(): String =
+        fs.resolve(systemHome, com.reveila.system.Constants.DEFAULT_AI_GENERATED_DOCS_DIR_NAME)
+
+    private fun resolveAiDocsConfigPath(): String {
+        val configsDir = fs.resolve(systemHome, "configs")
+        try {
+            if (!fs.exists(configsDir)) fs.createDirectories(configsDir)
+        } catch (_: Exception) {
+        }
+        return fs.resolve(configsDir, "ai-docs.json")
+    }
+
+    private fun loadPersistedAiDocsRoot(): String {
+        return try {
+            val cfgPath = resolveAiDocsConfigPath()
+            if (!fs.exists(cfgPath)) return ""
+            val map = JsonUtil.parseJsonStringToMap(fs.readText(cfgPath))
+            (map["aiDocsRoot"] as? String)?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun getAiDocsRoot(): String = lock.withLock {
+        activeAiDocsRoot.ifBlank { defaultAiDocsRoot() }
+    }
+
+    fun setAiDocsRoot(rawPath: String): String {
+        val cleaned = rawPath.trim().ifBlank { defaultAiDocsRoot() }
+        val normalized = fs.normalize(cleaned)
+        try {
+            if (!fs.exists(normalized)) fs.createDirectories(normalized)
+        } catch (_: Exception) {
+        }
+        lock.withLock {
+            activeAiDocsRoot = normalized
+        }
+        try {
+            val cfgPath = resolveAiDocsConfigPath()
+            fs.writeText(
+                cfgPath,
+                JsonUtil.toPrettyJsonString(mapOf("aiDocsRoot" to normalized)),
+                append = false
+            )
+            auditLogger("AI_DOCS_PATH_UPDATED", "Updated AI Generated Docs root: '$normalized'")
+        } catch (_: Exception) {
+        }
+        return normalized
+    }
+
+    fun getActiveVaultRoot(): String = lock.withLock {
+        activeVaultRoot.ifBlank { fs.resolve(systemHome, "vault") }
+    }
+
+    fun setActiveVaultRoot(rawPath: String): String {
+        val cleaned = rawPath.trim()
+        if (cleaned.isBlank()) return getActiveVaultRoot()
+        val normalized = fs.normalize(cleaned)
+        lock.withLock {
+            activeVaultRoot = normalized
+        }
+        return normalized
     }
 
     fun recordPausedBrowserContinuation(continuation: PausedBrowserContinuation) {
@@ -282,12 +357,15 @@ class ReveilaToolCoordinator(
     )
     val knowledgeVaultTool = KnowledgeVaultTool(knowledgeVaultProvider)
     val vaultDocumentTool = VaultDocumentTool(
-        vaultRootProvider = { fs.resolve(systemHome, "vault") },
-        extraAllowedRootsProvider = { knowledgeVaultProvider()?.getSearchScope().orEmpty() }
+        aiDocsRootProvider = { getAiDocsRoot() },
+        // Reference Library (Knowledge Vault) is strictly read-only to AI;
+        // AI writes/deletes are sandboxed exclusively to AI Memory (aiDocsRoot).
+        extraAllowedRootsProvider = { emptyList() }
     )
     val dataAnalyzerTool = DataAnalyzerTool(
-        vaultRootProvider = { fs.resolve(systemHome, "vault") },
-        extraAllowedRootsProvider = { knowledgeVaultProvider()?.getSearchScope().orEmpty() }
+        vaultRootProvider = { getActiveVaultRoot() },
+        extraAllowedRootsProvider = { knowledgeVaultProvider()?.getSearchScope().orEmpty() },
+        aiDocsRootProvider = { getAiDocsRoot() }
     )
     val httpClientTool = HttpClientTool(
         secretManagerProvider = secretManagerProvider,
@@ -411,7 +489,8 @@ class ReveilaToolCoordinator(
         return when (clean) {
             "browser", "web", "virtualbrowser", "web_browser" -> "virtual_browser"
             "knowledge", "knowledgevault", "vault_files", "folder_analysis", "documents" -> "knowledge_vault"
-            "save_document", "vault_save", "save_file", "write_document", "save_to_vault" -> "vault_save_document"
+            "save_document", "vault_save", "save_file", "write_document", "save_to_vault",
+            "ai_docs", "ai_generated_docs", "ai_memory", "read_ai_doc", "save_ai_doc", "memory_docs" -> "vault_save_document"
             "http", "rest", "api", "api_client", "fetch", "http_request", "rest_client" -> "http_client"
             "csv", "spreadsheet", "table", "data_analysis", "analyze_csv", "analyze_spreadsheet", "tabular" -> "data_analyzer"
             "mcp_connector", "connect_mcp", "register_tool", "dynamic_tool", "openapi_connector", "mcp_client" -> "tool_connector"
@@ -601,7 +680,9 @@ class ReveilaToolCoordinator(
             "analyze image", "transcribe audio", "analyze video", "convert to speech", "text to speech",
             "in parallel", "parallel tasks", "at the same time", "simultaneously", "background tasks",
             "analyze spreadsheet", "spreadsheet", "rest api", "api endpoint", "http request",
-            "call api", "webhook", "csv", "tsv", "connect mcp", "mcp server", "register tool"
+            "call api", "webhook", "csv", "tsv", "connect mcp", "mcp server", "register tool",
+            "apply for a job", "job application", "apply online", "my resume", "personal info",
+            "ai generated docs", "ai docs", "save document", "save to ai"
         )
         if (toolKeywords.any { lower.contains(it) }) return true
         val vault = knowledgeVaultProvider()
@@ -837,7 +918,19 @@ class ReveilaToolCoordinator(
             throw SecurityException("APPROVAL_REQUIRED|$requestId|$reason")
         }
 
-        return executeToolInternal(tool, toolName, action, args, traceId)
+        val effectiveArgs = if (toolName == "knowledge_vault" && !args.containsKey("_modelClass")) {
+            val provLower = preferredProviderName.orEmpty().lowercase()
+            val isLocalProvider = provLower.contains("local") ||
+                provLower.contains("gguf") ||
+                provLower.contains("llama") ||
+                provLower.contains("ollama") ||
+                provLower.contains("on-device")
+            args + ("_modelClass" to if (isLocalProvider) "local" else "cloud")
+        } else {
+            args
+        }
+
+        return executeToolInternal(tool, toolName, action, effectiveArgs, traceId)
     }
 
     private fun executeToolInternal(
@@ -1386,6 +1479,13 @@ class ReveilaToolCoordinator(
             args.containsKey("value") -> "save_field"
             else -> "get_profile"
         }
+        "vault_save_document" -> when {
+            args.containsKey("files") -> "save_batch"
+            args.containsKey("content") && (args.containsKey("filename") || args.containsKey("path")) -> "save"
+            args.containsKey("query") || args.containsKey("q") -> "search"
+            args.containsKey("filename") || args.containsKey("path") -> "read"
+            else -> "list"
+        }
         else -> "status"
     }
 
@@ -1574,7 +1674,23 @@ class ReveilaToolCoordinator(
                 "folder" to mapOf("type" to "string"),
                 "path" to mapOf("type" to "string"),
                 "query" to mapOf("type" to "string"),
-                "maxChars" to mapOf("type" to "integer")
+                "offset" to mapOf("type" to "integer"),
+                "maxChars" to mapOf("type" to "integer"),
+                "maxMatches" to mapOf("type" to "integer"),
+                "contextLines" to mapOf("type" to "integer")
+            )
+            "vault_save_document" -> mapOf(
+                "action" to mapOf("type" to "string"),
+                "filename" to mapOf("type" to "string"),
+                "path" to mapOf("type" to "string"),
+                "content" to mapOf("type" to "string"),
+                "subfolder" to mapOf("type" to "string"),
+                "targetDir" to mapOf("type" to "string"),
+                "overwrite" to mapOf("type" to "boolean"),
+                "files" to mapOf("type" to "array"),
+                "query" to mapOf("type" to "string"),
+                "maxChars" to mapOf("type" to "integer"),
+                "limit" to mapOf("type" to "integer")
             )
             "resumable_download" -> mapOf(
                 "action" to mapOf("type" to "string"),

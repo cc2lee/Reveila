@@ -110,6 +110,19 @@ class TaskCapabilityRouterTest {
     }
 
     @Test
+    fun testSimpleConversationalPromptRoutesLocallyWithoutDeepAnalysisAlert() {
+        val assessment = TaskCapabilityRouter.assessTask(
+            intent = "auto",
+            prompt = "are you AI?",
+            executionTarget = "auto"
+        )
+        assertEquals(TaskRoutingCategory.LOCAL_TEXT_TRANSFORM, assessment.category)
+        assertTrue(assessment.localCapable)
+        assertFalse(assessment.routeToCloud)
+        assertEquals("CONVERSATIONAL_FAST_PATH", assessment.routingStage)
+    }
+
+    @Test
     fun testSafetyRuleDefaultsUnknownCategoryToCloudDeepReasoning() {
         val fallback = TaskRoutingCategory.fromRawOrSafeDefault("UNKNOWN_HALLUCINATED_CATEGORY")
         assertEquals(TaskRoutingCategory.CLOUD_DEEP_REASONING, fallback)
@@ -663,5 +676,33 @@ class TaskCapabilityRouterTest {
 
         val assessmentJson = factory.assessPromptForProviderJson("Summarize this paragraph for me", "DeepSeek")
         assertTrue(assessmentJson.contains("\"isCapable\":true") || assessmentJson.contains("\"isCapable\": true"))
+    }
+
+    @Test
+    fun testShortFollowUpAffirmationRetainsPriorLiveRetrievalContext() {
+        val enriched = TaskCapabilityRouter.buildContextAwareRoutingPrompt(
+            currentPrompt = "yes",
+            recentUserPrompt = "What's the weather in Montgomery today?",
+            recentAssistantReply = "Clear and dry all day. Want the hourly breakdown or a multi-day outlook?"
+        )
+        assertTrue(enriched.contains("[Follow-up context]"))
+
+        val assessment = TaskCapabilityRouter.assessTask(
+            intent = "auto",
+            prompt = enriched,
+            executionTarget = "auto",
+            allowLocalSlm = false
+        )
+        assertEquals(TaskRoutingCategory.CLOUD_LIVE_RETRIEVAL, assessment.category)
+        assertTrue(assessment.routeToCloud)
+        assertTrue(assessment.requiresLiveInternet)
+
+        // Unrelated full prompts must NOT inherit the previous turn's live-web classification
+        val unrelated = TaskCapabilityRouter.buildContextAwareRoutingPrompt(
+            currentPrompt = "Write a haiku about a quiet pine forest in winter",
+            recentUserPrompt = "What's the weather in Montgomery today?",
+            recentAssistantReply = "Want the hourly breakdown or a multi-day outlook?"
+        )
+        assertEquals("Write a haiku about a quiet pine forest in winter", unrelated)
     }
 }
