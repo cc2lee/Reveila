@@ -62,6 +62,15 @@ val stageAndroidSlimAssets by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/assets/androidMain/reveila"))
 }
 
+// Wake-word model files are shared with Android (androidMain/assets/kws) and packaged as desktop resources.
+val stageDesktopKwsAssets by tasks.registering(Sync::class) {
+    group = "reveila-packaging"
+    description = "Copies the Sherpa keyword-spotter model files into Desktop resources/kws."
+    from("src/androidMain/assets/kws")
+    into(layout.buildDirectory.dir("generated/resources/desktopMain/kws"))
+}
+tasks.matching { it.name == "desktopProcessResources" }.configureEach { dependsOn(stageDesktopKwsAssets) }
+
 val stageDesktopSlimResources by tasks.registering(Sync::class) {
     group = "reveila-packaging"
     description = "Stages the stripped system-home into Desktop resources/reveila."
@@ -151,6 +160,8 @@ kotlin {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.kotlinx.coroutines.swing)
+                // On-device keyword spotter + Silero VAD (official sherpa-onnx 1.13.8 JVM API and Windows x64 natives)
+                implementation(files("libs/sherpa-onnx-jvm-1.13.8.jar", "libs/sherpa-onnx-native-lib-win-x64-1.13.8.jar"))
                 // Consumes the bytecode-sliced Reveila Core JAR instead of the full capability suite
                 implementation(files(tasks.named("sliceCapabilityJars")))
             }

@@ -173,7 +173,7 @@ class UtteranceEndpointer(
     }
 }
 
-private val WAKE_GREETINGS = setOf("hey", "hi", "ok", "okay", "hello", "yo")
+private val WAKE_GREETINGS = setOf("hey", "hi", "ok", "okay", "hello", "yo", "listen")
 
 private val COMMON_UTTERANCE_STARTERS = setOf(
     "what", "whats", "what's", "how", "who", "whos", "when", "where", "why", "which", "can", "could", "would",
@@ -202,6 +202,12 @@ fun resolveWakeConfirmedPrompt(transcript: String): String {
         // "Hey <misheard wake word> ..." (e.g. "hey 80", "hi Hagen what's the weather"): drop the greeting and
         // resolve the rest the same way, so the misheard wake word is never sent as the request.
         return resolveWakeConfirmedPrompt(words.drop(1).joinToString(" ").trimStart(',', '.', ' '))
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+    if (firstWord in AEGIN_CONTEXTUAL_ALIASES && words.size >= 2) {
+        // The keyword spotter already confirmed the wake word, so a leading "agent"/"asian"/... is just how the
+        // recognizer spelled "Aegin" (the greeting before it was dropped above or fell outside the audio).
+        return words.drop(1).joinToString(" ").trimStart(',', '.', ':', ';', '-', ' ')
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
     if (words.size == 1) {

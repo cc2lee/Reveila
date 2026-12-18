@@ -2,24 +2,123 @@ package com.reveila.aegin.voice
 
 import com.reveila.voice.*
 
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 
+/**
+ * Desktop voice. Windows has the full hands-free feature set through the built-in System.Speech engines (offline,
+ * no downloads): persistent TTS with a sentence queue, session-long microphone capture with pre-roll, the shared
+ * utterance endpointer and wake-word/alias logic from reveila/ext, and local dictation transcription. macOS and
+ * Linux currently provide text-to-speech only.
+ *
+ * Not available on desktop yet: on-device keyword spotter, neural VAD, and voice barge-in (no echo cancellation —
+ * use the Interrupt & Speak button).
+ */
 actual object PlatformVoiceController {
     private val osNameLower: String = System.getProperty("os.name").orEmpty().lowercase()
     private val isWindows: Boolean = osNameLower.contains("win")
     private val isMac: Boolean = osNameLower.contains("mac")
 
-    actual val isVoiceInputSupported: Boolean = false
+    private val micAvailable: Boolean by lazy { isWindows && MicrophonePcmSource.isAvailable() }
+
+    actual val isVoiceInputSupported: Boolean get() = micAvailable
     actual val isTtsSupported: Boolean = isWindows || isMac || osNameLower.contains("nux")
     actual val isWhisperLocalAvailable: Boolean = false
-    actual val isOsSpeechRecognizerAvailable: Boolean = false
+    actual val isOsSpeechRecognizerAvailable: Boolean get() = micAvailable
     actual val isVoiceBargeInSupported: Boolean = false
-    actual val isWakeWordKwsAvailable: Boolean = false
+    /** On-device keyword spotter (Windows x64): wake word gates listening without transcribing side conversations. */
+    actual val isWakeWordKwsAvailable: Boolean get() = isWindows && DesktopWakeWordSpotter.isAvailable
+    /** No echo cancellation on desktop yet, so the wake word cannot interrupt speech (use Interrupt & Speak). */
+    actual val isWakeWordInterruptSupported: Boolean = false
 
-    @Volatile
-    private var activeTtsProcess: Process? = null
+    private val recognizer = WindowsSpeechRecognizerHelper()
+    private val synth = WindowsSpeechSynthHelper()
+    private val ui: (() -> Unit) -> Unit = { SwingUtilities.invokeLater(it) }
+
+    // ------------------------------------------------------------------ text-to-speech (sentence queue)
+
+    private class TtsItem(val gen: Long, val text: String)
+
     private val ttsGen = AtomicLong(0L)
+    private val ttsQueue = LinkedBlockingQueue<TtsItem>()
+    private val ttsPending = AtomicInteger(0)
+    @Volatile private var ttsDoneCb: (() -> Unit)? = null
+    @Volatile private var activeTtsProcess: Process? = null
+    private val ttsWorkerStarted = AtomicBoolean(false)
+    private val ttsIds = AtomicLong(0L)
+
+    private fun ensureTtsWorker() {
+        if (!ttsWorkerStarted.compareAndSet(false, true)) return
+        thread(isDaemon = true, name = "aegin-desktop-tts") {
+            while (true) {
+                val item = ttsQueue.take()
+                if (item.gen == ttsGen.get()) speakBlocking(item)
+                val left = ttsPending.decrementAndGet()
+                if (left <= 0 && item.gen == ttsGen.get()) {
+                    val cb = ttsDoneCb
+                    ttsDoneCb = null
+                    if (cb != null) ui { cb() }
+                }
+            }
+        }
+    }
+
+    private fun speakBlocking(item: TtsItem) {
+        runCatching {
+            if (isWindows) {
+                synth.speak(ttsIds.incrementAndGet(), item.text)
+            } else {
+                val cmd = if (isMac) listOf("say") else listOf("spd-say", "-w")
+                val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                activeTtsProcess = p
+                if (item.gen != ttsGen.get()) {
+                    p.destroyForcibly()
+                    return
+                }
+                p.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(item.text) }
+                p.waitFor()
+                activeTtsProcess = null
+            }
+        }
+    }
+
+    private fun enqueueSpeech(text: String, flush: Boolean, onAllDone: () -> Unit) {
+        if (flush) stopSpeaking()
+        val spoken = SpeechTextSanitizer.sanitize(text).take(4000)
+        if (spoken.isBlank()) {
+            if (ttsPending.get() <= 0) onAllDone() else ttsDoneCb = onAllDone
+            return
+        }
+        ensureTtsWorker()
+        ttsDoneCb = onAllDone
+        ttsPending.incrementAndGet()
+        ttsQueue.put(TtsItem(ttsGen.get(), spoken))
+    }
+
+    actual fun speak(text: String, onDone: () -> Unit) = enqueueSpeech(text, flush = true, onAllDone = onDone)
+
+    actual fun speakQueued(text: String, onAllDone: () -> Unit) = enqueueSpeech(text, flush = false, onAllDone = onAllDone)
+
+    actual fun stopSpeaking() {
+        ttsGen.incrementAndGet()
+        ttsDoneCb = null
+        val dropped = ArrayList<TtsItem>()
+        ttsQueue.drainTo(dropped)
+        repeat(dropped.size) { ttsPending.decrementAndGet() }
+        activeTtsProcess?.let { runCatching { it.destroyForcibly() } }
+        activeTtsProcess = null
+        if (isWindows) synth.stop()
+    }
+
+    // ------------------------------------------------------------------ push-to-talk / classic listening
+
+    @Volatile private var oneShotStop = false
+    private val oneShotSession = AtomicLong(0L)
 
     actual fun startListening(
         mode: VoiceCaptureMode,
@@ -33,93 +132,154 @@ actual object PlatformVoiceController {
         onRmsLevel: (Float) -> Unit,
         onStatusUpdate: (String) -> Unit
     ) {
-        onError("Voice input is not yet enabled on Desktop.")
-    }
-
-    actual fun stopListening() {}
-    actual fun cancelListening() {}
-
-    actual fun speak(text: String, onDone: () -> Unit) {
-        stopSpeaking()
-        val spoken = sanitizeForSpeech(text)
-        if (spoken.isBlank()) {
-            onDone()
+        if (!micAvailable) {
+            onError("No microphone or speech recognizer is available on this computer.")
             return
         }
-        val gen = ttsGen.incrementAndGet()
-        thread(isDaemon = true, name = "aegin-desktop-tts-$gen") {
-            var process: Process? = null
+        val s = oneShotSession.incrementAndGet()
+        oneShotStop = false
+        recognizer.warmUp()
+        thread(isDaemon = true, name = "aegin-desktop-ptt") {
+            var source: PcmSource? = null
             try {
-                val cmd = when {
-                    isWindows -> listOf(
-                        "powershell",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        "\$t = [Console]::In.ReadToEnd(); Add-Type -AssemblyName System.Speech; \$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \$s.Speak(\$t)"
-                    )
-                    isMac -> listOf("say")
-                    else -> listOf("spd-say", "-w")
+                source = MicrophonePcmSource()
+                ui { if (oneShotSession.get() == s) onStatusUpdate(if (autoStopOnSilence) "Listening…" else "Listening • speak now (tap ■ to send)") }
+                val vad = if (autoStopOnSilence) RmsSilenceVad() else null
+                val frame = ShortArray(320)
+                val chunks = ArrayList<FloatArray>()
+                var timedOut = false
+                val limit = 16_000L * 60
+                var count = 0L
+                while (oneShotSession.get() == s && !oneShotStop && count < limit) {
+                    val n = source.read(frame)
+                    if (n <= 0) break
+                    val f = FloatArray(n) { frame[it] / 32768f }
+                    chunks.add(f)
+                    count += n
+                    var sq = 0.0
+                    for (v in f) sq += (v * v).toDouble()
+                    val rms = kotlin.math.sqrt(sq / n).toFloat()
+                    ui { if (oneShotSession.get() == s) onRmsLevel((rms * 5f).coerceIn(0f, 1f)) }
+                    if (vad != null) {
+                        when (vad.feed(rms, n * 1000L / 16_000L)) {
+                            VadDecision.END_OF_SPEECH -> break
+                            VadDecision.NO_SPEECH_TIMEOUT -> { timedOut = true; break }
+                            VadDecision.CONTINUE -> {}
+                        }
+                    }
                 }
-                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-                process = pb.start()
-                if (ttsGen.get() != gen) {
-                    runCatching { process.destroyForcibly() }
+                source.close()
+                source = null
+                if (oneShotSession.get() != s) return@thread
+                if (timedOut || count < 3_200) {
+                    ui {
+                        if (oneShotSession.get() == s) {
+                            onRmsLevel(0f)
+                            if (autoStopOnSilence) onNoSpeechTimeout() else onError("Recording was too short. Please speak and tap Stop.")
+                        }
+                    }
                     return@thread
                 }
-                activeTtsProcess = process
-                process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    writer.write(spoken)
-                    writer.flush()
+                ui { if (oneShotSession.get() == s) { onRmsLevel(0f); onStatusUpdate("Transcribing…") } }
+                val pcm = FloatArray(chunks.sumOf { it.size }).also { out ->
+                    var o = 0
+                    for (c in chunks) { c.copyInto(out, o); o += c.size }
                 }
-                process.waitFor()
-            } catch (_: Exception) {
-                // Best-effort OS TTS; fall through to onDone()
+                val wav = File.createTempFile("aegin_ptt_", ".wav")
+                val text = try {
+                    writePcm16Wav(wav, pcm)
+                    recognizer.transcribe(wav)
+                } finally {
+                    wav.delete()
+                }
+                ui {
+                    if (oneShotSession.get() != s) return@ui
+                    when {
+                        text == null -> onError("Speech recognition is unavailable on this computer.")
+                        text.isBlank() && autoStopOnSilence -> onNoSpeechTimeout()
+                        text.isBlank() -> onError("No speech recognized.")
+                        else -> onFinal(formatSpoken(text))
+                    }
+                }
+            } catch (t: Throwable) {
+                ui { if (oneShotSession.get() == s) onError("Microphone error: ${t.message}") }
             } finally {
-                if (activeTtsProcess === process) {
-                    activeTtsProcess = null
-                }
-                if (ttsGen.get() == gen) {
-                    onDone()
-                }
+                runCatching { source?.close() }
             }
         }
     }
 
-    actual fun speakQueued(text: String, onAllDone: () -> Unit) {
-        speak(text, onAllDone)
+    private fun formatSpoken(raw: String): String {
+        val t = stripNonSpeechTranscriptArtifacts(raw).trim()
+        if (t.isEmpty()) return t
+        val cap = t.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        return if (cap.last() in ".?!") cap else "$cap."
     }
 
-    actual fun stopSpeaking() {
-        ttsGen.incrementAndGet()
-        val proc = activeTtsProcess
-        activeTtsProcess = null
-        if (proc != null) {
-            runCatching { proc.destroyForcibly() }
+    actual fun stopListening() {
+        oneShotStop = true
+    }
+
+    actual fun cancelListening() {
+        oneShotSession.incrementAndGet()
+        oneShotStop = true
+    }
+
+    // ------------------------------------------------------------------ hands-free session
+
+    actual fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit) {
+        if (active && isWindows) {
+            recognizer.warmUp()
+            synth.warmUp()
+            if (DesktopWakeWordSpotter.isAvailable) thread(isDaemon = true, name = "aegin-kws-warmup") { DesktopWakeWordSpotter.ensureLoaded() }
         }
+        if (!active) continuous?.stop()
     }
 
-    actual fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit) {}
     actual fun startBargeInMonitor(
         requireWakeWord: Boolean,
         onBargeInDetected: () -> Unit,
         onWakeWordDetected: (String) -> Unit,
         onRmsLevel: (Float) -> Unit
     ) {}
+
     actual fun stopBargeInMonitor() {}
 
-    private fun sanitizeForSpeech(raw: String): String {
-        return SpeechTextSanitizer.sanitize(raw).take(4000)
+    @Volatile private var continuous: DesktopContinuousCapture? = null
+
+    actual fun isContinuousListeningSupported(mode: ContinuousListenMode): Boolean = micAvailable
+
+    actual fun startContinuousListening(mode: ContinuousListenMode, listener: ContinuousListeningListener) {
+        // The mic is shared with push-to-talk; stop any one-shot recording first.
+        oneShotSession.incrementAndGet()
+        oneShotStop = true
+        val engine = continuous ?: DesktopContinuousCapture(
+            sourceFactory = { MicrophonePcmSource() },
+            transcribe = { wav -> recognizer.transcribe(wav) },
+            dispatch = ui,
+            useWakeSpotter = { true },
+            neuralVadEnabled = { neuralVadOn }
+        ).also { continuous = it }
+        engine.start(mode, listener)
     }
 
-    actual fun isContinuousListeningSupported(mode: com.reveila.voice.ContinuousListenMode): Boolean = false
-    actual fun startContinuousListening(mode: com.reveila.voice.ContinuousListenMode, listener: com.reveila.voice.ContinuousListeningListener) {}
-    actual fun stopContinuousListening() {}
-    actual val isNeuralVadSupported: Boolean = false
-    actual fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit) {
-        onDone(false, "Neural voice detection is not available on this platform yet.")
+    actual fun stopContinuousListening() {
+        // No echo cancellation on desktop: the microphone is closed while Aegin speaks or thinks.
+        continuous?.stop()
     }
-    actual fun setNeuralVadEnabled(enabled: Boolean) {}
+
+    @Volatile private var neuralVadOn = false
+
+    actual val isNeuralVadSupported: Boolean get() = isWindows && DesktopWakeWordSpotter.isAvailable
+
+    actual fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit) {
+        thread(isDaemon = true, name = "aegin-vad-prepare") {
+            val (ok, err) = DesktopSileroVad.ensureModel { s -> ui { onStatus(s) } }
+            ui { onDone(ok, err) }
+        }
+    }
+
+    actual fun setNeuralVadEnabled(enabled: Boolean) {
+        neuralVadOn = enabled
+    }
 }

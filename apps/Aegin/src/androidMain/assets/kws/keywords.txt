@@ -32,3 +32,15 @@
 ▁HE Y ▁A E G I :2.0 #0.18 @Hey_Aegi
 ▁HE Y ▁A G I :2.0 #0.18 @Hey_Aegi
 ▁HE Y ▁A G G I E :2.0 #0.18 @Hey_Aegi
+▁HE Y ▁A G ENT :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A G ING :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A E GE AN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁AS IAN :2.0 #0.18 @Hey_Aegin
+▁O K ▁A G ENT :2.0 #0.18 @Hey_Aegin
+▁O K ▁A G ING :2.0 #0.18 @Hey_Aegin
+▁O K ▁A E GE AN :2.0 #0.18 @Hey_Aegin
+▁O K ▁AS IAN :2.0 #0.18 @Hey_Aegin
+▁LI S T EN ▁A G ENT :2.0 #0.18 @Hey_Aegin
+▁LI S T EN ▁A G ING :2.0 #0.18 @Hey_Aegin
+▁LI S T EN ▁A E GE AN :2.0 #0.18 @Hey_Aegin
+▁LI S T EN ▁AS IAN :2.0 #0.18 @Hey_Aegin

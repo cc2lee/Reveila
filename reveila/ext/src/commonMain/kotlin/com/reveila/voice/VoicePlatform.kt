@@ -24,6 +24,9 @@ interface VoicePlatform {
     val isVoiceBargeInSupported: Boolean
     val isWakeWordKwsAvailable: Boolean
 
+    /** The wake word can interrupt the assistant while it is speaking (needs a keyword spotter AND echo handling). */
+    val isWakeWordInterruptSupported: Boolean get() = isWakeWordKwsAvailable
+
     fun startListening(
         mode: VoiceCaptureMode = VoiceCaptureMode.WHISPER_LOCAL_PCM,
         autoStopOnSilence: Boolean = false,

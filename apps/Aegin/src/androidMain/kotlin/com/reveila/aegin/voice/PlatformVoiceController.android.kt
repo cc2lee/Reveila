@@ -128,6 +128,7 @@ actual object PlatformVoiceController {
             }
         ).also { continuousCapture = it }
 
+    actual val isWakeWordInterruptSupported: Boolean get() = isWakeWordKwsAvailable
     actual val isNeuralVadSupported: Boolean = true
 
     actual fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit) {
@@ -582,6 +583,9 @@ actual object PlatformVoiceController {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(com.reveila.voice.VoiceVocabulary.biasingTerms))
+                }
                 if (autoStopOnSilence) {
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)

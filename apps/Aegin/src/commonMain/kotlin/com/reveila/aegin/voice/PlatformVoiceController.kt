@@ -57,6 +57,8 @@ expect object PlatformVoiceController {
     fun startContinuousListening(mode: com.reveila.voice.ContinuousListenMode, listener: com.reveila.voice.ContinuousListeningListener)
     fun stopContinuousListening()
 
+    /** Wake word can interrupt speech (keyword spotter + echo handling). Android yes; desktop not yet. */
+    val isWakeWordInterruptSupported: Boolean
     val isNeuralVadSupported: Boolean
     fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit)
     fun setNeuralVadEnabled(enabled: Boolean)

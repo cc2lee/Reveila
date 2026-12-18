@@ -74,7 +74,8 @@ Java_com_reveila_aegin_voice_WhisperJniBridge_nativeTranscribePcm(
         JNIEnv * env,
         jobject /* thiz */,
         jfloatArray jSamples,
-        jint numThreads) {
+        jint numThreads,
+        jstring jInitialPrompt) {
     if (!jSamples) return env->NewStringUTF("");
     jsize len = env->GetArrayLength(jSamples);
     if (len <= 0) return env->NewStringUTF("");
@@ -99,6 +100,20 @@ Java_com_reveila_aegin_voice_WhisperJniBridge_nativeTranscribePcm(
     wparams.no_context       = true;
     wparams.single_segment   = false;
     wparams.suppress_blank   = true;
+
+    // Vocabulary bias: an initial prompt that spells proper nouns (e.g. "Aegin", "Reveila") makes the decoder
+    // prefer those spellings. The std::string must outlive whisper_full().
+    std::string initialPrompt;
+    if (jInitialPrompt != nullptr) {
+        const char * chars = env->GetStringUTFChars(jInitialPrompt, nullptr);
+        if (chars != nullptr) {
+            initialPrompt = chars;
+            env->ReleaseStringUTFChars(jInitialPrompt, chars);
+        }
+    }
+    if (!initialPrompt.empty()) {
+        wparams.initial_prompt = initialPrompt.c_str();
+    }
 
     int rc = whisper_full(g_whisper_ctx, wparams, pcm.data(), static_cast<int>(pcm.size()));
     if (rc != 0) {

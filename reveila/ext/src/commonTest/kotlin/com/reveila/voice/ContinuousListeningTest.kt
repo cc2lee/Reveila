@@ -74,6 +74,10 @@ class ContinuousListeningTest {
         assertEquals("", resolveWakeConfirmedPrompt(""))
         // Greeting + misheard wake word, alone or before a request.
         assertEquals("", resolveWakeConfirmedPrompt("hey 80"))
+        // Contextual aliases the recognizer uses for "Aegin".
+        assertEquals("Set a timer", resolveWakeConfirmedPrompt("Asian set a timer"))
+        assertEquals("Set a timer", resolveWakeConfirmedPrompt("listen agent, set a timer"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("Aegean what time is it"))
         // Alternate pronunciations: AY-jen / AY-gen.
         assertEquals("Set a timer", resolveWakeConfirmedPrompt("Aejen set a timer"))
         assertEquals("Set a timer", resolveWakeConfirmedPrompt("aegen, set a timer"))

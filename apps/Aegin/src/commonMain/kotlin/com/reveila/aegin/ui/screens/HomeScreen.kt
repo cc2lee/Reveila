@@ -2983,7 +2983,9 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(messages, key = { it.id }) { msg ->
+            items(messages, key = { it.id }) { rawMsg ->
+                // Raw text keeps the model's self-assessed confidence (used by governance); users see it stripped.
+                val msg = remember(rawMsg) { rawMsg.forDisplay() }
                 val isUser = msg.sender == "user"
                 val isSystem = msg.sender == "system"
                 val isSummary = msg.sender == "summary"
@@ -5101,4 +5103,12 @@ internal fun HomeFloatingComposerBar(
             }
         }
     }
+}
+
+/** Display copy of a chat message with the model's internal confidence line removed (stored text is untouched). */
+internal fun ChatMessage.forDisplay(): ChatMessage {
+    if (sender != "agent") return this
+    val shown = com.reveila.aegin.bridge.stripModelConfidenceForDisplay(text)
+    val shownFull = fullTaskResultText?.let { com.reveila.aegin.bridge.stripModelConfidenceForDisplay(it) }
+    return if (shown == text && shownFull == fullTaskResultText) this else copy(text = shown, fullTaskResultText = shownFull)
 }

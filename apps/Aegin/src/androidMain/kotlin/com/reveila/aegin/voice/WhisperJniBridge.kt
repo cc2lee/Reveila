@@ -30,7 +30,7 @@ object WhisperJniBridge {
     private external fun nativeLoadModel(modelPath: String): Boolean
     private external fun nativeIsLoaded(): Boolean
     private external fun nativeReleaseModel()
-    private external fun nativeTranscribePcm(samples: FloatArray, numThreads: Int): String
+    private external fun nativeTranscribePcm(samples: FloatArray, numThreads: Int, initialPrompt: String): String
 
     fun resolveModelFile(context: Context): File {
         val dir = File(context.noBackupFilesDir, "models/whisper")
@@ -151,7 +151,7 @@ object WhisperJniBridge {
         }
 
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-        val raw = nativeTranscribePcm(processed, threads).trim()
+        val raw = nativeTranscribePcm(processed, threads, com.reveila.voice.VoiceVocabulary.WHISPER_INITIAL_PROMPT).trim()
         Log.i("WhisperJni", "Transcribed ${samples.size} samples (${samples.size / 16000f}s) peak=$peak rms=$rms raw='$raw'")
         val cleaned = raw
             .replace(Regex("\\[BLANK_AUDIO]|\\(BLANK_AUDIO\\)", RegexOption.IGNORE_CASE), "")

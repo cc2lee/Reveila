@@ -57,6 +57,7 @@ object AeginVoicePlatform : VoicePlatform {
 
     override fun stopContinuousListening() = PlatformVoiceController.stopContinuousListening()
 
+    override val isWakeWordInterruptSupported: Boolean get() = PlatformVoiceController.isWakeWordInterruptSupported
     override val isNeuralVadSupported: Boolean get() = PlatformVoiceController.isNeuralVadSupported
 
     override fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit) =

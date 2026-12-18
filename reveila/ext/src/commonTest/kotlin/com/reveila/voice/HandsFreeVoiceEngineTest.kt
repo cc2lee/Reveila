@@ -342,4 +342,29 @@ class HandsFreeVoiceEngineTest {
         assertEquals("Tokyo is the capital.", SpeechTextSanitizer.sanitize("Tokyo is the capital.\n**Confidence score:** 95%"))
         assertEquals("I am confident about this.", SpeechTextSanitizer.sanitize("I am confident about this."))
     }
+    @Test
+    fun contextualAliasesWorkOnlyAfterCallWord() {
+        for (alias in listOf("aging", "agent", "Aegean", "Asian")) {
+            for (call in listOf("hey", "ok", "okay", "listen")) {
+                assertEquals(
+                    WakeWordMatch.MatchedWithPrompt("Set a timer"),
+                    matchHandsFreeWakeWord("$call $alias, set a timer"),
+                    "$call $alias"
+                )
+            }
+            assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Hey $alias"))
+            // Never on their own: ordinary sentences must not activate Aegin.
+            assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("$alias food is great"))
+            assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Tell $alias friends hello"))
+        }
+        assertEquals(WakeWordMatch.MatchedWithPrompt("What's the weather"), matchHandsFreeWakeWord("Listen Aegin what's the weather"))
+    }
+    @Test
+    fun matchesWindowsDictationSpellingOfAegin() {
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("And what is the capital of Japan"),
+            matchHandsFreeWakeWord("a e.g. and what is the capital of Japan")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("A E.G."))
+    }
 }

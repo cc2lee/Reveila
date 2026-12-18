@@ -639,7 +639,7 @@ class HandsFreeConversationController(
     private fun syncBargeInMonitor() {
         val s = _state.value
         val speaking = s.phase == HandsFreePhase.SPEAKING
-        val useKws = speaking && s.wakeWordEnabled && platform.isWakeWordKwsAvailable
+        val useKws = speaking && s.wakeWordEnabled && platform.isWakeWordInterruptSupported
         val useOpenMic = speaking && !s.wakeWordEnabled && s.bargeInEnabled && platform.isVoiceBargeInSupported
         when {
             useKws -> {

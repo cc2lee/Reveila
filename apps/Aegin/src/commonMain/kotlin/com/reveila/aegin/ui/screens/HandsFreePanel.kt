@@ -202,7 +202,7 @@ internal fun HandsFreePanel(
                 ) {
                     if (hf.phase == HandsFreePhase.LISTENING ||
                         (hf.phase == HandsFreePhase.SPEAKING &&
-                            ((hf.wakeWordEnabled && platform.isWakeWordKwsAvailable) ||
+                            ((hf.wakeWordEnabled && platform.isWakeWordInterruptSupported) ||
                                 (!hf.wakeWordEnabled && hf.bargeInEnabled && platform.isVoiceBargeInSupported)))
                     ) {
                         val barFactors = listOf(0.45f, 0.85f, 1.0f, 0.75f, 0.5f)
@@ -232,7 +232,7 @@ internal fun HandsFreePanel(
                     text = when {
                         hf.phase == HandsFreePhase.SPEAKING &&
                             hf.wakeWordEnabled &&
-                            platform.isWakeWordKwsAvailable ->
+                            platform.isWakeWordInterruptSupported ->
                             "Say \"Aegin\" or \"Aegi\" to interrupt"
                         hf.wakeWordEnabled && hf.awaitingFollowUp ->
                             "Listening for your request…"

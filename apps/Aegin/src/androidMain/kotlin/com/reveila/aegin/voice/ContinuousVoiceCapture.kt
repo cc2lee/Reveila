@@ -673,6 +673,11 @@ internal class ContinuousVoiceCapture(
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                // Bias the decoder toward the assistant's name so "Aegin" is spelled correctly.
+                                putStringArrayListExtra(
+                                    RecognizerIntent.EXTRA_BIASING_STRINGS,
+                                    ArrayList(com.reveila.voice.VoiceVocabulary.biasingTerms)
+                                )
                                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readSide)
                                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)

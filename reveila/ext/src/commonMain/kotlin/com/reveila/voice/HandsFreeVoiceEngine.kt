@@ -498,17 +498,29 @@ sealed class WakeWordMatch {
 }
 
 private val wakeWordLeadingRegex = Regex(
-    pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello)[,\\s]+)?(?:" +
+    pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen)[,\\s]+)?(?:" +
         // "Aegin" direct & natural English STT phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
-        "aegin|agen|agin|aigen|aegyn|aegean|egean|egin|egan|again|agent|aging|aiden|aidan|eden|eugene|" +
+        "aegin|agen|agin|aigen|aegyn|egin|egan|again|aiden|aidan|eden|eugene|" +
         "bacon|megan|taken|pagan|reagan|aiken|akin|aken|aikin|ayken|eiken|eyken|haken|aching|" +
         "aygin|ayjen|aejen|aegen|aejin|ajen|aijen|aygen|ajin|ajan|igen|edging|" +
         "age\\s+in|a\\s+gin|a\\s+gen|a\\s+jin|a\\s+jen|e\\s+gin|e\\s+gen|edge\\s+in|egg\\s+in|" +
         "hey\\s+gen|hey\\s+jen|hey\\s+gin|" +
         // "Aegi" direct & natural English STT phonetic renderings (AY-jee, AY-gee, EE-jee, EH-jee, AH-gee)
         "aegi|egi|agi|aggie|aggy|auggie|auggy|edgy|eggy|eggie|angie|agee|agie|iggy|aji|aygee|" +
-        "a\\.g\\.|a\\s+g|a\\.j\\.|a\\s+j|e\\.g\\.|e\\s+g|a\\s+gee|e\\s+gee|hey\\s+g|hey\\s+j|hey\\s+gee" +
+        "a\\s+e\\.?\\s*g\\.?|a\\.g\\.|a\\s+g|a\\.j\\.|a\\s+j|e\\.g\\.|e\\s+g|a\\s+gee|e\\s+gee|hey\\s+g|hey\\s+j|hey\\s+gee" +
         ")(?:\\b|[\\s,.:;!?-]|$)(.*)$",
+    option = RegexOption.IGNORE_CASE
+)
+
+/**
+ * Everyday English words that speech recognizers commonly produce for "Aegin". They are accepted ONLY as a
+ * contextual replacement right after a leading call word ("hey", "ok", "okay", "listen"), never on their own,
+ * so ordinary sentences that merely start with "agent …" or "Asian …" never activate Aegin.
+ */
+val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "aegean", "asian")
+
+private val wakeWordContextualRegex = Regex(
+    pattern = "^\\s*(?:hey|ok|okay|listen)[,\\s]+(?:aging|agent|aegean|asian)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
     option = RegexOption.IGNORE_CASE
 )
 
@@ -520,7 +532,7 @@ private val wakeWordLeadingRegex = Regex(
 fun matchHandsFreeWakeWord(transcript: String): WakeWordMatch {
     val trimmed = transcript.trim().trimStart('"', '\'', '(', '[')
     if (trimmed.isEmpty()) return WakeWordMatch.NoMatch
-    val match = wakeWordLeadingRegex.find(trimmed) ?: return WakeWordMatch.NoMatch
+    val match = wakeWordLeadingRegex.find(trimmed) ?: wakeWordContextualRegex.find(trimmed) ?: return WakeWordMatch.NoMatch
     val remainder = match.groupValues.getOrElse(1) { "" }
         .trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—')
         .trim()

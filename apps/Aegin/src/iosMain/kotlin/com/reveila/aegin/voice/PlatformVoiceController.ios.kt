@@ -40,6 +40,7 @@ actual object PlatformVoiceController {
     actual fun isContinuousListeningSupported(mode: com.reveila.voice.ContinuousListenMode): Boolean = false
     actual fun startContinuousListening(mode: com.reveila.voice.ContinuousListenMode, listener: com.reveila.voice.ContinuousListeningListener) {}
     actual fun stopContinuousListening() {}
+    actual val isWakeWordInterruptSupported: Boolean = false
     actual val isNeuralVadSupported: Boolean = false
     actual fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit) {
         onDone(false, "Neural voice detection is not available on this platform yet.")
