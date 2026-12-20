@@ -1269,7 +1269,7 @@ actual object PlatformVoiceController {
                     onRmsLevel = onRmsLevel,
                     isSelfTrigger = { _ ->
                         ttsAudioOutputActive.get() && "$previousSpokenText $currentlySpokenText".lowercase().let {
-                            it.contains("aegin") || it.contains("aegi")
+                            it.contains("aegin") || it.contains("aegi") || it.contains("reveila")
                         }
                     }
                 )
@@ -1467,7 +1467,7 @@ actual object PlatformVoiceController {
                                 // just before it) contains Aegin's own name. (Look-alike English words such as "agent"
                                 // and "again" were removed from the keyword list, so a bare "Aegin" is accepted.)
                                 val spokenLower = "$previousSpokenText $currentlySpokenText".lowercase()
-                                spokenLower.contains("aegin") || spokenLower.contains("aegi")
+                                spokenLower.contains("aegin") || spokenLower.contains("aegi") || spokenLower.contains("reveila")
                             }
                             if (selfTrigger) {
                                 Log.i("AeginVoice", "KWS match '$spotted' suppressed (loudspeaker self-trigger guard)")

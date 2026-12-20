@@ -312,11 +312,11 @@ internal fun HandsFreePanel(
                     hf.phase == HandsFreePhase.SPEAKING &&
                         hf.wakeWordEnabled &&
                         platform.isWakeWordInterruptSupported ->
-                        "Say \"Aegin\" or \"Aegi\" to interrupt"
+                        "Say \"Reveila\" or \"Aegin\" to interrupt"
                     hf.wakeWordEnabled && hf.awaitingFollowUp ->
                         "Go ahead — listening…"
                     hf.wakeWordEnabled ->
-                        "Say \"Aegin\" or \"Aegi\" to talk"
+                        "Say \"Reveila\" or \"Aegin\" to talk"
                     hf.phase == HandsFreePhase.SPEAKING &&
                         hf.bargeInEnabled &&
                         platform.isVoiceBargeInSupported ->
@@ -501,7 +501,7 @@ internal fun HandsFreePanel(
                         .padding(horizontal = 9.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = if (hf.wakeWordEnabled) "Wake: Aegin" else "Wake: Off",
+                        text = if (hf.wakeWordEnabled) "Wake: On" else "Wake: Off",
                         color = if (hf.wakeWordEnabled) theme.cyan else theme.subText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold

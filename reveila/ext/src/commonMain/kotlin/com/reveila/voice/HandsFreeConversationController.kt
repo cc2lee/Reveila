@@ -137,7 +137,7 @@ class HandsFreeConversationController(
         update { it.copy(wakeWordEnabled = enabled, awaitingFollowUp = false) }
         followUpDeadlineMs = 0L
         if (phase == HandsFreePhase.LISTENING) {
-            setCaption(if (enabled) "Listening for \"$wakeWordPhrase\" or \"Aegi\"…" else "Listening… speak naturally")
+            setCaption(if (enabled) "Standby • Say \"Reveila\" or \"$wakeWordPhrase\"" else "Your turn — speak at a steady pace")
         }
     }
 
@@ -450,7 +450,7 @@ class HandsFreeConversationController(
             setCaption(
                 when {
                     wakeWordEnabled && awaitingFollowUp -> "Your turn — listening for your request…"
-                    wakeWordEnabled -> "Standby • Say \"$wakeWordPhrase\" or \"Aegi\""
+                    wakeWordEnabled -> "Standby • Say \"Reveila\" or \"$wakeWordPhrase\""
                     else -> "Your turn — speak at a steady pace"
                 }
             )
@@ -598,9 +598,9 @@ class HandsFreeConversationController(
         if (shouldPause) {
             pause("Paused after silence — tap Resume to continue")
         } else {
-            setCaption(
-                if (isWakeIdle) "Listening for \"$wakeWordPhrase\" or \"Aegi\"…" else "Still listening… speak anytime"
-            )
+                    setCaption(
+                        if (isWakeIdle) "Standby • Say \"Reveila\" or \"$wakeWordPhrase\"" else "Still listening… speak anytime"
+                    )
             restartListeningLater(450L, preserveCaption = true, clearTranscript = true)
         }
     }
@@ -637,7 +637,7 @@ class HandsFreeConversationController(
         }
     }
 
-    private fun wakeStandbyCaption() = "Listening for \"$wakeWordPhrase\" or \"Aegi\"…"
+    private fun wakeStandbyCaption() = "Standby • Say \"Reveila\" or \"$wakeWordPhrase\""
 
     private val continuousListener = object : ContinuousListeningListener {
         override fun onWakeWordDetected(keyword: String) {

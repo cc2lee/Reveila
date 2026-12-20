@@ -468,5 +468,22 @@ class HandsFreeVoiceEngineTest {
         assertEquals("What time is it", resolveWakeConfirmedPrompt("The Aegean what time is it"))
         assertEquals("What's the weather", resolveWakeConfirmedPrompt("Asian what's the weather"))
         assertEquals("", resolveWakeConfirmedPrompt("Each and"))
+
+        // "Reveila" wake word & phonetic variants
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it?"),
+            matchHandsFreeWakeWord("Reveila, what time is it?")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check my schedule"),
+            matchHandsFreeWakeWord("Hey Reveila check my schedule")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Reveila"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Hey Reveila!"))
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("Rebel at what time is it")
+        )
+        assertTrue(isHandsFreeExitCommand("Goodbye Reveila"))
     }
 }

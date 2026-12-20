@@ -23,7 +23,7 @@ enum class VadDecision {
  */
 class RmsSilenceVad(
     private val minSpeechDurationMs: Long = 200L,
-    private val silenceEndDurationMs: Long = 850L,
+    private val silenceEndDurationMs: Long = 1500L,
     private val noSpeechTimeoutMs: Long = 8000L,
     private val minOnsetThreshold: Float = 0.032f,
     private val onsetMultiplier: Float = 1.9f,
@@ -506,6 +506,9 @@ sealed class WakeWordMatch {
 
 private val wakeWordLeadingRegex = Regex(
     pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen)[,\\s]+)?(?:" +
+        // "Reveila" direct & natural English STT phonetic renderings (re-VAY-la, re-VEE-la, re-VEL-a)
+        "reveila|revayla|reveela|revela|revila|ravila|raveela|revella|revilla|revelia|reveala|revel\\s+a|" +
+        "rebel\\s+at|prevail\\s+at|bridle\\s+at|" +
         // "Aegin" direct & natural English STT phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
         // Includes empirically observed Android SODA ("vegan", "bacon", "Aiken") and Windows System.Speech
         // ("AEG and", "Agee and", "Age and", "Page in", "Page and", "The gent", "Pagenet", "AG") spellings.
@@ -616,7 +619,9 @@ fun isHandsFreeExitCommand(transcript: String): Boolean {
         "that's all for now",
         "thats all for now",
         "goodbye aegin",
-        "bye aegin"
+        "bye aegin",
+        "goodbye reveila",
+        "bye reveila"
     )
     return norm in exactMatches
 }

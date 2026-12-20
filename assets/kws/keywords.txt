@@ -50,3 +50,12 @@
 ▁A E G :2.0 #0.22 @Aegi
 ▁HE Y ▁A E G :2.0 #0.18 @Hey_Aegi
 ▁HE Y ▁BA C ON :2.0 #0.18 @Hey_Aegin
+▁RE VE I LA :2.0 #0.20 @Reveila
+▁RE VE IL A :2.0 #0.20 @Reveila
+▁RE VI LA :2.0 #0.20 @Reveila
+▁RE V EL A :2.0 #0.20 @Reveila
+▁RE V E AL A :2.0 #0.20 @Reveila
+▁HE Y ▁RE VE I LA :2.0 #0.18 @Hey_Reveila
+▁HE Y ▁RE VI LA :2.0 #0.18 @Hey_Reveila
+▁HE Y ▁RE V EL A :2.0 #0.18 @Hey_Reveila
+▁O K ▁RE VE I LA :2.0 #0.18 @Hey_Reveila

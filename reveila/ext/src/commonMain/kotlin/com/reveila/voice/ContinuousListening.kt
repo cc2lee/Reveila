@@ -74,8 +74,8 @@ interface ContinuousListeningListener {
  */
 class UtteranceEndpointer(
     private val onsetMs: Long = 160L,
-    private val endSilenceMs: Long = 1000L,
-    private val neuralEndSilenceMs: Long = 750L,
+    private val endSilenceMs: Long = 1800L,
+    private val neuralEndSilenceMs: Long = 1600L,
     private val maxUtteranceMs: Long = 30_000L,
     private val minSpeechMs: Long = 250L,
     private val minOnsetThreshold: Float = 0.03f,
@@ -206,7 +206,8 @@ private val COMMON_UTTERANCE_STARTERS = setOf(
 
 private val WAKE_CONFIRMED_TWO_WORD_PREFIXES = setOf(
     "e.g. and", "each and", "h and", "the aegean", "the gent", "the june", "the two",
-    "haji and", "bj and", "dj and", "teenage and"
+    "haji and", "bj and", "dj and", "teenage and",
+    "rebel at", "prevail at", "bridle at", "they revel", "a rebel"
 )
 
 /**

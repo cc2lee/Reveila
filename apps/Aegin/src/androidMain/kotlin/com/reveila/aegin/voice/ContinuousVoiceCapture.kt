@@ -577,20 +577,17 @@ internal class ContinuousVoiceCapture(
                                     post(session) { it.onSpeechStarted() }
                                 }
                             }
+                            // If Android's OS recognizer finalized early during a brief mid-sentence pause and
+                            // the user resumed speaking, spin up a continuation recognizer so trailing words aren't lost.
+                            if (cap != null && cap.segmentEndedEarly && endpointer.inUtterance && endpointer.silenceProgress == 0f) {
+                                cap.resumeRecognizerAfterPause(ring.readFrom(frameStartSample - msToSamples(400L)))
+                            }
                             when (ev) {
                                 UtteranceEndpointer.Event.SPEECH_END, UtteranceEndpointer.Event.MAX_LENGTH -> finishUtterance(discard = false)
                                 UtteranceEndpointer.Event.TOO_SHORT -> finishUtterance(discard = !wakeConfirmed)
                                 else -> {
                                     if (!awaitingPostWakeSpeech) {
-                                        val sp = endpointer.silenceProgress
-                                        emitSilenceProgress(sp)
-                                        // If Android's own neural recognizer already finalized a non-empty transcript
-                                        // and the user has been silent for nearly half the endpointer window, commit
-                                        // immediately instead of holding the finished result behind the rest of the timer.
-                                        if (cap?.hasEarlyFinalResult == true && sp >= 0.45f) {
-                                            endpointer.resetUtterance()
-                                            finishUtterance(discard = false)
-                                        }
+                                        emitSilenceProgress(endpointer.silenceProgress)
                                     }
                                 }
                             }
@@ -647,15 +644,41 @@ internal class ContinuousVoiceCapture(
     private inner class UtteranceCapture(private val session: Long, val wakeConfirmed: Boolean) {
         val id: Long = utteranceSeq.incrementAndGet()
         private val chunks = ArrayList<FloatArray>()
-        private var piped: PipedOsRecognizer? = null
+        private val finalizedSegments = java.util.Collections.synchronizedList(ArrayList<String>())
+        @Volatile private var piped: PipedOsRecognizer? = null
+        @Volatile var segmentEndedEarly: Boolean = false
+            private set
 
-        val hasEarlyFinalResult: Boolean
-            get() = piped?.hasEarlyFinalResult == true
+        private fun startPipedRecognizer(): PipedOsRecognizer? {
+            if (!canUsePipedOsRecognizer()) return null
+            segmentEndedEarly = false
+            lateinit var p: PipedOsRecognizer
+            p = PipedOsRecognizer(
+                session = session,
+                partialPrefix = { synchronized(finalizedSegments) { finalizedSegments.joinToString(" ") } },
+                onEarlySegment = { text ->
+                    if (text.isNotBlank()) finalizedSegments.add(text)
+                    if (piped === p) piped = null
+                    segmentEndedEarly = true
+                    val combined = synchronized(finalizedSegments) { finalizedSegments.joinToString(" ") }
+                    if (combined.isNotEmpty() && sessionSeq.get() == session) {
+                        listener?.onPartialTranscript(combined)
+                    }
+                }
+            )
+            p.start()
+            piped = p
+            return p
+        }
 
         fun begin() {
-            if (canUsePipedOsRecognizer()) {
-                piped = PipedOsRecognizer(session).also { it.start() }
-            }
+            startPipedRecognizer()
+        }
+
+        fun resumeRecognizerAfterPause(preRoll: FloatArray) {
+            if (!segmentEndedEarly || piped != null) return
+            val p = startPipedRecognizer() ?: return
+            if (preRoll.isNotEmpty()) p.write(preRoll)
         }
 
         fun feed(samples: FloatArray) {
@@ -664,26 +687,43 @@ internal class ContinuousVoiceCapture(
         }
 
         fun cancel() {
+            segmentEndedEarly = false
             piped?.cancel()
             piped = null
+            finalizedSegments.clear()
             chunks.clear()
         }
 
         /** [onText] runs on the main thread; null means no transcriber could produce a result. */
         fun finish(onText: (String?) -> Unit) {
+            segmentEndedEarly = false
             val pcm = flatten()
             val p = piped
             if (p != null) {
                 p.finish(
-                    onResult = { text -> onText(text) },
+                    onResult = { text ->
+                        val parts = synchronized(finalizedSegments) { finalizedSegments.toMutableList() }
+                        if (text.isNotBlank()) parts.add(text)
+                        onText(parts.joinToString(" ").trim())
+                    },
                     onBroken = {
-                        osPipeBroken = true
-                        Log.w(TAG, "Piped OS recognizer unsupported/failed; falling back")
-                        transcribeWithWhisper(pcm, onText)
+                        val prior = synchronized(finalizedSegments) { finalizedSegments.joinToString(" ").trim() }
+                        if (prior.isNotEmpty()) {
+                            onText(prior)
+                        } else {
+                            osPipeBroken = true
+                            Log.w(TAG, "Piped OS recognizer unsupported/failed; falling back")
+                            transcribeWithWhisper(pcm, onText)
+                        }
                     }
                 )
             } else {
-                transcribeWithWhisper(pcm, onText)
+                val prior = synchronized(finalizedSegments) { finalizedSegments.joinToString(" ").trim() }
+                if (prior.isNotEmpty()) {
+                    uiHandler.post { onText(prior) }
+                } else {
+                    transcribeWithWhisper(pcm, onText)
+                }
             }
         }
 
@@ -709,7 +749,11 @@ internal class ContinuousVoiceCapture(
         }
 
         /** Streams 16-bit PCM into the OS SpeechRecognizer through a pipe (Android 13+ EXTRA_AUDIO_SOURCE). */
-        private inner class PipedOsRecognizer(private val session: Long) {
+        private inner class PipedOsRecognizer(
+            private val session: Long,
+            private val partialPrefix: () -> String,
+            private val onEarlySegment: (String) -> Unit
+        ) {
             private val queue = LinkedBlockingQueue<ByteArray>()
             private val eof = ByteArray(0)
             private var recognizer: SpeechRecognizer? = null
@@ -721,8 +765,6 @@ internal class ContinuousVoiceCapture(
             private var lastPartial = ""
             private var finished = false
             private var pendingOutcome: (() -> Unit)? = null
-            @Volatile var hasEarlyFinalResult: Boolean = false
-                private set
 
             fun start() {
                 val pipe = ParcelFileDescriptor.createPipe()
@@ -753,8 +795,8 @@ internal class ContinuousVoiceCapture(
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                             // Our own endpointer decides the end of speech; keep the recognizer from cutting early.
-                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 // Bias the decoder toward the assistant's name so "Aegin" is spelled correctly.
                                 putStringArrayListExtra(
@@ -821,10 +863,12 @@ internal class ContinuousVoiceCapture(
             private fun deliverResult(text: String) {
                 if (done) return
                 if (!finished) {
-                    // Recognizer ended early (its own endpointing); mark ready so the capture loop can
-                    // commit early once trailing silence confirms the user paused, or hold if still talking.
-                    if (text.isNotBlank()) hasEarlyFinalResult = true
-                    pendingOutcome = { deliverResult(text) }
+                    // Recognizer ended early during a mid-sentence pause: store this segment and release
+                    // this recognizer so UtteranceCapture can open a continuation if the user keeps talking.
+                    done = true
+                    queue.offer(eof)
+                    teardown()
+                    onEarlySegment(text)
                     return
                 }
                 done = true
@@ -855,7 +899,9 @@ internal class ContinuousVoiceCapture(
                     val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                     if (text.isNotEmpty()) {
                         lastPartial = text
-                        if (sessionSeq.get() == session) listener?.onPartialTranscript(text)
+                        val prefix = partialPrefix()
+                        val display = if (prefix.isEmpty()) text else "$prefix $text"
+                        if (sessionSeq.get() == session) listener?.onPartialTranscript(display)
                     }
                 }
 
