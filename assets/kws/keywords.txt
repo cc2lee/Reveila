@@ -22,16 +22,6 @@
 ▁HE Y ▁A G EN :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A GE N :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A I K EN :2.0 #0.18 @Hey_Aegin
-▁A E G I :2.0 #0.20 @Aegi
-▁E G I :2.0 #0.22 @Aegi
-▁A J I :2.0 #0.22 @Aegi
-▁A G G I E :2.0 #0.20 @Aegi
-▁A G G Y :2.0 #0.20 @Aegi
-▁A GE E :2.0 #0.20 @Aegi
-▁ ED G Y :2.0 #0.22 @Aegi
-▁HE Y ▁A E G I :2.0 #0.18 @Hey_Aegi
-▁HE Y ▁A G I :2.0 #0.18 @Hey_Aegi
-▁HE Y ▁A G G I E :2.0 #0.18 @Hey_Aegi
 ▁HE Y ▁A G ENT :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A G ING :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A E GE AN :2.0 #0.18 @Hey_Aegin
@@ -47,8 +37,6 @@
 ▁E A G AN :2.0 #0.20 @Aegin
 ▁E A G EN :2.0 #0.20 @Aegin
 ▁A E G E N :2.0 #0.20 @Aegin
-▁A E G :2.0 #0.22 @Aegi
-▁HE Y ▁A E G :2.0 #0.18 @Hey_Aegi
 ▁HE Y ▁BA C ON :2.0 #0.18 @Hey_Aegin
 ▁RE VE I LA :2.0 #0.20 @Reveila
 ▁RE VE IL A :2.0 #0.20 @Reveila
@@ -67,12 +55,8 @@
 ▁O K ▁RE V E E LA :2.0 #0.18 @Hey_Reveila
 ▁A Y J IN :2.0 #0.20 @Aegin
 ▁A Y G IN :2.0 #0.20 @Aegin
-▁A Y J E E :2.0 #0.20 @Aegi
-▁A Y G E E :2.0 #0.20 @Aegi
 ▁HE Y ▁A Y J IN :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A Y G IN :2.0 #0.18 @Hey_Aegin
-▁HE Y ▁A Y J E E :2.0 #0.18 @Hey_Aegi
-▁HE Y ▁A Y G E E :2.0 #0.18 @Hey_Aegi
 ▁A E G I S :2.0 #0.20 @Aegis
 ▁E G I S :2.0 #0.20 @Aegis
 ▁E J I S :2.0 #0.20 @Aegis

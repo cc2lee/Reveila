@@ -453,7 +453,7 @@ open class LocalLlamaProvider : BaseLlmProvider() {
         if (isIdentityQuestion) {
             val docCount = excerpts.map { it.fileName }.distinct().size
             return buildString {
-                append("I am Reveila (also known as Aegin, Aegi, or Aegis), your sovereign AI assistant. ")
+                append("I am Aegis, your sovereign AI companion in the Aegin app powered by Reveila. ")
                 append("I run privately on your device to help you search and synthesize your Knowledge Vault, answer questions, and automate tasks—with optional Cloud AI support when you choose.")
                 if (docCount > 0) {
                     append(" ($docCount reference document(s) currently indexed.)")

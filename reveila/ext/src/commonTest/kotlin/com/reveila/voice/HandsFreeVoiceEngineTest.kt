@@ -242,7 +242,7 @@ class HandsFreeVoiceEngineTest {
     }
 
     @Test
-    fun wakeWordMatcherRecognizesAeginAegiAndPhoneticVariantsAndIgnoresSideChatter() {
+    fun wakeWordMatcherRecognizesAegisReveilaAeginAndIgnoresSideChatter() {
         // Direct address with prompt
         assertEquals(
             WakeWordMatch.MatchedWithPrompt("What's in the news?"),
@@ -250,9 +250,9 @@ class HandsFreeVoiceEngineTest {
         )
         assertEquals(
             WakeWordMatch.MatchedWithPrompt("Check my reminders"),
-            matchHandsFreeWakeWord("Hey Aegi check my reminders")
+            matchHandsFreeWakeWord("Hey Aegis check my reminders")
         )
-        // Common Android STT phonetic renderings across natural pronunciations of Aegin & Aegi
+        // Common Android STT phonetic renderings across natural pronunciations of Aegin
         assertEquals(
             WakeWordMatch.MatchedWithPrompt("Summarize my latest statement"),
             matchHandsFreeWakeWord("Hey Agent, summarize my latest statement")
@@ -274,17 +274,15 @@ class HandsFreeVoiceEngineTest {
             matchHandsFreeWakeWord("A.G., who are you?")
         )
         assertEquals(
-            WakeWordMatch.MatchedWithPrompt("Set a timer for 5 minutes"),
-            matchHandsFreeWakeWord("Edgy, set a timer for 5 minutes")
-        )
-        assertEquals(
             WakeWordMatch.MatchedWithPrompt("Stop hands-free"),
-            matchHandsFreeWakeWord("Aegi stop hands-free")
+            matchHandsFreeWakeWord("Aegis stop hands-free")
         )
         // Wake word only (including dotted abbreviations)
         assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Hey Aegin!"))
-        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Aegi."))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Aegis."))
         assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("A.G."))
+        // Dropped "Aegi" / "Edgy" short aliases should not false-trigger ordinary speech
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Edgy design for the website"))
 
         // Side conversation with passenger & partial-prefix false positives -> ignored!
         assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Can you hand me the water bottle?"))

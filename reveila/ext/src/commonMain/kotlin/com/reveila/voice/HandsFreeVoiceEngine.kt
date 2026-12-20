@@ -494,11 +494,11 @@ class StreamingSentenceChunker(
 }
 
 /**
- * Result of checking a spoken transcript for an Aegin activation keyword ("Aegin" / "Aegi").
+ * Result of checking a spoken transcript for an activation keyword ("Aegis", "Reveila", or "Aegin").
  */
 sealed class WakeWordMatch {
     data object NoMatch : WakeWordMatch()
-    /** User spoke only the activation keyword (e.g. "Hey Aegin") with no follow-up request yet. */
+    /** User spoke only the activation keyword (e.g. "Hey Aegis") with no follow-up request yet. */
     data object WakeWordOnly : WakeWordMatch()
     /** User spoke the activation keyword followed immediately by a prompt. */
     data class MatchedWithPrompt(val strippedPrompt: String) : WakeWordMatch()
@@ -506,14 +506,14 @@ sealed class WakeWordMatch {
 
 private val wakeWordLeadingRegex = Regex(
     pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen)[,\\s]+)?(?:" +
-        // "Aegis" real-English wake word (EE-jis / AY-jis / AY-jees) & Windows System.Speech variants
+        // "Aegis" real-English AI avatar wake word (EE-jis / AY-jis / AY-jees) & Windows System.Speech variants
         "aegis|a\\s+aegis|egis|eejis|ejis|ayjis|ajis|ayjees|aeg\\s+is|ag's|" +
-        // "Reveila" direct & natural English STT phonetic renderings (reh-VAY-luh, ruh-VAY-luh, ruh-VEE-luh)
+        // "Reveila" platform wake word phonetic renderings (reh-VAY-luh, ruh-VAY-luh, ruh-VEE-luh)
         "reveila|revayla|reveela|revela|revila|ravila|raveela|revella|revilla|revelia|reveala|revel\\s+a|" +
         "rebel\\s+at|prevail\\s+at|bridle\\s+at|" +
-        // "Aegin" direct & natural English STT phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
+        // "Aegin" app wake word phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
         // Includes empirically observed Android SODA ("vegan", "bacon", "Aiken") and Windows System.Speech
-        // ("AEG and", "Agee and", "Age and", "Page in", "Page and", "The gent", "Pagenet", "AG") spellings.
+        // ("AEG and", "Agee and", "Age and", "Page in", "Page and", "The gent", "Pagenet", "A E.G.") spellings.
         "aegin|agen|agin|aigen|aegyn|egin|egan|eagan|eagen|again|aiden|aidan|eden|eugene|" +
         "bacon|vegan|began|megan|meagan|keegan|teagan|taken|pagan|pagenet|reagan|hagen|hagan|sagan|fagin|cajun|" +
         "aiken|akin|aken|aikin|ayken|eiken|eyken|haken|aching|" +
@@ -521,9 +521,7 @@ private val wakeWordLeadingRegex = Regex(
         "aeg\\s+and|agee\\s+and|age\\s+and|page\\s+in|page\\s+and|the\\s+gent|" +
         "age\\s+in|a\\s+gin|a\\s+gen|a\\s+jin|a\\s+jen|e\\s+gin|e\\s+gen|edge\\s+in|egg\\s+in|" +
         "hey\\s+gen|hey\\s+jen|hey\\s+gin|" +
-        // "Aegi" direct & natural English STT phonetic renderings (AY-jee, AY-gee, EE-jee, EH-jee, AH-gee)
-        "aegi|egi|agi|aggie|aggy|auggie|auggy|edgy|eggy|eggie|angie|agee|agie|iggy|aji|aygee|" +
-        "aeg|a\\.e\\.g\\.?|a\\s+e\\.?\\s*g\\.?|ag|a\\.g\\.|a\\s+g|a\\.j\\.|a\\s+j|e\\.g\\.|e\\s+g|a\\s+gee|e\\s+gee|hey\\s+g|hey\\s+j|hey\\s+gee" +
+        "aeg|a\\.e\\.g\\.?|a\\s+e\\.?\\s*g\\.?|ag|a\\.g\\.|a\\s+g|e\\.g\\." +
         ")(?:\\b|[\\s,.:;!?-]|$)(.*)$",
     option = RegexOption.IGNORE_CASE
 )

@@ -187,7 +187,7 @@ internal fun HandsFreePanel(
         }
         HandsFreePhase.TRANSCRIBING -> "Transcribing • Hold On"
         HandsFreePhase.THINKING -> hf.thinkingDetail.ifBlank { "Thinking • Hold On" }
-        HandsFreePhase.SPEAKING -> "Aegin Speaking"
+        HandsFreePhase.SPEAKING -> "Aegis Speaking"
         HandsFreePhase.PAUSED -> "Hands-Free • Paused"
         HandsFreePhase.INACTIVE -> "Hands-Free"
     }

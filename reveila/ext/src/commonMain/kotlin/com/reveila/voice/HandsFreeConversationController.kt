@@ -521,7 +521,7 @@ class HandsFreeConversationController(
                             phase = HandsFreePhase.LISTENING,
                             isCapturingSpeech = false,
                             userTranscript = cleaned,
-                            spokenCaption = "Ignored: \"$heardPreview\" • Start with \"$wakeWordPhrase\" or \"Aegi\""
+                            spokenCaption = "Ignored: \"$heardPreview\" • Start with \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\""
                         )
                     }
                     restartListeningLater(450L, preserveCaption = true, clearTranscript = false)
