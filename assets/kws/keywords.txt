@@ -44,3 +44,9 @@
 ▁LI S T EN ▁A G ING :2.0 #0.18 @Hey_Aegin
 ▁LI S T EN ▁A E GE AN :2.0 #0.18 @Hey_Aegin
 ▁LI S T EN ▁AS IAN :2.0 #0.18 @Hey_Aegin
+▁E A G AN :2.0 #0.20 @Aegin
+▁E A G EN :2.0 #0.20 @Aegin
+▁A E G E N :2.0 #0.20 @Aegin
+▁A E G :2.0 #0.22 @Aegi
+▁HE Y ▁A E G :2.0 #0.18 @Hey_Aegi
+▁HE Y ▁BA C ON :2.0 #0.18 @Hey_Aegin

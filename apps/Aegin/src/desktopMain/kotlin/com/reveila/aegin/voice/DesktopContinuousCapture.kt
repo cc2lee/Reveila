@@ -137,18 +137,25 @@ internal class DesktopContinuousCapture(
     private companion object {
         const val FRAME = 320 // 20 ms
         const val SAMPLE_RATE = 16_000
-        const val FOLLOW_UP_WINDOW_MS = 7_000L
+        const val FOLLOW_UP_WINDOW_MS = 15_000L
+        const val POST_WAKE_PROMPT_MIN_SPEECH_MS = 180L
         const val IDLE_TIMEOUT_MS = 8_000L
         const val PRE_ROLL_MS = 700L
     }
 
     private val running = AtomicBoolean(false)
     private val session = AtomicLong(0)
+    private val forceFinishRequested = AtomicBoolean(false)
     @Volatile private var listener: ContinuousListeningListener? = null
     @Volatile private var mode = ContinuousListenMode.OPEN_MIC
     @Volatile private var modeToken = 0L
     @Volatile private var thread: Thread? = null
     private val transcriber = Executors.newSingleThreadExecutor { r -> Thread(r, "aegin-desktop-stt").apply { isDaemon = true } }
+
+    /** Immediately finalizes an active utterance capture (skips remaining trailing silence wait). */
+    fun finishCurrentUtterance() {
+        forceFinishRequested.set(true)
+    }
 
     fun start(newMode: ContinuousListenMode, newListener: ContinuousListeningListener) {
         listener = newListener
@@ -195,10 +202,22 @@ internal class DesktopContinuousCapture(
             var capturing: MutableList<FloatArray>? = null
             var transcribing = false
             var pendingOnset = -1L
+            var warnedBusy = false
+            var lastPostedSilence = -1f
             val doneFlag = AtomicBoolean(false)
+
+            fun emitSilenceProgress(progress: Float) {
+                val clamped = progress.coerceIn(0f, 1f)
+                if (clamped == 0f && lastPostedSilence == 0f) return
+                if (kotlin.math.abs(clamped - lastPostedSilence) < 0.03f && clamped != 0f && clamped != 1f) return
+                lastPostedSilence = clamped
+                post(s) { it.onSilenceProgress(clamped) }
+            }
             var kwsStream: com.k2fsa.sherpa.onnx.OnlineStream? = null
             var kwsActive = false
             var afterWake = false
+            var awaitingPostWakeSpeech = false
+            var postWakeSpeechMs = 0L
             var standbyOnset = -1L
             var vad: com.k2fsa.sherpa.onnx.Vad? = null
             var vadFailed = false
@@ -231,20 +250,40 @@ internal class DesktopContinuousCapture(
                 endpointer.resetUtterance()
                 capturing = null
                 afterWake = false
+                awaitingPostWakeSpeech = false
+                postWakeSpeechMs = 0L
                 standbyOnset = -1L
                 waitingSince = System.currentTimeMillis()
                 wakeConfirmed = mode == ContinuousListenMode.WAKE_CONFIRMED
                 followUpDeadline = if (wakeConfirmed) System.currentTimeMillis() + FOLLOW_UP_WINDOW_MS else 0L
             }
 
-            fun beginCapture(fromSample: Long) {
+            fun beginCapture(fromSample: Long, isWakeTail: Boolean = false) {
+                forceFinishRequested.set(false)
                 capturing = mutableListOf(readFrom(fromSample))
-                post(s) { it.onSpeechStarted() }
+                awaitingPostWakeSpeech = isWakeTail
+                postWakeSpeechMs = 0L
+                emitSilenceProgress(0f)
+                if (!isWakeTail) {
+                    post(s) { it.onSpeechStarted() }
+                }
             }
 
             fun finishCapture(tooShort: Boolean) {
+                forceFinishRequested.set(false)
+                emitSilenceProgress(0f)
+                val wasWakeOnlyPause = awaitingPostWakeSpeech && postWakeSpeechMs < POST_WAKE_PROMPT_MIN_SPEECH_MS
+                awaitingPostWakeSpeech = false
+                postWakeSpeechMs = 0L
                 val chunks = capturing ?: return
                 capturing = null
+                if (wasWakeOnlyPause) {
+                    endpointer.resetUtterance()
+                    afterWake = true
+                    wakeConfirmed = true
+                    followUpDeadline = System.currentTimeMillis() + FOLLOW_UP_WINDOW_MS
+                    return
+                }
                 if (tooShort && !wakeConfirmed) {
                     post(s) { it.onUtteranceDiscarded() }
                     enterIdle()
@@ -256,7 +295,9 @@ internal class DesktopContinuousCapture(
                 }
                 val confirmed = wakeConfirmed
                 transcribing = true
+                warnedBusy = false
                 doneFlag.set(false)
+                post(s) { it.onTranscribing() }
                 transcriber.execute {
                     val wav = File.createTempFile("aegin_utt_", ".wav")
                     val text = try {
@@ -316,8 +357,13 @@ internal class DesktopContinuousCapture(
                 val onsetSamples = SAMPLE_RATE * 160L / 1000L
 
                 if (transcribing) {
-                    if (feedEp(rms, fl) == UtteranceEndpointer.Event.SPEECH_START) pendingOnset = frameStart - onsetSamples
-                    else if (!endpointer.inUtterance) pendingOnset = -1L
+                    if (feedEp(rms, fl) == UtteranceEndpointer.Event.SPEECH_START) {
+                        pendingOnset = frameStart - onsetSamples
+                        if (!warnedBusy) {
+                            warnedBusy = true
+                            post(s) { it.onSpeechWhileBusy() }
+                        }
+                    } else if (!endpointer.inUtterance) pendingOnset = -1L
                     if (doneFlag.get()) {
                         transcribing = false
                         val carried = if (endpointer.inUtterance) pendingOnset else -1L
@@ -334,10 +380,24 @@ internal class DesktopContinuousCapture(
                 val cap = capturing
                 if (cap != null) {
                     cap.add(FloatArray(n) { ring[((frameStart + it) % ringCap).toInt()] })
-                    when (feedEp(rms, fl)) {
-                        UtteranceEndpointer.Event.SPEECH_END, UtteranceEndpointer.Event.MAX_LENGTH -> finishCapture(tooShort = false)
-                        UtteranceEndpointer.Event.TOO_SHORT -> finishCapture(tooShort = true)
-                        else -> {}
+                    if (forceFinishRequested.getAndSet(false)) {
+                        awaitingPostWakeSpeech = false
+                        endpointer.resetUtterance()
+                        finishCapture(tooShort = false)
+                    } else {
+                        val ev = feedEp(rms, fl)
+                        if (awaitingPostWakeSpeech && endpointer.inUtterance && endpointer.silenceProgress == 0f) {
+                            postWakeSpeechMs += frameMs
+                            if (postWakeSpeechMs >= POST_WAKE_PROMPT_MIN_SPEECH_MS) {
+                                awaitingPostWakeSpeech = false
+                                post(s) { it.onSpeechStarted() }
+                            }
+                        }
+                        when (ev) {
+                            UtteranceEndpointer.Event.SPEECH_END, UtteranceEndpointer.Event.MAX_LENGTH -> finishCapture(tooShort = false)
+                            UtteranceEndpointer.Event.TOO_SHORT -> finishCapture(tooShort = true)
+                            else -> if (!awaitingPostWakeSpeech) emitSilenceProgress(endpointer.silenceProgress)
+                        }
                     }
                     continue
                 }
@@ -362,7 +422,7 @@ internal class DesktopContinuousCapture(
                             wakeConfirmed = true
                             post(s) { it.onWakeWordDetected(spotted) }
                             if (endpointer.inUtterance && standbyOnset >= 0) {
-                                beginCapture(standbyOnset - SAMPLE_RATE / 5L)
+                                beginCapture(standbyOnset - SAMPLE_RATE / 5L, isWakeTail = true)
                             } else {
                                 afterWake = true
                                 followUpDeadline = System.currentTimeMillis() + FOLLOW_UP_WINDOW_MS

@@ -31,6 +31,18 @@ interface ContinuousListeningListener {
 
     fun onPartialTranscript(text: String) {}
 
+    /** Speech ended and transcription has started (mic is busy processing this utterance). */
+    fun onTranscribing() {}
+
+    /**
+     * Trailing-silence progress in 0..1 while actively capturing speech (0 while talking, climbs toward 1
+     * during the post-speech pause before the utterance locks in and transcribes).
+     */
+    fun onSilenceProgress(fraction: Float) {}
+
+    /** User began speaking while the engine is still transcribing the previous utterance. */
+    fun onSpeechWhileBusy() {}
+
     /**
      * A complete utterance was transcribed. [wakeWordConfirmed] is true when the keyword spotter already
      * confirmed the wake word for this utterance, so the transcript need not start with it.
@@ -62,7 +74,8 @@ interface ContinuousListeningListener {
  */
 class UtteranceEndpointer(
     private val onsetMs: Long = 160L,
-    private val endSilenceMs: Long = 1300L,
+    private val endSilenceMs: Long = 1000L,
+    private val neuralEndSilenceMs: Long = 750L,
     private val maxUtteranceMs: Long = 30_000L,
     private val minSpeechMs: Long = 250L,
     private val minOnsetThreshold: Float = 0.03f,
@@ -82,6 +95,12 @@ class UtteranceEndpointer(
     private var speechMs = 0L
     private var silenceMs = 0L
     private var utteranceMs = 0L
+    private var activeEndSilenceMs: Long = endSilenceMs
+
+    /** Fraction (0..1) of trailing silence accumulated toward end-of-utterance while [inUtterance] is true. */
+    val silenceProgress: Float
+        get() = if (!inUtterance || silenceMs <= 0L || activeEndSilenceMs <= 0L) 0f
+        else (silenceMs.toFloat() / activeEndSilenceMs.toFloat()).coerceIn(0f, 1f)
 
     /** Ends any utterance in progress but keeps the calibrated noise floor. */
     fun resetUtterance() {
@@ -103,6 +122,7 @@ class UtteranceEndpointer(
 
     fun feed(rms: Float, frameMs: Long): Event {
         if (frameMs <= 0L) return Event.NONE
+        activeEndSilenceMs = endSilenceMs
         val level = rms.coerceIn(0f, 1f)
         if (!floorInitialized) {
             noiseFloor = level.coerceIn(0.004f, 0.2f)
@@ -121,6 +141,7 @@ class UtteranceEndpointer(
      */
     fun feedVoicing(isSpeech: Boolean, rms: Float, frameMs: Long): Event {
         if (frameMs <= 0L) return Event.NONE
+        activeEndSilenceMs = neuralEndSilenceMs
         val level = rms.coerceIn(0f, 1f)
         if (!floorInitialized) {
             noiseFloor = level.coerceIn(0.004f, 0.2f)
@@ -159,7 +180,7 @@ class UtteranceEndpointer(
             resetUtterance()
             return Event.MAX_LENGTH
         }
-        if (silenceMs >= endSilenceMs) {
+        if (silenceMs >= activeEndSilenceMs) {
             val enough = speechMs >= minSpeechMs
             resetUtterance()
             return if (enough) Event.SPEECH_END else Event.TOO_SHORT
@@ -183,20 +204,33 @@ private val COMMON_UTTERANCE_STARTERS = setOf(
     "let", "lets", "let's", "hey", "hi", "hello", "thanks", "thank", "explain", "write", "translate", "check"
 )
 
+private val WAKE_CONFIRMED_TWO_WORD_PREFIXES = setOf(
+    "e.g. and", "each and", "h and", "the aegean", "the gent", "the june", "the two",
+    "haji and", "bj and", "dj and", "teenage and"
+)
+
 /**
  * Resolves the user's request from a transcript whose wake word was already confirmed by the keyword spotter
- * (the pre-roll audio usually contains the wake word, which STT may render as "bacon", "Megan", ...).
+ * (the pre-roll audio usually contains the wake word, which STT may render as "bacon", "vegan", "AEG and", ...).
  * Returns "" when the utterance was only the wake word.
  */
 fun resolveWakeConfirmedPrompt(transcript: String): String {
     val cleaned = transcript.trim()
     if (cleaned.isEmpty()) return ""
+    val words = cleaned.split(Regex("\\s+"))
+    if (words.size >= 2) {
+        val firstTwo = "${words[0].lowercase().trim(',', '!', '?', ':', ';', '-')} ${words[1].lowercase().trim(',', '.', '!', '?', ':', ';', '-')}"
+        if (firstTwo in WAKE_CONFIRMED_TWO_WORD_PREFIXES) {
+            if (words.size == 2) return ""
+            return words.drop(2).joinToString(" ").trimStart(',', '.', ':', ';', '-', ' ')
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+    }
     when (val m = matchHandsFreeWakeWord(cleaned)) {
         is WakeWordMatch.MatchedWithPrompt -> return m.strippedPrompt
         WakeWordMatch.WakeWordOnly -> return ""
         WakeWordMatch.NoMatch -> {}
     }
-    val words = cleaned.split(Regex("\\s+"))
     val firstWord = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
     if (firstWord in WAKE_GREETINGS && words.size >= 2) {
         // "Hey <misheard wake word> ..." (e.g. "hey 80", "hi Hagen what's the weather"): drop the greeting and

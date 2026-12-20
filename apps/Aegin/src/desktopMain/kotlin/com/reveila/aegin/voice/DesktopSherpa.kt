@@ -10,14 +10,12 @@ import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 private fun aeginHome(): File = File(System.getProperty("user.home"), ".aegin").apply { mkdirs() }
 
 /**
  * On-device wake-word spotting (Sherpa-ONNX streaming keyword spotter) on the desktop JVM. Uses the same model and
- * keyword list as Android (`kws/` resources, staged from androidMain/assets), extracted once to ~/.aegin/models.
+ * keyword list as Android (shared repo-root `assets/kws/`, staged as `/kws/` resources), extracted once to ~/.aegin/models.
  */
 internal object DesktopWakeWordSpotter {
     private const val RES = "/kws/"
@@ -43,7 +41,10 @@ internal object DesktopWakeWordSpotter {
             val url = DesktopWakeWordSpotter::class.java.getResource(RES + name) ?: continue
             url.openStream().use { input ->
                 val bytes = input.readBytes()
-                if (!target.exists() || target.length() != bytes.size.toLong()) target.writeBytes(bytes)
+                val needsWrite = !target.exists() ||
+                    target.length() != bytes.size.toLong() ||
+                    (bytes.size < 65_536 && !target.readBytes().contentEquals(bytes))
+                if (needsWrite) target.writeBytes(bytes)
             }
         }
         return dir
@@ -110,9 +111,13 @@ internal object DesktopWakeWordSpotter {
     }
 }
 
-/** Silero neural voice-activity detector on desktop; the ~0.6 MB MIT-licensed model downloads on first use. */
+/**
+ * Silero neural voice-activity detector on desktop. The ~0.6 MB MIT-licensed model is bundled directly in the app
+ * resources (`/vad/silero_vad.onnx`, sourced from shared repo-root `assets/vad/`), extracted once to `~/.aegin/models/vad`,
+ * and runs 100% offline with zero network downloads.
+ */
 internal object DesktopSileroVad {
-    private const val URL_STR = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+    private const val RES = "/vad/silero_vad.onnx"
     private const val MIN_VALID = 200_000L
     const val WINDOW = 512
     const val THRESHOLD = 0.5f
@@ -120,52 +125,28 @@ internal object DesktopSileroVad {
     fun modelFile(): File = File(File(aeginHome(), "models/vad").apply { mkdirs() }, "silero_vad.onnx")
     fun isModelReady(): Boolean = modelFile().let { it.exists() && it.length() >= MIN_VALID }
 
-    /** Blocking. Downloads if needed, then verifies the model loads. Returns (ok, errorMessage). */
-    fun ensureModel(onStatus: (String) -> Unit): Pair<Boolean, String?> {
+    private fun extractBundledModel(): Boolean {
+        val url = DesktopSileroVad::class.java.getResource(RES) ?: return false
         val target = modelFile()
-        if (!isModelReady()) {
-            onStatus("Downloading neural voice detector…")
-            val part = File(target.parentFile, "silero_vad.onnx.part")
-            try {
-                var url = URL(URL_STR)
-                var conn: HttpURLConnection
-                var hops = 0
-                while (true) {
-                    conn = (url.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        instanceFollowRedirects = true
-                    }
-                    val code = conn.responseCode
-                    if (code in 300..399 && hops < 5) {
-                        val loc = conn.getHeaderField("Location") ?: break
-                        conn.disconnect()
-                        url = URL(url, loc)
-                        hops++
-                        continue
-                    }
-                    if (code !in 200..299) {
-                        conn.disconnect()
-                        return false to "Voice detector download failed (HTTP $code)."
-                    }
-                    break
+        return runCatching {
+            url.openStream().use { input ->
+                val bytes = input.readBytes()
+                if (bytes.size < MIN_VALID) return false
+                if (!target.exists() || target.length() != bytes.size.toLong()) {
+                    target.writeBytes(bytes)
                 }
-                conn.inputStream.use { input -> part.outputStream().use { input.copyTo(it) } }
-                conn.disconnect()
-                if (part.length() < MIN_VALID) {
-                    part.delete()
-                    return false to "Voice detector download was incomplete."
-                }
-                if (target.exists()) target.delete()
-                if (!part.renameTo(target)) return false to "Could not save the voice detector model."
-            } catch (e: Exception) {
-                part.delete()
-                return false to "Voice detector download failed: ${e.message ?: "network error"}"
             }
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Blocking. Extracts the bundled model if needed, then verifies it loads cleanly (100% offline). */
+    fun ensureModel(onStatus: (String) -> Unit): Pair<Boolean, String?> {
+        if (!extractBundledModel() && !isModelReady()) {
+            return false to "Bundled neural voice detector ($RES) is missing from this build."
         }
         val probe = create()
         if (probe == null) {
-            target.delete()
             return false to "Neural voice detector could not be loaded."
         }
         runCatching { probe.release() }
@@ -173,7 +154,7 @@ internal object DesktopSileroVad {
     }
 
     fun create(): Vad? {
-        if (!isModelReady()) return null
+        if (!isModelReady() && !extractBundledModel()) return null
         return runCatching {
             val silero = SileroVadModelConfig.builder()
                 .setModel(modelFile().absolutePath)

@@ -146,6 +146,82 @@ actual object PlatformVoiceController {
         neuralVadOn = enabled
     }
 
+    actual fun finishCurrentUtterance() {
+        continuousCapture?.finishCurrentUtterance()
+    }
+
+    actual fun playVoiceCue(cue: VoiceCue) {
+        thread(name = "aegin-voice-cue", isDaemon = true) {
+            runCatching {
+                val sampleRate = 16_000
+                val pcm = synthesizeVoiceCuePcm16(cue, sampleRate)
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val byteCount = (pcm.size * 2).coerceAtLeast(
+                    android.media.AudioTrack.getMinBufferSize(
+                        sampleRate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    )
+                )
+                val track = android.media.AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(byteCount)
+                    .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                    .build()
+                try {
+                    track.write(pcm, 0, pcm.size)
+                    track.play()
+                    Thread.sleep((pcm.size * 1000L / sampleRate) + 35L)
+                } finally {
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
+                }
+            }
+        }
+    }
+
+    private fun synthesizeVoiceCuePcm16(cue: VoiceCue, sampleRate: Int): ShortArray {
+        fun toneSegment(ms: Int, startHz: Double, endHz: Double, amp: Double): ShortArray {
+            val count = (sampleRate * ms) / 1000
+            val fade = (sampleRate * 10) / 1000
+            val out = ShortArray(count)
+            var phase = 0.0
+            for (i in 0 until count) {
+                val t = if (count > 1) i.toDouble() / (count - 1) else 0.0
+                val freq = startHz + (endHz - startHz) * t
+                phase += 2.0 * kotlin.math.PI * freq / sampleRate
+                val env = when {
+                    i < fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / fade)
+                    i >= count - fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (count - 1 - i) / fade)
+                    else -> 1.0
+                }
+                out[i] = (kotlin.math.sin(phase) * amp * env * Short.MAX_VALUE).toInt().toShort()
+            }
+            return out
+        }
+        return when (cue) {
+            VoiceCue.READY -> {
+                val a = toneSegment(42, 523.25, 523.25, 0.14)
+                val b = toneSegment(55, 659.25, 659.25, 0.14)
+                ShortArray(a.size + b.size).also {
+                    a.copyInto(it, 0)
+                    b.copyInto(it, a.size)
+                }
+            }
+            VoiceCue.CAPTURED -> toneSegment(72, 440.0, 349.23, 0.12)
+            VoiceCue.BUSY -> toneSegment(65, 310.0, 290.0, 0.10)
+        }
+    }
+
     actual fun isContinuousListeningSupported(mode: ContinuousListenMode): Boolean {
         val ctx = appCtx ?: return false
         return runCatching { continuousEngine(ctx).isSupported(mode) }.getOrDefault(false)

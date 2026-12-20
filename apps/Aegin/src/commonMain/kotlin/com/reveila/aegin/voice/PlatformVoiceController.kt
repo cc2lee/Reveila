@@ -62,4 +62,6 @@ expect object PlatformVoiceController {
     val isNeuralVadSupported: Boolean
     fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit)
     fun setNeuralVadEnabled(enabled: Boolean)
+    fun finishCurrentUtterance()
+    fun playVoiceCue(cue: com.reveila.voice.VoiceCue)
 }

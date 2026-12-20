@@ -62,14 +62,42 @@ val stageAndroidSlimAssets by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/assets/androidMain/reveila"))
 }
 
-// Wake-word model files are shared with Android (androidMain/assets/kws) and packaged as desktop resources.
+// Shared, platform-neutral voice models (Sherpa KWS + Silero VAD) live at repo root assets/kws and assets/vad
+// and are bundled offline into every target (Android assets + Desktop resources; zero runtime downloads).
+val sharedKwsDir = rootProject.file("assets/kws")
+val sharedVadDir = rootProject.file("assets/vad")
+
+val stageAndroidKwsAssets by tasks.registering(Sync::class) {
+    group = "reveila-packaging"
+    description = "Stages shared Sherpa keyword-spotter models into Android assets/kws."
+    from(sharedKwsDir)
+    into(layout.buildDirectory.dir("generated/assets/androidMain/kws"))
+}
+
+val stageAndroidVadAssets by tasks.registering(Sync::class) {
+    group = "reveila-packaging"
+    description = "Stages shared Silero neural VAD model into Android assets/vad."
+    from(sharedVadDir)
+    into(layout.buildDirectory.dir("generated/assets/androidMain/vad"))
+}
+
 val stageDesktopKwsAssets by tasks.registering(Sync::class) {
     group = "reveila-packaging"
-    description = "Copies the Sherpa keyword-spotter model files into Desktop resources/kws."
-    from("src/androidMain/assets/kws")
+    description = "Stages shared Sherpa keyword-spotter models into Desktop resources/kws."
+    from(sharedKwsDir)
     into(layout.buildDirectory.dir("generated/resources/desktopMain/kws"))
 }
-tasks.matching { it.name == "desktopProcessResources" }.configureEach { dependsOn(stageDesktopKwsAssets) }
+
+val stageDesktopVadAssets by tasks.registering(Sync::class) {
+    group = "reveila-packaging"
+    description = "Stages shared Silero neural VAD model into Desktop resources/vad."
+    from(sharedVadDir)
+    into(layout.buildDirectory.dir("generated/resources/desktopMain/vad"))
+}
+
+tasks.matching { it.name == "desktopProcessResources" || it.name == "assembleDesktopMainResources" }.configureEach {
+    dependsOn(stageDesktopKwsAssets, stageDesktopVadAssets)
+}
 
 val stageDesktopSlimResources by tasks.registering(Sync::class) {
     group = "reveila-packaging"
@@ -281,6 +309,12 @@ android {
         }
     }
 
+    installation {
+        // Install only for the primary Owner profile (User 0) so Samsung Dual Messenger (User 95)
+        // and Secure Folder (User 150) never receive duplicate copies during Gradle installs.
+        installOptions("--user", "0")
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = false
@@ -350,7 +384,7 @@ compose.desktop {
 
 // Ensure generated assets, sliced JARs, and ProGuard rules are ready before compilation/packaging
 tasks.named("preBuild") {
-    dependsOn(stageAndroidSlimAssets, "sliceCapabilityJars", "generateReveilaKeepRules")
+    dependsOn(stageAndroidSlimAssets, stageAndroidKwsAssets, stageAndroidVadAssets, "sliceCapabilityJars", "generateReveilaKeepRules")
 }
 
 tasks.matching {

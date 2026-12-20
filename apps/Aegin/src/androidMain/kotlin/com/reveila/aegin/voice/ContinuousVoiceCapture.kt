@@ -61,7 +61,8 @@ internal class ContinuousVoiceCapture(
         const val RING_SECONDS = 2.5f
         const val OPEN_MIC_PRE_ROLL_MS = 600L
         const val WAKE_PRE_ROLL_MS = 1_200L
-        const val FOLLOW_UP_WINDOW_MS = 7_000L
+        const val FOLLOW_UP_WINDOW_MS = 15_000L
+        const val POST_WAKE_PROMPT_MIN_SPEECH_MS = 180L
         const val IDLE_TIMEOUT_MS = 8_000L
         const val INJECT_FILE = "voice_inject.wav"
     }
@@ -111,12 +112,18 @@ internal class ContinuousVoiceCapture(
 
     private val running = AtomicBoolean(false)
     private val sessionSeq = AtomicLong(0L)
+    private val forceFinishRequested = AtomicBoolean(false)
     @Volatile private var thread: Thread? = null
     @Volatile private var activeRecord: AudioRecord? = null
     @Volatile private var listener: ContinuousListeningListener? = null
     @Volatile private var requestedMode: ContinuousListenMode = ContinuousListenMode.OPEN_MIC
     @Volatile private var modeChangeToken = 0L
     @Volatile private var osPipeBroken = false
+
+    /** Immediately ends an active utterance capture (cuts remaining silence wait to 0 ms). */
+    fun finishCurrentUtterance() {
+        forceFinishRequested.set(true)
+    }
 
     fun isSupported(mode: ContinuousListenMode): Boolean {
         val hasMic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -266,11 +273,25 @@ internal class ContinuousVoiceCapture(
             var wakeAtSample = -1L
             var standbyOnsetSample = -1L
             var followUpDeadline = 0L
+            /** True when CAPTURING started right as KWS spotted the wake word; waits for real post-wake speech before switching UI to "Hearing" or transcribing. */
+            var awaitingPostWakeSpeech = false
+            var postWakeSpeechMs = 0L
             var lastSpeechAtMs = SystemClock.elapsedRealtime()
             var utterance: UtteranceCapture? = null
             /** Onset of speech that began while a previous utterance was being transcribed (else -1). */
             var pendingOnsetSample = -1L
             var transcribingId = -1L
+            var warnedBusyForId = -1L
+            var lastPostedSilenceProgress = -1f
+
+            fun emitSilenceProgress(progress: Float) {
+                val clamped = progress.coerceIn(0f, 1f)
+                // Quantize slightly to avoid redundant UI-thread posts when idle at 0f.
+                if (clamped == 0f && lastPostedSilenceProgress == 0f) return
+                if (kotlin.math.abs(clamped - lastPostedSilenceProgress) < 0.03f && clamped != 0f && clamped != 1f) return
+                lastPostedSilenceProgress = clamped
+                post(session) { it.onSilenceProgress(clamped) }
+            }
 
             fun ensureKws(): com.k2fsa.sherpa.onnx.OnlineStream? {
                 if (kwsStream == null) kwsStream = SherpaWakeWordSpotter.createStream(ctx)
@@ -285,6 +306,8 @@ internal class ContinuousVoiceCapture(
             fun enterIdleState() {
                 endpointer.resetUtterance()
                 standbyOnsetSample = -1L
+                awaitingPostWakeSpeech = false
+                postWakeSpeechMs = 0L
                 when (requestedMode) {
                     ContinuousListenMode.WAKE_WORD -> {
                         state = State.STANDBY_WAKE
@@ -303,19 +326,40 @@ internal class ContinuousVoiceCapture(
                 }
             }
 
-            fun beginUtterance(fromSample: Long) {
+            fun beginUtterance(fromSample: Long, isWakeTail: Boolean = false) {
+                forceFinishRequested.set(false)
                 val cap = UtteranceCapture(session, wakeConfirmed)
                 cap.begin()
                 val pre = ring.readFrom(fromSample)
                 if (pre.isNotEmpty()) cap.feed(pre)
                 utterance = cap
                 state = State.CAPTURING
-                post(session) { it.onSpeechStarted() }
+                awaitingPostWakeSpeech = isWakeTail
+                postWakeSpeechMs = 0L
+                emitSilenceProgress(0f)
+                if (!isWakeTail) {
+                    post(session) { it.onSpeechStarted() }
+                }
             }
 
             fun finishUtterance(discard: Boolean) {
+                forceFinishRequested.set(false)
+                emitSilenceProgress(0f)
+                val wasWakeOnlyPause = awaitingPostWakeSpeech && postWakeSpeechMs < POST_WAKE_PROMPT_MIN_SPEECH_MS
+                awaitingPostWakeSpeech = false
+                postWakeSpeechMs = 0L
                 val cap = utterance ?: return
                 utterance = null
+                if (wasWakeOnlyPause) {
+                    // User said only the wake word ("Aegin") and paused to see Listening mode: skip transcribing
+                    // the lone wake word and wait patiently in FOLLOW_UP_WAIT for the actual prompt.
+                    cap.cancel()
+                    endpointer.resetUtterance()
+                    state = State.FOLLOW_UP_WAIT
+                    wakeConfirmed = true
+                    followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
+                    return
+                }
                 if (discard) {
                     cap.cancel()
                     post(session) { it.onUtteranceDiscarded() }
@@ -324,6 +368,8 @@ internal class ContinuousVoiceCapture(
                 }
                 state = State.TRANSCRIBING
                 transcribingId = cap.id
+                warnedBusyForId = -1L
+                post(session) { it.onTranscribing() }
                 cap.finish { text ->
                     // Called on main thread.
                     if (sessionSeq.get() != session) return@finish
@@ -480,11 +526,12 @@ internal class ContinuousVoiceCapture(
                             wakeAtSample = ring.totalSamples
                             post(session) { it.onWakeWordDetected(spotted) }
                             if (endpointer.inUtterance) {
-                                // Speaking straight through ("Aegin, what's the weather"): capture the whole run,
-                                // including the wake word (stripped later), from its onset.
+                                // Speaking straight through ("Aegin, what's the weather") OR saying only "Aegin"
+                                // and pausing: capture in wake-tail mode so if they pause, we stay cleanly in
+                                // Listening mode (FOLLOW_UP_WAIT) without flashing Transcribing on the wake word alone.
                                 val from = if (standbyOnsetSample >= 0) standbyOnsetSample - SAMPLE_RATE / 5
                                 else wakeAtSample - msToSamples(WAKE_PRE_ROLL_MS)
-                                beginUtterance(from)
+                                beginUtterance(from, isWakeTail = true)
                             } else {
                                 state = State.FOLLOW_UP_WAIT
                                 followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
@@ -515,17 +562,48 @@ internal class ContinuousVoiceCapture(
                         }
                     }
                     State.CAPTURING -> {
-                        utterance?.feed(floats)
-                        when (feedEndpointer(rms, floats)) {
-                            UtteranceEndpointer.Event.SPEECH_END, UtteranceEndpointer.Event.MAX_LENGTH -> finishUtterance(discard = false)
-                            UtteranceEndpointer.Event.TOO_SHORT -> finishUtterance(discard = !wakeConfirmed)
-                            else -> {}
+                        val cap = utterance
+                        cap?.feed(floats)
+                        if (forceFinishRequested.getAndSet(false)) {
+                            awaitingPostWakeSpeech = false
+                            endpointer.resetUtterance()
+                            finishUtterance(discard = false)
+                        } else {
+                            val ev = feedEndpointer(rms, floats)
+                            if (awaitingPostWakeSpeech && endpointer.inUtterance && endpointer.silenceProgress == 0f) {
+                                postWakeSpeechMs += frameMs
+                                if (postWakeSpeechMs >= POST_WAKE_PROMPT_MIN_SPEECH_MS) {
+                                    awaitingPostWakeSpeech = false
+                                    post(session) { it.onSpeechStarted() }
+                                }
+                            }
+                            when (ev) {
+                                UtteranceEndpointer.Event.SPEECH_END, UtteranceEndpointer.Event.MAX_LENGTH -> finishUtterance(discard = false)
+                                UtteranceEndpointer.Event.TOO_SHORT -> finishUtterance(discard = !wakeConfirmed)
+                                else -> {
+                                    if (!awaitingPostWakeSpeech) {
+                                        val sp = endpointer.silenceProgress
+                                        emitSilenceProgress(sp)
+                                        // If Android's own neural recognizer already finalized a non-empty transcript
+                                        // and the user has been silent for nearly half the endpointer window, commit
+                                        // immediately instead of holding the finished result behind the rest of the timer.
+                                        if (cap?.hasEarlyFinalResult == true && sp >= 0.45f) {
+                                            endpointer.resetUtterance()
+                                            finishUtterance(discard = false)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     State.TRANSCRIBING -> {
                         // Keep the noise floor calibrated and remember where new speech started.
                         if (feedEndpointer(rms, floats) == UtteranceEndpointer.Event.SPEECH_START) {
                             pendingOnsetSample = frameStartSample - endpointerOnsetSamples()
+                            if (warnedBusyForId != transcribingId) {
+                                warnedBusyForId = transcribingId
+                                post(session) { it.onSpeechWhileBusy() }
+                            }
                         } else if (!endpointer.inUtterance) {
                             pendingOnsetSample = -1L
                         }
@@ -570,6 +648,9 @@ internal class ContinuousVoiceCapture(
         val id: Long = utteranceSeq.incrementAndGet()
         private val chunks = ArrayList<FloatArray>()
         private var piped: PipedOsRecognizer? = null
+
+        val hasEarlyFinalResult: Boolean
+            get() = piped?.hasEarlyFinalResult == true
 
         fun begin() {
             if (canUsePipedOsRecognizer()) {
@@ -640,6 +721,8 @@ internal class ContinuousVoiceCapture(
             private var lastPartial = ""
             private var finished = false
             private var pendingOutcome: (() -> Unit)? = null
+            @Volatile var hasEarlyFinalResult: Boolean = false
+                private set
 
             fun start() {
                 val pipe = ParcelFileDescriptor.createPipe()
@@ -738,7 +821,9 @@ internal class ContinuousVoiceCapture(
             private fun deliverResult(text: String) {
                 if (done) return
                 if (!finished) {
-                    // Recognizer ended early (its own endpointing); hold the result until our utterance finishes.
+                    // Recognizer ended early (its own endpointing); mark ready so the capture loop can
+                    // commit early once trailing silence confirms the user paused, or hold if still talking.
+                    if (text.isNotBlank()) hasEarlyFinalResult = true
                     pendingOutcome = { deliverResult(text) }
                     return
                 }

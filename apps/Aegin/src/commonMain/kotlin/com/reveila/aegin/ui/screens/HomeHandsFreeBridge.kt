@@ -31,5 +31,11 @@ internal fun ChatTurnState.toHandsFreeSnapshot(): HandsFreeTurnSnapshot = HandsF
     },
     rawPrompt = rawPrompt,
     streamedText = streamedText,
-    hasGovernancePrompt = governancePromptMessage != null
+    hasGovernancePrompt = governancePromptMessage != null,
+    stageHint = when (status) {
+        TurnStatus.QUEUED -> "Sending to Aegin…"
+        TurnStatus.ROUTING -> "Routing request…"
+        TurnStatus.STREAMING -> "Drafting reply…"
+        else -> ""
+    }
 )

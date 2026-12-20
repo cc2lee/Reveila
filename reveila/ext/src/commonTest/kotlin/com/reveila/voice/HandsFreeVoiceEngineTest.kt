@@ -367,4 +367,106 @@ class HandsFreeVoiceEngineTest {
         )
         assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("A E.G."))
     }
+
+    @Test
+    fun utteranceEndpointerTracksSilenceProgressAndUsesFasterNeuralWindow() {
+        val ep = UtteranceEndpointer(onsetMs = 120L, endSilenceMs = 1000L, neuralEndSilenceMs = 600L, minSpeechMs = 200L)
+        // Calibrate quiet floor
+        assertEquals(UtteranceEndpointer.Event.NONE, ep.feedVoicing(false, 0.005f, 40L))
+        assertEquals(0f, ep.silenceProgress)
+
+        // Start speech (120ms onset + 120ms more speech = 240ms >= 200ms)
+        var started = false
+        repeat(6) {
+            if (ep.feedVoicing(true, 0.12f, 40L) == UtteranceEndpointer.Event.SPEECH_START) started = true
+        }
+        assertTrue(started)
+        assertEquals(0f, ep.silenceProgress)
+
+        // 300ms of silence -> ~0.5 progress against 600ms neural window
+        repeat(7) {
+            assertEquals(UtteranceEndpointer.Event.NONE, ep.feedVoicing(false, 0.005f, 40L))
+        }
+        assertTrue(ep.silenceProgress in 0.4f..0.55f, "expected ~0.47 progress, got ${ep.silenceProgress}")
+
+        // Finish remaining 320ms -> SPEECH_END before the 1000ms energy window
+        var ended = false
+        repeat(9) {
+            if (ep.feedVoicing(false, 0.005f, 40L) == UtteranceEndpointer.Event.SPEECH_END) {
+                ended = true
+                return@repeat
+            }
+        }
+        assertTrue(ended, "expected neural window to end speech at 600ms")
+        assertEquals(0f, ep.silenceProgress)
+    }
+
+    @Test
+    fun streamingSentenceChunkerEmitsLongOpeningClauseEarly() {
+        val chunker = StreamingSentenceChunker()
+        // Short comma fragment (< 38 chars) still held so TTS stays natural
+        assertTrue(chunker.pollCompletedSentences("Sure, let me check").isEmpty())
+        // Longer natural opening clause (>= 38 chars before comma) emits early for lower TTFS
+        val first = chunker.pollCompletedSentences(
+            "Sure thing, let me check the full schedule for your afternoon, and then I will"
+        )
+        assertEquals(listOf("Sure thing, let me check the full schedule for your afternoon,"), first)
+        // Subsequent clauses still wait for sentence boundaries so normal pacing is preserved
+        assertTrue(
+            chunker.pollCompletedSentences(
+                "Sure thing, let me check the full schedule for your afternoon, and then I will summarize the top items, including"
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun matchesEmpiricallyObservedAndroidAndWindowsSttSpellingsOfAegin() {
+        // Real S23 Ultra Android SODA logs
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What's the weather of today"),
+            matchHandsFreeWakeWord("vegan what's the weather of today")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What's the capital of China"),
+            matchHandsFreeWakeWord("bacon what's the capital of China")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What's the distance between the Earth and the Moon"),
+            matchHandsFreeWakeWord("Aiken what's the distance between the Earth and the Moon")
+        )
+        // Real Windows System.Speech probe outputs
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What is the weather today"),
+            matchHandsFreeWakeWord("AEG and what is the weather today")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("Agee and what time is it")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check my calendar"),
+            matchHandsFreeWakeWord("page in check my calendar")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check my calendar"),
+            matchHandsFreeWakeWord("page and check my calendar")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("AEG what time is it")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Checked my calendar"),
+            matchHandsFreeWakeWord("AG checked my calendar")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("The gent"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Pagenet"))
+
+        // KWS-confirmed 2-word Windows prefixes strip cleanly
+        assertEquals("What is the weather today", resolveWakeConfirmedPrompt("E.g. and what is the weather today"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("Each and what time is it"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("The Aegean what time is it"))
+        assertEquals("What's the weather", resolveWakeConfirmedPrompt("Asian what's the weather"))
+        assertEquals("", resolveWakeConfirmedPrompt("Each and"))
+    }
 }

@@ -344,7 +344,8 @@ object SpeechTextSanitizer {
  */
 class StreamingSentenceChunker(
     private val minChunkChars: Int = 18,
-    private val maxClauseChars: Int = 260
+    private val maxClauseChars: Int = 260,
+    private val firstClauseMinChars: Int = 38
 ) {
     private var consumedLength: Int = 0
     private var consumedText: String = ""
@@ -402,7 +403,8 @@ class StreamingSentenceChunker(
         var searchStart = consumedLength
 
         while (searchStart < streamedText.length) {
-            val boundary = findNextBoundary(streamedText, searchStart)
+            val allowClauseSplit = searchStart == 0 && consumedLength == 0 && ready.isEmpty()
+            val boundary = findNextBoundary(streamedText, searchStart, allowClauseSplit = allowClauseSplit)
             if (boundary < 0) break
 
             val rawSlice = streamedText.substring(searchStart, boundary)
@@ -413,7 +415,7 @@ class StreamingSentenceChunker(
             } else {
                 // Keep accumulating a tiny fragment (e.g. "1." or "Yes.") with the next sentence
                 // unless there is another boundary right after it.
-                val nextBoundary = findNextBoundary(streamedText, boundary)
+                val nextBoundary = findNextBoundary(streamedText, boundary, allowClauseSplit = false)
                 if (nextBoundary < 0) break
                 val mergedSlice = streamedText.substring(searchStart, nextBoundary)
                 val mergedClean = SpeechTextSanitizer.sanitize(mergedSlice)
@@ -443,7 +445,7 @@ class StreamingSentenceChunker(
         return splitIfTooLong(cleaned)
     }
 
-    private fun findNextBoundary(text: String, start: Int): Int {
+    private fun findNextBoundary(text: String, start: Int, allowClauseSplit: Boolean = false): Int {
         var i = start
         while (i < text.length) {
             val ch = text[i]
@@ -456,6 +458,11 @@ class StreamingSentenceChunker(
                         i++
                         continue
                     }
+                    return i + 2
+                }
+            } else if (allowClauseSplit && (ch == ',' || ch == ';' || ch == ':' || ch == '—')) {
+                val next = text.getOrNull(i + 1)
+                if ((next == ' ' || next == '\n') && (i - start) >= firstClauseMinChars) {
                     return i + 2
                 }
             } else if (ch == '\n' && text.getOrNull(i + 1) == '\n') {
@@ -500,14 +507,18 @@ sealed class WakeWordMatch {
 private val wakeWordLeadingRegex = Regex(
     pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen)[,\\s]+)?(?:" +
         // "Aegin" direct & natural English STT phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
-        "aegin|agen|agin|aigen|aegyn|egin|egan|again|aiden|aidan|eden|eugene|" +
-        "bacon|megan|taken|pagan|reagan|aiken|akin|aken|aikin|ayken|eiken|eyken|haken|aching|" +
+        // Includes empirically observed Android SODA ("vegan", "bacon", "Aiken") and Windows System.Speech
+        // ("AEG and", "Agee and", "Age and", "Page in", "Page and", "The gent", "Pagenet", "AG") spellings.
+        "aegin|agen|agin|aigen|aegyn|egin|egan|eagan|eagen|again|aiden|aidan|eden|eugene|" +
+        "bacon|vegan|began|megan|meagan|keegan|teagan|taken|pagan|pagenet|reagan|hagen|hagan|sagan|fagin|cajun|" +
+        "aiken|akin|aken|aikin|ayken|eiken|eyken|haken|aching|" +
         "aygin|ayjen|aejen|aegen|aejin|ajen|aijen|aygen|ajin|ajan|igen|edging|" +
+        "aeg\\s+and|agee\\s+and|age\\s+and|page\\s+in|page\\s+and|the\\s+gent|" +
         "age\\s+in|a\\s+gin|a\\s+gen|a\\s+jin|a\\s+jen|e\\s+gin|e\\s+gen|edge\\s+in|egg\\s+in|" +
         "hey\\s+gen|hey\\s+jen|hey\\s+gin|" +
         // "Aegi" direct & natural English STT phonetic renderings (AY-jee, AY-gee, EE-jee, EH-jee, AH-gee)
         "aegi|egi|agi|aggie|aggy|auggie|auggy|edgy|eggy|eggie|angie|agee|agie|iggy|aji|aygee|" +
-        "a\\s+e\\.?\\s*g\\.?|a\\.g\\.|a\\s+g|a\\.j\\.|a\\s+j|e\\.g\\.|e\\s+g|a\\s+gee|e\\s+gee|hey\\s+g|hey\\s+j|hey\\s+gee" +
+        "aeg|a\\.e\\.g\\.?|a\\s+e\\.?\\s*g\\.?|ag|a\\.g\\.|a\\s+g|a\\.j\\.|a\\s+j|e\\.g\\.|e\\s+g|a\\s+gee|e\\s+gee|hey\\s+g|hey\\s+j|hey\\s+gee" +
         ")(?:\\b|[\\s,.:;!?-]|$)(.*)$",
     option = RegexOption.IGNORE_CASE
 )

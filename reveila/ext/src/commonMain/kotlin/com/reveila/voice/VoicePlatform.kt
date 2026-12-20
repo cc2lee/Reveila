@@ -1,5 +1,15 @@
 package com.reveila.voice
 
+/** Short non-verbal audio cues that signal hands-free turn transitions without interrupting conversation. */
+enum class VoiceCue {
+    /** Mic is open / wake word confirmed — user's turn to speak. */
+    READY,
+    /** Utterance ended and transcription/processing began — user should pause a moment. */
+    CAPTURED,
+    /** User spoke while Aegin is still transcribing/thinking — gentle hold-on cue. */
+    BUSY
+}
+
 enum class VoiceCaptureMode {
     /** Native on-device whisper.cpp 16kHz PCM capture & local punctuated transcription (default sovereign engine). */
     WHISPER_LOCAL_PCM,
@@ -90,6 +100,12 @@ interface VoicePlatform {
 
     /** Switches continuous listening between neural and energy-based voice detection (takes effect live). */
     fun setNeuralVadEnabled(enabled: Boolean) {}
+
+    /** Immediately finalizes an in-progress utterance (cuts trailing silence wait to 0 ms). */
+    fun finishCurrentUtterance() {}
+
+    /** Plays a subtle, short non-verbal audio cue (earcon) for hands-free pacing. */
+    fun playVoiceCue(cue: VoiceCue) {}
 }
 
 enum class HandsFreeTurnStatus {
@@ -114,7 +130,8 @@ data class HandsFreeTurnSnapshot(
     val status: HandsFreeTurnStatus,
     val rawPrompt: String,
     val streamedText: String,
-    val hasGovernancePrompt: Boolean = false
+    val hasGovernancePrompt: Boolean = false,
+    val stageHint: String = ""
 )
 
 /** App-side integration points required by [HandsFreeConversationController]. */

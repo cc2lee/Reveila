@@ -282,4 +282,67 @@ actual object PlatformVoiceController {
     actual fun setNeuralVadEnabled(enabled: Boolean) {
         neuralVadOn = enabled
     }
+
+    actual fun finishCurrentUtterance() {
+        continuous?.finishCurrentUtterance()
+    }
+
+    actual fun playVoiceCue(cue: VoiceCue) {
+        thread(isDaemon = true, name = "aegin-desktop-cue") {
+            runCatching {
+                val sampleRate = 16_000
+                val pcm = synthesizeCueBytes(cue, sampleRate)
+                val fmt = javax.sound.sampled.AudioFormat(sampleRate.toFloat(), 16, 1, true, false)
+                val info = javax.sound.sampled.DataLine.Info(javax.sound.sampled.SourceDataLine::class.java, fmt)
+                if (!javax.sound.sampled.AudioSystem.isLineSupported(info)) return@runCatching
+                val line = javax.sound.sampled.AudioSystem.getLine(info) as javax.sound.sampled.SourceDataLine
+                try {
+                    line.open(fmt, pcm.size.coerceAtLeast(2048))
+                    line.start()
+                    line.write(pcm, 0, pcm.size)
+                    line.drain()
+                } finally {
+                    runCatching { line.stop() }
+                    runCatching { line.close() }
+                }
+            }
+        }
+    }
+
+    private fun synthesizeCueBytes(cue: VoiceCue, sampleRate: Int): ByteArray {
+        fun tone(ms: Int, startHz: Double, endHz: Double, amp: Double): ShortArray {
+            val n = (sampleRate * ms) / 1000
+            val fade = (sampleRate * 10) / 1000
+            val out = ShortArray(n)
+            var phase = 0.0
+            for (i in 0 until n) {
+                val t = if (n > 1) i.toDouble() / (n - 1) else 0.0
+                val freq = startHz + (endHz - startHz) * t
+                phase += 2.0 * kotlin.math.PI * freq / sampleRate
+                val env = when {
+                    i < fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / fade)
+                    i >= n - fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (n - 1 - i) / fade)
+                    else -> 1.0
+                }
+                out[i] = (kotlin.math.sin(phase) * amp * env * Short.MAX_VALUE).toInt().toShort()
+            }
+            return out
+        }
+        val samples = when (cue) {
+            VoiceCue.READY -> {
+                val a = tone(42, 523.25, 523.25, 0.14)
+                val b = tone(55, 659.25, 659.25, 0.14)
+                ShortArray(a.size + b.size).also { a.copyInto(it, 0); b.copyInto(it, a.size) }
+            }
+            VoiceCue.CAPTURED -> tone(72, 440.0, 349.23, 0.12)
+            VoiceCue.BUSY -> tone(65, 310.0, 290.0, 0.10)
+        }
+        val bytes = ByteArray(samples.size * 2)
+        for (i in samples.indices) {
+            val v = samples[i].toInt()
+            bytes[2 * i] = (v and 0xFF).toByte()
+            bytes[2 * i + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        return bytes
+    }
 }

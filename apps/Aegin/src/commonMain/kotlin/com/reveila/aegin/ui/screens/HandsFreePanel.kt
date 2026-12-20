@@ -165,189 +165,323 @@ internal fun HandsFreePanel(
     val hf by controller.state.collectAsState()
     // Read only in VoiceLevelBars' draw phase so mic level updates never recompose this panel.
     val rmsLevel = controller.rmsLevel.collectAsState()
-        val hfAccent = when (hf.phase) {
-            HandsFreePhase.LISTENING -> theme.danger
-            HandsFreePhase.TRANSCRIBING -> theme.cyan
-            HandsFreePhase.THINKING -> theme.primary
-            HandsFreePhase.SPEAKING -> theme.success
-            HandsFreePhase.PAUSED -> theme.warning
-            HandsFreePhase.INACTIVE -> theme.cyan
+    val isStandby = hf.phase == HandsFreePhase.LISTENING && hf.wakeWordEnabled && !hf.awaitingFollowUp && !hf.isCapturingSpeech
+    val isCapturing = hf.phase == HandsFreePhase.LISTENING && hf.isCapturingSpeech
+    val hfAccent = when (hf.phase) {
+        HandsFreePhase.LISTENING -> when {
+            isCapturing -> theme.cyan
+            isStandby -> theme.subText
+            else -> theme.success
         }
-        val hfTitle = when (hf.phase) {
-            HandsFreePhase.LISTENING -> "Hands-Free • Listening"
-            HandsFreePhase.TRANSCRIBING -> "Hands-Free • Transcribing"
-            HandsFreePhase.THINKING -> "Hands-Free • Thinking"
-            HandsFreePhase.SPEAKING -> "Hands-Free • Speaking"
-            HandsFreePhase.PAUSED -> "Hands-Free • Paused"
-            HandsFreePhase.INACTIVE -> "Hands-Free"
+        HandsFreePhase.TRANSCRIBING -> theme.warning
+        HandsFreePhase.THINKING -> theme.primary
+        HandsFreePhase.SPEAKING -> theme.success
+        HandsFreePhase.PAUSED -> theme.warning
+        HandsFreePhase.INACTIVE -> theme.cyan
+    }
+    val hfTitle = when (hf.phase) {
+        HandsFreePhase.LISTENING -> when {
+            isCapturing -> "Hearing you…"
+            isStandby -> "Standby • Wake Word"
+            else -> "Your Turn • Listening"
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(hfAccent.copy(alpha = if (theme.isDark) 0.14f else 0.10f))
-                .border(1.dp, hfAccent.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        HandsFreePhase.TRANSCRIBING -> "Transcribing • Hold On"
+        HandsFreePhase.THINKING -> hf.thinkingDetail.ifBlank { "Thinking • Hold On" }
+        HandsFreePhase.SPEAKING -> "Aegin Speaking"
+        HandsFreePhase.PAUSED -> "Hands-Free • Paused"
+        HandsFreePhase.INACTIVE -> "Hands-Free"
+    }
+    val activeStepIndex = when (hf.phase) {
+        HandsFreePhase.LISTENING -> if (isCapturing) 1 else 0
+        HandsFreePhase.TRANSCRIBING -> 2
+        HandsFreePhase.THINKING -> 3
+        HandsFreePhase.SPEAKING -> 4
+        HandsFreePhase.PAUSED, HandsFreePhase.INACTIVE -> -1
+    }
+    val stepLabels = listOf(
+        if (hf.wakeWordEnabled && !hf.awaitingFollowUp) "Standby" else "Ready",
+        "Hearing",
+        "Transcribing",
+        "Thinking",
+        "Speaking"
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(hfAccent.copy(alpha = if (theme.isDark) 0.14f else 0.10f))
+            .border(1.dp, hfAccent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // 5-stage visual turn-taking stepper so users know at a glance when to speak vs. wait.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            stepLabels.forEachIndexed { idx, label ->
+                val isCurrent = idx == activeStepIndex
+                val isPassed = activeStepIndex > idx
+                val pillBg = when {
+                    isCurrent -> hfAccent.copy(alpha = if (theme.isDark) 0.30f else 0.22f)
+                    isPassed -> hfAccent.copy(alpha = 0.10f)
+                    else -> theme.cardAlt.copy(alpha = 0.55f)
+                }
+                val pillText = when {
+                    isCurrent -> hfAccent
+                    isPassed -> theme.text.copy(alpha = 0.72f)
+                    else -> theme.subText.copy(alpha = 0.65f)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(pillBg)
+                        .then(
+                            if (isCurrent) Modifier.border(1.dp, hfAccent.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                            else Modifier
+                        )
+                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = pillText,
+                        fontSize = 9.sp,
+                        fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                if (hf.phase == HandsFreePhase.LISTENING ||
+                    (hf.phase == HandsFreePhase.SPEAKING &&
+                        ((hf.wakeWordEnabled && platform.isWakeWordInterruptSupported) ||
+                            (!hf.wakeWordEnabled && hf.bargeInEnabled && platform.isVoiceBargeInSupported)))
                 ) {
-                    if (hf.phase == HandsFreePhase.LISTENING ||
-                        (hf.phase == HandsFreePhase.SPEAKING &&
-                            ((hf.wakeWordEnabled && platform.isWakeWordInterruptSupported) ||
-                                (!hf.wakeWordEnabled && hf.bargeInEnabled && platform.isVoiceBargeInSupported)))
+                    val barFactors = listOf(0.45f, 0.85f, 1.0f, 0.75f, 0.5f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.height(16.dp)
                     ) {
-                        val barFactors = listOf(0.45f, 0.85f, 1.0f, 0.75f, 0.5f)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.height(16.dp)
-                        ) {
-                            VoiceLevelBars(level = { rmsLevel.value }, factors = barFactors, idleColor = hfAccent, activeColor = theme.cyan)
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(hfAccent)
-                        )
+                        VoiceLevelBars(level = { rmsLevel.value }, factors = barFactors, idleColor = hfAccent, activeColor = theme.cyan)
                     }
-                    Text(
-                        text = hfTitle,
-                        color = hfAccent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold
+                } else if (hf.phase == HandsFreePhase.TRANSCRIBING || hf.phase == HandsFreePhase.THINKING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 2.dp,
+                        color = hfAccent
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(hfAccent)
                     )
                 }
                 Text(
-                    text = when {
-                        hf.phase == HandsFreePhase.SPEAKING &&
-                            hf.wakeWordEnabled &&
-                            platform.isWakeWordInterruptSupported ->
-                            "Say \"Aegin\" or \"Aegi\" to interrupt"
-                        hf.wakeWordEnabled && hf.awaitingFollowUp ->
-                            "Listening for your request…"
-                        hf.wakeWordEnabled ->
-                            "Say \"Aegin\" or \"Aegi\" to talk"
-                        hf.phase == HandsFreePhase.SPEAKING &&
-                            hf.bargeInEnabled &&
-                            platform.isVoiceBargeInSupported ->
-                            "Speak anytime to interrupt"
-                        else ->
-                            "Say \"stop hands-free\" to exit"
-                    },
-                    color = theme.subText,
-                    fontSize = 10.sp
-                )
-            }
-
-            if (hf.userTranscript.isNotBlank()) {
-                Text(
-                    text = "You: ${hf.userTranscript}",
-                    color = theme.text,
+                    text = hfTitle,
+                    color = hfAccent,
                     fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
-            if (hf.spokenCaption.isNotBlank()) {
-                Text(
-                    text = hf.spokenCaption,
-                    color = theme.subText,
-                    fontSize = 11.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = when {
+                    hf.phase == HandsFreePhase.TRANSCRIBING ->
+                        "Mic paused — wait a beat"
+                    hf.phase == HandsFreePhase.THINKING ->
+                        "Processing — wait for green"
+                    isCapturing ->
+                        "Pause briefly to send"
+                    hf.phase == HandsFreePhase.SPEAKING &&
+                        hf.wakeWordEnabled &&
+                        platform.isWakeWordInterruptSupported ->
+                        "Say \"Aegin\" or \"Aegi\" to interrupt"
+                    hf.wakeWordEnabled && hf.awaitingFollowUp ->
+                        "Go ahead — listening…"
+                    hf.wakeWordEnabled ->
+                        "Say \"Aegin\" or \"Aegi\" to talk"
+                    hf.phase == HandsFreePhase.SPEAKING &&
+                        hf.bargeInEnabled &&
+                        platform.isVoiceBargeInSupported ->
+                        "Speak anytime to interrupt"
+                    else ->
+                        "Say \"stop hands-free\" to exit"
+                },
+                color = if (hf.phase == HandsFreePhase.TRANSCRIBING || hf.phase == HandsFreePhase.THINKING) hfAccent else theme.subText,
+                fontSize = 10.sp,
+                fontWeight = if (hf.phase == HandsFreePhase.TRANSCRIBING || hf.phase == HandsFreePhase.THINKING) FontWeight.SemiBold else FontWeight.Normal
+            )
+        }
 
+        if (isCapturing) {
+            HandsFreeSilenceProgressBar(controller = controller, accent = theme.cyan, trackColor = theme.cardAlt, labelColor = theme.subText)
+        }
+
+        if (hf.busySpeechWarning.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(theme.warning.copy(alpha = 0.18f))
+                    .border(1.dp, theme.warning.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = hf.busySpeechWarning,
+                    color = theme.warning,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (hf.userTranscript.isNotBlank()) {
+            Text(
+                text = "You: ${hf.userTranscript}",
+                color = theme.text,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (hf.spokenCaption.isNotBlank()) {
+            Text(
+                text = hf.spokenCaption,
+                color = theme.subText,
+                fontSize = 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (hf.completedTurns == 0 && hf.phase == HandsFreePhase.LISTENING && !isCapturing && hf.busySpeechWarning.isBlank()) {
+            Text(
+                text = "Tip: Speak at a steady pace, then pause a beat when finished.",
+                color = theme.subText.copy(alpha = 0.8f),
+                fontSize = 10.sp
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when (hf.phase) {
+                HandsFreePhase.SPEAKING -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.primary.copy(alpha = 0.2f))
+                            .border(1.dp, theme.primary.copy(alpha = 0.55f), CircleShape)
+                            .clickable { controller.interruptAndListen() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Interrupt & Speak",
+                            color = theme.primary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                HandsFreePhase.LISTENING -> {
+                    if (isCapturing) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(theme.cyan.copy(alpha = 0.22f))
+                                .border(1.dp, theme.cyan.copy(alpha = 0.65f), CircleShape)
+                                .clickable { controller.sendCurrentUtteranceNow() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Send Now",
+                                color = theme.cyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.cardAlt)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { controller.pause("Paused — tap Resume to continue") }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Pause",
+                            color = theme.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                HandsFreePhase.PAUSED -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.success.copy(alpha = 0.2f))
+                            .border(1.dp, theme.success.copy(alpha = 0.55f), CircleShape)
+                            .clickable {
+                                controller.resume()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Resume",
+                            color = theme.success,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                HandsFreePhase.THINKING, HandsFreePhase.TRANSCRIBING -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.cardAlt)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { controller.pause("Paused — tap Resume to continue") }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Pause",
+                            color = theme.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                HandsFreePhase.INACTIVE -> {}
+            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                when (hf.phase) {
-                    HandsFreePhase.SPEAKING -> {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(theme.primary.copy(alpha = 0.2f))
-                                .border(1.dp, theme.primary.copy(alpha = 0.55f), CircleShape)
-                                .clickable { controller.interruptAndListen() }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Interrupt & Speak",
-                                color = theme.primary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    HandsFreePhase.LISTENING -> {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(theme.cardAlt)
-                                .border(1.dp, theme.glassBorder, CircleShape)
-                                .clickable { controller.pause("Paused — tap Resume to continue") }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Pause",
-                                color = theme.text,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    HandsFreePhase.PAUSED -> {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(theme.success.copy(alpha = 0.2f))
-                                .border(1.dp, theme.success.copy(alpha = 0.55f), CircleShape)
-                                .clickable {
-                                    controller.resume()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Resume",
-                                color = theme.success,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    HandsFreePhase.THINKING, HandsFreePhase.TRANSCRIBING -> {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(theme.cardAlt)
-                                .border(1.dp, theme.glassBorder, CircleShape)
-                                .clickable { controller.pause("Paused — tap Resume to continue") }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Pause",
-                                color = theme.text,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    HandsFreePhase.INACTIVE -> {}
-                }
-                Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -364,7 +498,7 @@ internal fun HandsFreePanel(
                             controller.setWakeWordEnabled(next)
                             onPersistWakeWord(next)
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = if (hf.wakeWordEnabled) "Wake: Aegin" else "Wake: Off",
@@ -390,7 +524,7 @@ internal fun HandsFreePanel(
                                 controller.setBargeInEnabled(next)
                                 onPersistBargeIn(next)
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 9.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = if (hf.bargeInEnabled) "Barge-In: Headset" else "Barge-In: Off",
@@ -400,45 +534,84 @@ internal fun HandsFreePanel(
                         )
                     }
                 }
-                if (controller.isNeuralVadSupported) {
-                    // Neural (Silero) voice detection: ignores loud non-speech noise and catches quiet speech.
-                    // The ~0.6 MB model downloads on first use.
-                    val vadOn = hf.neuralVadEnabled
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (vadOn) theme.primary.copy(alpha = 0.16f) else theme.cardAlt)
-                            .border(1.dp, if (vadOn) theme.primary.copy(alpha = 0.5f) else theme.glassBorder, CircleShape)
-                            .clickable(enabled = !hf.neuralVadPreparing) { controller.setNeuralVadEnabled(!vadOn) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = when {
-                                hf.neuralVadPreparing -> "VAD: …"
-                                vadOn -> "VAD: Neural"
-                                else -> "VAD: Basic"
-                            },
-                            color = if (vadOn) theme.primary else theme.subText,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(theme.danger.copy(alpha = 0.16f))
-                        .border(1.dp, theme.danger.copy(alpha = 0.5f), CircleShape)
-                        .clickable { controller.stop() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .background(if (hf.audioCuesEnabled) theme.success.copy(alpha = 0.15f) else theme.cardAlt)
+                        .border(
+                            1.dp,
+                            if (hf.audioCuesEnabled) theme.success.copy(alpha = 0.45f) else theme.glassBorder,
+                            CircleShape
+                        )
+                        .clickable { controller.setAudioCuesEnabled(!hf.audioCuesEnabled) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = "End",
-                        color = theme.danger,
-                        fontSize = 11.sp,
+                        text = if (hf.audioCuesEnabled) "Chimes: On" else "Chimes: Off",
+                        color = if (hf.audioCuesEnabled) theme.success else theme.subText,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(theme.danger.copy(alpha = 0.16f))
+                    .border(1.dp, theme.danger.copy(alpha = 0.5f), CircleShape)
+                    .clickable { controller.stop() }
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "End",
+                    color = theme.danger,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
+    }
+}
+
+/**
+ * Leaf composable that visualizes trailing-silence countdown while the user pauses at the end of a spoken turn.
+ * Collects [HandsFreeConversationController.silenceProgress] in isolation so [HandsFreePanel] never recomposes.
+ */
+@Composable
+private fun HandsFreeSilenceProgressBar(
+    controller: HandsFreeConversationController,
+    accent: Color,
+    trackColor: Color,
+    labelColor: Color
+) {
+    val progress by controller.silenceProgress.collectAsState()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(trackColor)
+        ) {
+            if (progress > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+            }
+        }
+        Text(
+            text = if (progress >= 0.2f) "Locking in…" else "Listening…",
+            color = if (progress >= 0.2f) accent else labelColor,
+            fontSize = 9.sp,
+            fontWeight = if (progress >= 0.2f) FontWeight.Bold else FontWeight.Normal
+        )
+    }
 }

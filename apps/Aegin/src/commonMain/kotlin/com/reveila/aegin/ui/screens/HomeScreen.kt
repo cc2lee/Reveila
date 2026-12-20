@@ -356,15 +356,18 @@ fun HomeScreen(
         try {
             handsFree.setWakeWordEnabled(AeginBridge.getStorageItem("hands_free_wake_word") == "true")
             handsFree.setBargeInEnabled(AeginBridge.getStorageItem("hands_free_barge_in") == "true")
-            handsFree.onNeuralVadSettingChanged = { on ->
+            // Neural (Silero) VAD is enabled automatically in the background (silent fallback to energy VAD if offline).
+            handsFree.prepareNeuralVadSilently()
+            val savedCues = AeginBridge.getStorageItem("hands_free_audio_cues")
+            if (savedCues != null) handsFree.setAudioCuesEnabled(savedCues != "false")
+            handsFree.onAudioCuesSettingChanged = { on ->
                 scope.launch {
                     try {
-                        AeginBridge.setStorageItem("hands_free_neural_vad", on.toString())
+                        AeginBridge.setStorageItem("hands_free_audio_cues", on.toString())
                     } catch (_: Exception) {
                     }
                 }
             }
-            if (AeginBridge.getStorageItem("hands_free_neural_vad") == "true") handsFree.setNeuralVadEnabled(true)
         } catch (_: Exception) {
         }
     }
@@ -378,6 +381,7 @@ fun HomeScreen(
     }
 
     var voiceRmsLevel by ui.voiceRmsLevel
+    var activeVoiceCaptureMode by remember { mutableStateOf(VoiceCaptureMode.OS_SPEECH_RECOGNIZER) }
 
     fun toggleVoiceInput(onAutoSend: (String) -> Unit = {}) {
         if (isVoiceTranscribing) return
@@ -385,7 +389,7 @@ fun HomeScreen(
             pendingAutoSendAfterVoice = false
             isVoiceListening = false
             voiceRmsLevel = 0f
-            if (PlatformVoiceController.isWhisperLocalAvailable) {
+            if (activeVoiceCaptureMode == VoiceCaptureMode.WHISPER_LOCAL_PCM) {
                 isVoiceTranscribing = true
                 voiceStatusBanner = "Transcribing locally with whisper.cpp..."
             }
@@ -399,9 +403,11 @@ fun HomeScreen(
             val useSpecialistAudio = AeginBridge.hasAudioInputSpecialist()
             val mode = when {
                 useSpecialistAudio -> VoiceCaptureMode.AUDIO_RECORD_WAV
+                PlatformVoiceController.isOsSpeechRecognizerAvailable -> VoiceCaptureMode.OS_SPEECH_RECOGNIZER
                 PlatformVoiceController.isWhisperLocalAvailable -> VoiceCaptureMode.WHISPER_LOCAL_PCM
                 else -> VoiceCaptureMode.OS_SPEECH_RECOGNIZER
             }
+            activeVoiceCaptureMode = mode
             val prefixBeforeVoice = prompt.trim()
             isVoiceListening = true
             voiceStatusBanner = when (mode) {

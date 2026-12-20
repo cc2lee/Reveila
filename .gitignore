@@ -62,6 +62,10 @@ scratch/
 *.bin
 *.safetensors
 *.onnx
+# Track small bundled hands-free voice models (Sherpa KWS ~6 MB + Silero VAD ~0.6 MB) for offline builds
+!assets/kws/*.onnx
+!assets/vad/*.onnx
+!apps/Aegin/libs/*.jar
 *.pte
 *.tflite
 **/models/*.json

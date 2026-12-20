@@ -64,4 +64,8 @@ object AeginVoicePlatform : VoicePlatform {
         PlatformVoiceController.prepareNeuralVad(onStatus, onDone)
 
     override fun setNeuralVadEnabled(enabled: Boolean) = PlatformVoiceController.setNeuralVadEnabled(enabled)
+
+    override fun finishCurrentUtterance() = PlatformVoiceController.finishCurrentUtterance()
+
+    override fun playVoiceCue(cue: com.reveila.voice.VoiceCue) = PlatformVoiceController.playVoiceCue(cue)
 }

@@ -46,4 +46,6 @@ actual object PlatformVoiceController {
         onDone(false, "Neural voice detection is not available on this platform yet.")
     }
     actual fun setNeuralVadEnabled(enabled: Boolean) {}
+    actual fun finishCurrentUtterance() {}
+    actual fun playVoiceCue(cue: com.reveila.voice.VoiceCue) {}
 }
