@@ -818,7 +818,7 @@ open class AgenticFabric : SystemComponent() {
             isOnDevice = true
         )
         val rendered = Prompt.buildSystemPrompt(
-            role = "Reveila (also known as Aegin or Aegi), a sovereign on-device AI assistant in the '$activeSpaceName' Space",
+            role = "Reveila (pronounced reh-VAY-luh, ruh-VAY-luh, or ruh-VEE-luh; also known as Aegin [AY-jin / AY-gin], Aegi [AY-jee / AY-gee], or Aegis [EE-jis / AY-jis]), a sovereign on-device AI assistant in the '$activeSpaceName' Space",
             spaceName = activeSpaceName,
             tools = emptyList(),
             vaultContext = ragSnippets,
@@ -3075,7 +3075,7 @@ open class AgenticFabric : SystemComponent() {
             isOnDevice = isOnDevice
         )
         val renderedPrompt = Prompt.buildSystemPrompt(
-            role = "Reveila (also known as Aegin or Aegi), a Sovereign AI Agent (Space: ${session.spaceName})",
+            role = "Reveila (pronounced reh-VAY-luh, ruh-VAY-luh, or ruh-VEE-luh; also known as Aegin [AY-jin / AY-gin], Aegi [AY-jee / AY-gee], or Aegis [EE-jis / AY-jis]), a Sovereign AI Agent (Space: ${session.spaceName})",
             spaceName = session.spaceName,
             tools = if (promptMode == PromptMode.AGENTIC_JSON) tools else emptyList(),
             vaultContext = searchKnowledgeVault(userPrompt),

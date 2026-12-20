@@ -506,7 +506,9 @@ sealed class WakeWordMatch {
 
 private val wakeWordLeadingRegex = Regex(
     pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen)[,\\s]+)?(?:" +
-        // "Reveila" direct & natural English STT phonetic renderings (re-VAY-la, re-VEE-la, re-VEL-a)
+        // "Aegis" real-English wake word (EE-jis / AY-jis / AY-jees) & Windows System.Speech variants
+        "aegis|a\\s+aegis|egis|eejis|ejis|ayjis|ajis|ayjees|aeg\\s+is|ag's|" +
+        // "Reveila" direct & natural English STT phonetic renderings (reh-VAY-luh, ruh-VAY-luh, ruh-VEE-luh)
         "reveila|revayla|reveela|revela|revila|ravila|raveela|revella|revilla|revelia|reveala|revel\\s+a|" +
         "rebel\\s+at|prevail\\s+at|bridle\\s+at|" +
         // "Aegin" direct & natural English STT phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
@@ -531,10 +533,10 @@ private val wakeWordLeadingRegex = Regex(
  * contextual replacement right after a leading call word ("hey", "ok", "okay", "listen"), never on their own,
  * so ordinary sentences that merely start with "agent …" or "Asian …" never activate Aegin.
  */
-val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "aegean", "asian")
+val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "aegean", "asian", "ages")
 
 private val wakeWordContextualRegex = Regex(
-    pattern = "^\\s*(?:hey|ok|okay|listen)[,\\s]+(?:aging|agent|aegean|asian)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
+    pattern = "^\\s*(?:hey|ok|okay|listen)[,\\s]+(?:aging|agent|aegean|asian|ages)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
     option = RegexOption.IGNORE_CASE
 )
 
@@ -621,7 +623,9 @@ fun isHandsFreeExitCommand(transcript: String): Boolean {
         "goodbye aegin",
         "bye aegin",
         "goodbye reveila",
-        "bye reveila"
+        "bye reveila",
+        "goodbye aegis",
+        "bye aegis"
     )
     return norm in exactMatches
 }

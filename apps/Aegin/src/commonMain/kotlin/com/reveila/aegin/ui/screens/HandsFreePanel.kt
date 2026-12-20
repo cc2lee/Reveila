@@ -312,11 +312,11 @@ internal fun HandsFreePanel(
                     hf.phase == HandsFreePhase.SPEAKING &&
                         hf.wakeWordEnabled &&
                         platform.isWakeWordInterruptSupported ->
-                        "Say \"Reveila\" or \"Aegin\" to interrupt"
+                        "Say \"Hey Aegis\", \"Reveila\", or \"Aegin\" to interrupt"
                     hf.wakeWordEnabled && hf.awaitingFollowUp ->
                         "Go ahead — listening…"
                     hf.wakeWordEnabled ->
-                        "Say \"Reveila\" or \"Aegin\" to talk"
+                        "Say \"Hey Aegis\", \"Reveila\", or \"Aegin\""
                     hf.phase == HandsFreePhase.SPEAKING &&
                         hf.bargeInEnabled &&
                         platform.isVoiceBargeInSupported ->

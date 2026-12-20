@@ -2521,6 +2521,43 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
+                        text = "Hands-Free Voice & Wake Words",
+                        color = theme.text,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "When Wake Word mode is on, say any of these names to wake the assistant (Wait for the green \"Your Turn • Listening\" indicator and chime, or speak your question right away):",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Text(
+                        text = "• Hey Aegis (recommended English word) — pronounced EE-jis (/ˈiː.dʒɪs/) or AY-jis / AY-jees (/ˈeɪ.dʒɪs/).\n" +
+                            "• Reveila — pronounced reh-VAY-luh (/rɛˈveɪ.lə/), ruh-VAY-luh (/rəˈveɪ.lə/), or ruh-VEE-luh (/rəˈviː.lə/).\n" +
+                            "• Aegin — pronounced AY-jin (/ˈeɪ.dʒɪn/) or AY-gin (/ˈeɪ.ɡɪn/).\n" +
+                            "• Aegi — pronounced AY-jee (/ˈeɪ.dʒi/) or AY-gee (/ˈeɪ.ɡi/).",
+                        color = theme.text,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                    Text(
+                        text = "Tips: Speak at a steady pace—brief mid-sentence pauses (~1.5s) are supported, and you can tap \"Send Now\" to skip the trailing pause. While the card shows amber \"Transcribing\" or \"Thinking\", wait for green before starting your next question. Say \"stop hands-free\" or \"goodbye Reveila\" anytime to exit.",
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
                         text = "How Your 3 Document Folders Work",
                         color = theme.text,
                         fontSize = 14.sp,

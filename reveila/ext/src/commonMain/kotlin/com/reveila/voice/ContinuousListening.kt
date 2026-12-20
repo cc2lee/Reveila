@@ -207,7 +207,8 @@ private val COMMON_UTTERANCE_STARTERS = setOf(
 private val WAKE_CONFIRMED_TWO_WORD_PREFIXES = setOf(
     "e.g. and", "each and", "h and", "the aegean", "the gent", "the june", "the two",
     "haji and", "bj and", "dj and", "teenage and",
-    "rebel at", "prevail at", "bridle at", "they revel", "a rebel"
+    "rebel at", "prevail at", "bridle at", "they revel", "a rebel",
+    "aeg is", "each s", "the gist", "t g's", "ge just"
 )
 
 /**

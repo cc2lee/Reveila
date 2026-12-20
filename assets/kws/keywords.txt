@@ -59,3 +59,30 @@
 ▁HE Y ▁RE VI LA :2.0 #0.18 @Hey_Reveila
 ▁HE Y ▁RE V EL A :2.0 #0.18 @Hey_Reveila
 ▁O K ▁RE VE I LA :2.0 #0.18 @Hey_Reveila
+▁RE V A Y LA :2.0 #0.20 @Reveila
+▁RE V E E LA :2.0 #0.20 @Reveila
+▁HE Y ▁RE V A Y LA :2.0 #0.18 @Hey_Reveila
+▁HE Y ▁RE V E E LA :2.0 #0.18 @Hey_Reveila
+▁O K ▁RE V A Y LA :2.0 #0.18 @Hey_Reveila
+▁O K ▁RE V E E LA :2.0 #0.18 @Hey_Reveila
+▁A Y J IN :2.0 #0.20 @Aegin
+▁A Y G IN :2.0 #0.20 @Aegin
+▁A Y J E E :2.0 #0.20 @Aegi
+▁A Y G E E :2.0 #0.20 @Aegi
+▁HE Y ▁A Y J IN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A Y G IN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A Y J E E :2.0 #0.18 @Hey_Aegi
+▁HE Y ▁A Y G E E :2.0 #0.18 @Hey_Aegi
+▁A E G I S :2.0 #0.20 @Aegis
+▁E G I S :2.0 #0.20 @Aegis
+▁E J I S :2.0 #0.20 @Aegis
+▁A J I S :2.0 #0.20 @Aegis
+▁A Y J I S :2.0 #0.20 @Aegis
+▁A Y G I S :2.0 #0.20 @Aegis
+▁HE Y ▁A E G I S :2.0 #0.18 @Hey_Aegis
+▁HE Y ▁E G I S :2.0 #0.18 @Hey_Aegis
+▁HE Y ▁E J I S :2.0 #0.18 @Hey_Aegis
+▁HE Y ▁A J I S :2.0 #0.18 @Hey_Aegis
+▁HE Y ▁A Y J I S :2.0 #0.18 @Hey_Aegis
+▁O K ▁A E G I S :2.0 #0.18 @Hey_Aegis
+▁O K ▁E G I S :2.0 #0.18 @Hey_Aegis

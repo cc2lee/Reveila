@@ -485,5 +485,32 @@ class HandsFreeVoiceEngineTest {
             matchHandsFreeWakeWord("Rebel at what time is it")
         )
         assertTrue(isHandsFreeExitCommand("Goodbye Reveila"))
+
+        // "Hey Aegis" / "Aegis" (both EE-jis and AY-jis pronunciations + Windows STT variants)
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it?"),
+            matchHandsFreeWakeWord("Hey Aegis, what time is it?")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check my reminders"),
+            matchHandsFreeWakeWord("Aegis check my reminders")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Hey Aegis!"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("A aegis"))
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("AEG is what time is it")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("AG's what time is it")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Set a timer"),
+            matchHandsFreeWakeWord("Hey ages, set a timer")
+        )
+        // "Ages" alone must NOT trigger ordinary sentences
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Ages ago we visited Rome"))
+        assertTrue(isHandsFreeExitCommand("Goodbye Aegis"))
     }
 }
