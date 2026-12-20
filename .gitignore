@@ -62,14 +62,13 @@ scratch/
 *.bin
 *.safetensors
 *.onnx
-# Track small bundled hands-free voice models (Sherpa KWS ~6 MB + Silero VAD ~0.6 MB) for offline builds
-!assets/kws/*.onnx
-!assets/vad/*.onnx
-!apps/Aegin/libs/*.jar
 *.pte
 *.tflite
 **/models/*.json
 !**/system-home/**/models/*.json
+# Keep the entire root assets/ folder and bundled Aegin voice runtime JARs tracked in Git
+!assets/**
+!apps/Aegin/libs/*.jar
 
 # Local runtime databases
 *.db
@@ -84,6 +83,7 @@ scratch/
 *.log
 build_log.txt
 logs/
+.tmp/
 tmp/
 temp/
 
