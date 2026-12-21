@@ -670,12 +670,13 @@ internal class TtsPcmPlayer(
                 val keepWarm = t != null && rate > 0 &&
                     (active != null || breathTicksRemaining > 0 || (lastAudioMs > 0L && nowMs - lastAudioMs < KEEP_WARM_IDLE_MS))
 
-                if (!keepWarm || t == null) {
+                if (!keepWarm) {
                     // Truly idle (>25 s since last TTS): rest cheaply until next enqueue
                     synchronized(signal) { runCatching { signal.wait(30) } }
                     nextTickNs = 0L
                     continue
                 }
+                val activeTrack = t!!
 
                 val chunk = rate / 100 // exact 10 ms frame (e.g. 240 samples @ 24 kHz)
                 if (tickBytes.size != chunk * 2) {
@@ -684,16 +685,19 @@ internal class TtsPcmPlayer(
                     tickRef = ShortArray(chunk * 3 + 16)
                 }
 
-                // Pace strictly on a monotonic 10 ms grid, keeping a steady ~30 ms AudioTrack cushion (never > 40 ms).
-                val curHead = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                // Pace strictly on a monotonic 10 ms grid ONCE the AudioTrack DAC has started moving.
+                // On cold start (curHead == 0), Android's MODE_STREAM AudioTrack does not start playback until
+                // its internal buffer reaches its start threshold (~bufferSizeInFrames), so never stall below it!
+                val curHead = activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                 if (trackFramesWritten < curHead) trackFramesWritten = curHead
                 val targetCushionFrames = (rate * PACING_CUSHION_MS) / 1000L
                 val bufferedInTrack = trackFramesWritten - curHead
-                if (bufferedInTrack >= targetCushionFrames + chunk) {
+                val dacMoving = curHead > 0L
+                if (dacMoving && bufferedInTrack >= maxOf(targetCushionFrames + chunk, activeTrack.bufferSizeInFrames.toLong())) {
                     synchronized(signal) { runCatching { signal.wait(6) } }
                     continue
                 }
-                if (bufferedInTrack >= targetCushionFrames) {
+                if (dacMoving && bufferedInTrack >= targetCushionFrames) {
                     val sleepNs = nextTickNs - System.nanoTime()
                     if (sleepNs > 1_000_000L) {
                         val sleepMs = (sleepNs / 1_000_000L).coerceAtMost(12L)
@@ -741,7 +745,7 @@ internal class TtsPcmPlayer(
                         }
                     } else {
                         // EOF reached: continue streaming silence until hardware DAC finishes presenting endFrame
-                        val headNow = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        val headNow = activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                         if (headNow >= cur.endFrame || nowMs - lastAudioMs > 500L) {
                             val uid = cur.item.uid
                             val gen = cur.gen
@@ -760,8 +764,8 @@ internal class TtsPcmPlayer(
                 }
 
                 // Write this exact 10 ms frame to AudioTrack AND push the identical 16 kHz 10 ms frame to EchoReference!
-                if (t.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { t.play() }
-                val w = runCatching { t.write(tickPcm, 0, chunk) }.getOrDefault(0)
+                if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { activeTrack.play() }
+                val w = runCatching { activeTrack.write(tickPcm, 0, chunk) }.getOrDefault(0)
                 if (w > 0) {
                     trackFramesWritten += w
                     ticksSinceStart++
@@ -777,7 +781,7 @@ internal class TtsPcmPlayer(
                         val isSpeechFrame = cur != null && !cur.eof
                         EchoReference.push(tickRef, refN, hasAudio = isSpeechFrame)
                     }
-                    updateHardwareRenderLatency(t, rate, trackFramesWritten)
+                    updateHardwareRenderLatency(activeTrack, rate, trackFramesWritten)
                 }
             }
         } finally {
