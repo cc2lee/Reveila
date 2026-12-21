@@ -1,0 +1,55 @@
+▁RE VE I LA :2.5 #0.14 @Reveila
+▁RE VE IL A :2.5 #0.14 @Reveila
+▁RE VE AL A :2.5 #0.14 @Reveila
+▁RE VE LA :2.5 #0.14 @Reveila
+▁RA VE LA :2.5 #0.14 @Reveila
+▁RE VI LA :2.5 #0.14 @Reveila
+▁RO VI LA :2.5 #0.14 @Reveila
+▁HE Y ▁RE VE I LA :2.5 #0.13 @Hey_Reveila
+▁HE Y ▁RE VE AL A :2.5 #0.13 @Hey_Reveila
+▁HE Y ▁RA VE LA :2.5 #0.13 @Hey_Reveila
+▁HE Y ▁RE VE L :2.5 #0.13 @Hey_Reveila
+▁A E G IS :2.2 #0.18 @Aegis
+▁E G IS :2.2 #0.18 @Aegis
+▁E A G IS :2.2 #0.18 @Aegis
+▁E J IS :2.2 #0.18 @Aegis
+▁A J IS :2.2 #0.18 @Aegis
+▁A G IS :2.2 #0.18 @Aegis
+▁A GE S :2.2 #0.18 @Aegis
+▁ AGE S :2.2 #0.18 @Aegis
+▁HE Y ▁A E G IS :2.5 #0.14 @Hey_Aegis
+▁HE Y ▁E G IS :2.5 #0.14 @Hey_Aegis
+▁HE Y ▁E A G IS :2.5 #0.14 @Hey_Aegis
+▁HE Y ▁E J IS :2.5 #0.14 @Hey_Aegis
+▁HE Y ▁A J IS :2.5 #0.14 @Hey_Aegis
+▁HE Y ▁A GE S :2.5 #0.14 @Hey_Aegis
+▁HE Y ▁ AGE S :2.5 #0.14 @Hey_Aegis
+▁HE Y ▁E G Y S :2.5 #0.14 @Hey_Aegis
+▁A E G IS ▁ST O P :2.5 #0.13 @Aegis_Stop
+▁E G IS ▁ST O P :2.5 #0.13 @Aegis_Stop
+▁E A G IS ▁ST O P :2.5 #0.13 @Aegis_Stop
+▁A GE S ▁ST O P :2.5 #0.13 @Aegis_Stop
+▁ AGE S ▁ST O P :2.5 #0.13 @Aegis_Stop
+▁E J IS ▁ST O P :2.5 #0.13 @Aegis_Stop
+▁A E G IS ▁LI S T EN :2.5 #0.13 @Aegis_Listen
+▁E G IS ▁LI S T EN :2.5 #0.13 @Aegis_Listen
+▁E A G IS ▁LI S T EN :2.5 #0.13 @Aegis_Listen
+▁A GE S ▁LI S T EN :2.5 #0.13 @Aegis_Listen
+▁ AGE S ▁LI S T EN :2.5 #0.13 @Aegis_Listen
+▁E J IS ▁LI S T EN :2.5 #0.13 @Aegis_Listen
+▁A E G IN :2.0 #0.22 @Aegin
+▁A G IN :2.0 #0.22 @Aegin
+▁A G EN :2.0 #0.22 @Aegin
+▁E G IN :2.0 #0.22 @Aegin
+▁A J IN :2.0 #0.22 @Aegin
+▁HE Y ▁A E G IN :2.5 #0.14 @Hey_Aegin
+▁HE Y ▁A G IN :2.5 #0.14 @Hey_Aegin
+▁HE Y ▁A G EN :2.5 #0.14 @Hey_Aegin
+▁HE Y ▁A G ENT :2.5 #0.14 @Hey_Aegin
+▁HE Y ▁A E GE AN :2.5 #0.14 @Hey_Aegin
+▁A E G IN ▁ST O P :2.5 #0.13 @Aegin_Stop
+▁A G IN ▁ST O P :2.5 #0.13 @Aegin_Stop
+▁A G EN ▁ST O P :2.5 #0.13 @Aegin_Stop
+▁A E G IN ▁LI S T EN :2.5 #0.13 @Aegin_Listen
+▁A G IN ▁LI S T EN :2.5 #0.13 @Aegin_Listen
+▁A G EN ▁LI S T EN :2.5 #0.13 @Aegin_Listen

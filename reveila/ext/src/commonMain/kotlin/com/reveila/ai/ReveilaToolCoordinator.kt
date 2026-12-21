@@ -861,16 +861,16 @@ class ReveilaToolCoordinator(
                 }
                 toolName == "virtual_browser" && action == "submit" -> {
                     val host = scope.substringAfter(':', "this website")
-                    "Allow Aegin to submit this form on $host?"
+                    "Allow Aegis to submit this form on $host?"
                 }
                 toolName == "terminal" -> {
-                    "Allow Aegin to run this script on your device?"
+                    "Allow Aegis to run this script on your device?"
                 }
                 toolName == "resumable_download" -> {
-                    "Allow Aegin to download this file?"
+                    "Allow Aegis to download this file?"
                 }
                 else -> {
-                    "Allow Aegin to run $toolName ($action)?"
+                    "Allow Aegis to run $toolName ($action)?"
                 }
             }
             workflowPlanStore.markWaitingForUser(

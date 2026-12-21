@@ -17,7 +17,6 @@ data class HandsFreeUiState(
     val userTranscript: String = "",
     val spokenCaption: String = "",
     val wakeWordEnabled: Boolean = false,
-    val bargeInEnabled: Boolean = false,
     val awaitingFollowUp: Boolean = false,
     /** Neural (Silero) voice detection is active for continuous listening. */
     val neuralVadEnabled: Boolean = false,
@@ -119,7 +118,7 @@ class HandsFreeConversationController(
     init {
         observers = scope.launch {
             launch {
-                _state.map { Triple(it.phase, it.bargeInEnabled, it.wakeWordEnabled) }
+                _state.map { it.phase }
                     .distinctUntilChanged()
                     .collect { syncBargeInMonitor() }
             }
@@ -134,14 +133,17 @@ class HandsFreeConversationController(
     // ------------------------------------------------------------------ public API
 
     fun setWakeWordEnabled(enabled: Boolean) {
+        val changed = _state.value.wakeWordEnabled != enabled
         update { it.copy(wakeWordEnabled = enabled, awaitingFollowUp = false) }
         followUpDeadlineMs = 0L
         if (phase == HandsFreePhase.LISTENING) {
-            setCaption(if (enabled) "Standby • Say \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\"" else "Your turn — speak at a steady pace")
+            if (changed) {
+                startListeningCycle(announceReadyCue = !enabled)
+            } else {
+                setCaption(if (enabled) wakeListeningCaption() else "Your turn — speak at a steady pace")
+            }
         }
     }
-
-    fun setBargeInEnabled(enabled: Boolean) = update { it.copy(bargeInEnabled = enabled) }
 
     /** Invoked when audio cues setting changes (persist it from the host). */
     var onAudioCuesSettingChanged: ((Boolean) -> Unit)? = null
@@ -357,8 +359,14 @@ class HandsFreeConversationController(
         }
     }
 
-    /** Stops speech/turn, then listens immediately (Interrupt & Speak button, barge-in, wake word). */
-    fun interruptAndListen(triggeredByWakeWord: Boolean = false, customCaption: String? = null) {
+    /**
+     * Stops speech/turn and returns immediately into the active Listening loop without requiring
+     * a wake word and with no auto-timeout (stays listening until the user speaks, pauses, or ends).
+     */
+    fun interruptAndListen(
+        triggeredByWakeWord: Boolean = false,
+        customCaption: String? = null
+    ) {
         if (phase == HandsFreePhase.INACTIVE) return
         cancelPendingTransition()
         platform.stopBargeInMonitor()
@@ -373,10 +381,11 @@ class HandsFreeConversationController(
         followUpDeadlineMs = 0L
         chunker.reset()
         activeTurnId = null
-        update { it.copy(awaitingFollowUp = triggeredByWakeWord, consecutiveTimeouts = 0) }
+        // Enter wake-free listening immediately (WAKE_CONFIRMED if wake word is on, OPEN_MIC if off).
+        update { it.copy(awaitingFollowUp = wakeWordEnabled || triggeredByWakeWord, consecutiveTimeouts = 0) }
         listeningAfterBargeIn = triggeredByWakeWord
         setCaption(if (!customCaption.isNullOrBlank()) customCaption else "Interrupted — go ahead, I'm listening…")
-        startListeningCycle(preserveCaption = true, clearTranscript = true)
+        startListeningCycle(preserveCaption = true, clearTranscript = true, announceReadyCue = true)
     }
 
     /** Host pushes the latest turns of the active conversation whenever they change. */
@@ -450,13 +459,13 @@ class HandsFreeConversationController(
             setCaption(
                 when {
                     wakeWordEnabled && awaitingFollowUp -> "Your turn — listening for your request…"
-                    wakeWordEnabled -> "Standby • Say \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\""
+                    wakeWordEnabled -> wakeListeningCaption()
                     else -> "Your turn — speak at a steady pace"
                 }
             )
         }
         val continuousMode = when {
-            wakeWordEnabled && awaitingFollowUp -> ContinuousListenMode.WAKE_CONFIRMED
+            awaitingFollowUp -> ContinuousListenMode.WAKE_CONFIRMED
             wakeWordEnabled -> ContinuousListenMode.WAKE_WORD
             else -> ContinuousListenMode.OPEN_MIC
         }
@@ -589,20 +598,11 @@ class HandsFreeConversationController(
         if (!isListeningOrTranscribing()) return
         _rmsLevel.value = 0f
         val isWakeIdle = wakeWordEnabled && !awaitingFollowUp
-        val shouldPause = silenceTracker.recordTimeout(
-            nowMs = Clock.System.now().toEpochMilliseconds(),
-            cycleStartedAtMs = listeningStartedAtMs,
-            isWakeWordIdle = isWakeIdle
+        // Stay continuously in the listening loop until the user ends or pauses voice chat (no auto-timeout).
+        setCaption(
+            if (isWakeIdle) wakeListeningCaption() else "Listening — speak anytime"
         )
-        setTimeouts(silenceTracker.consecutiveValidTimeouts)
-        if (shouldPause) {
-            pause("Paused after silence — tap Resume to continue")
-        } else {
-                    setCaption(
-                        if (isWakeIdle) "Standby • Say \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\"" else "Still listening… speak anytime"
-                    )
-            restartListeningLater(450L, preserveCaption = true, clearTranscript = true)
-        }
+        restartListeningLater(450L, preserveCaption = true, clearTranscript = true)
     }
 
     private fun handleError(err: String, captureMode: VoiceCaptureMode) {
@@ -637,13 +637,14 @@ class HandsFreeConversationController(
         }
     }
 
-    private fun wakeStandbyCaption() = "Standby • Say \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\""
+    private fun wakeListeningCaption() = "Listening • Say \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\""
 
     private val continuousListener = object : ContinuousListeningListener {
         override fun onWakeWordDetected(keyword: String) {
             if (phase != HandsFreePhase.LISTENING) return
             clearBusySpeechWarning()
             _silenceProgress.value = 0f
+            followUpDeadlineMs = 0L
             playCue(VoiceCue.READY)
             update {
                 it.copy(
@@ -698,7 +699,10 @@ class HandsFreeConversationController(
         }
 
         override fun onPartialTranscript(text: String) {
-            if (isListeningOrTranscribing()) setTranscript(text)
+            if (!isListeningOrTranscribing()) return
+            val cleaned = stripNonSpeechTranscriptArtifacts(text)
+            val display = if (awaitingFollowUp) resolveWakeConfirmedPrompt(cleaned) else cleaned
+            if (display.isNotBlank()) setTranscript(display)
         }
 
         override fun onUtterance(transcript: String, wakeWordConfirmed: Boolean) {
@@ -716,8 +720,19 @@ class HandsFreeConversationController(
                 return
             }
             if (cleaned.isBlank()) {
-                // Nothing intelligible (noise or a recognizer no-match): keep listening silently.
-                onUtteranceDiscarded()
+                // Nothing intelligible after confirmed wake word (e.g. short pause or OS-STT no-match):
+                // stay cleanly in active Listening mode (WAKE_CONFIRMED) instead of falling back to Standby.
+                followUpDeadlineMs = 0L
+                update {
+                    it.copy(
+                        phase = HandsFreePhase.LISTENING,
+                        awaitingFollowUp = true,
+                        isCapturingSpeech = false,
+                        userTranscript = "",
+                        spokenCaption = "Your turn — listening for your request…"
+                    )
+                }
+                platform.startContinuousListening(ContinuousListenMode.WAKE_CONFIRMED, this)
                 return
             }
             val prompt = resolveWakeConfirmedPrompt(cleaned)
@@ -769,8 +784,8 @@ class HandsFreeConversationController(
                     phase = HandsFreePhase.LISTENING,
                     isCapturingSpeech = false,
                     spokenCaption = when {
-                        wakeWordEnabled && awaitingFollowUp -> "Your turn — listening for your request…"
-                        wakeWordEnabled -> wakeStandbyCaption()
+                        awaitingFollowUp -> "Your turn — listening for your request…"
+                        wakeWordEnabled -> wakeListeningCaption()
                         else -> "Your turn — speak at a steady pace"
                     }
                 )
@@ -778,22 +793,16 @@ class HandsFreeConversationController(
         }
 
         override fun onFollowUpWindowExpired() {
-            setAwaitingFollowUp(false)
-            followUpDeadlineMs = 0L
-            if (phase == HandsFreePhase.LISTENING) setCaption(wakeStandbyCaption())
+            // Stay continuously in the listening loop with no auto-timeout until the user ends voice chat.
+            if (phase == HandsFreePhase.LISTENING) {
+                setCaption("Listening — speak anytime")
+            }
         }
 
         override fun onIdleTimeout() {
+            // Stay continuously in the listening loop until the user ends or manually pauses voice chat.
             if (phase != HandsFreePhase.LISTENING) return
-            val now = Clock.System.now().toEpochMilliseconds()
-            val shouldPause = silenceTracker.recordTimeout(
-                nowMs = now,
-                cycleStartedAtMs = now - CONTINUOUS_IDLE_CYCLE_MS,
-                isWakeWordIdle = false
-            )
-            setTimeouts(silenceTracker.consecutiveValidTimeouts)
-            if (shouldPause) pause("Paused after silence — tap Resume to continue")
-            else setCaption("Still listening… speak anytime")
+            setCaption("Listening — speak anytime")
         }
 
         override fun onRmsLevel(level: Float) {
@@ -813,50 +822,37 @@ class HandsFreeConversationController(
 
     // ------------------------------------------------------------------ barge-in
 
-    // Full-duplex voice barge-in while the assistant is speaking:
-    // - Wake word ON + KWS available: spots ONLY the wake word and ignores side conversations.
-    // - Wake word OFF + Barge-In ON: adaptive peak-echo RMS barge-in (platform decides if safe, e.g. headset only).
+    // Full-duplex wake-word barge-in while the assistant is speaking (always on regardless of Wake Word toggle):
+    // - Always uses on-device KWS wake words (never open-mic energy barge-in), preventing loudspeaker self-interrupts
+    //   while letting the user interrupt anytime with "Reveila", "Hey Aegis", "Aegis stop", or "Aegis listen".
     private fun syncBargeInMonitor() {
         val s = _state.value
         val speaking = s.phase == HandsFreePhase.SPEAKING
-        val useKws = speaking && s.wakeWordEnabled && platform.isWakeWordInterruptSupported
-        val useOpenMic = speaking && !s.wakeWordEnabled && s.bargeInEnabled && platform.isVoiceBargeInSupported
-        when {
-            useKws -> {
-                var lastSpottedKeyword = ""
-                platform.startBargeInMonitor(
-                    requireWakeWord = true,
-                    onBargeInDetected = {
-                        if (phase == HandsFreePhase.SPEAKING) {
-                            val caption = if (lastSpottedKeyword.isNotEmpty()) {
-                                "Heard \"${lastSpottedKeyword.replace('_', ' ')}\" — listening…"
-                            } else {
-                                "Listening for your request…"
-                            }
-                            interruptAndListen(triggeredByWakeWord = true, customCaption = caption)
+        val useKws = speaking && platform.isWakeWordInterruptSupported
+        if (useKws) {
+            var lastSpottedKeyword = ""
+            platform.startBargeInMonitor(
+                requireWakeWord = true,
+                onBargeInDetected = {
+                    if (phase == HandsFreePhase.SPEAKING) {
+                        val caption = if (lastSpottedKeyword.isNotEmpty()) {
+                            "Heard \"${lastSpottedKeyword.replace('_', ' ')}\" — listening…"
+                        } else {
+                            "Listening for your request…"
                         }
-                    },
-                    onWakeWordDetected = { kw ->
-                        lastSpottedKeyword = kw
-                        setCaption("Heard \"${kw.replace('_', ' ')}\" — listening…")
-                    },
-                    onRmsLevel = { level ->
-                        if (phase == HandsFreePhase.SPEAKING) _rmsLevel.value = level
+                        interruptAndListen(triggeredByWakeWord = true, customCaption = caption)
                     }
-                )
-            }
-            useOpenMic -> {
-                platform.startBargeInMonitor(
-                    requireWakeWord = false,
-                    onBargeInDetected = {
-                        if (phase == HandsFreePhase.SPEAKING) interruptAndListen(triggeredByWakeWord = false)
-                    },
-                    onRmsLevel = { level ->
-                        if (phase == HandsFreePhase.SPEAKING) _rmsLevel.value = level
-                    }
-                )
-            }
-            else -> platform.stopBargeInMonitor()
+                },
+                onWakeWordDetected = { kw ->
+                    lastSpottedKeyword = kw
+                    setCaption("Heard \"${kw.replace('_', ' ')}\" — listening…")
+                },
+                onRmsLevel = { level ->
+                    if (phase == HandsFreePhase.SPEAKING) _rmsLevel.value = level
+                }
+            )
+        } else {
+            platform.stopBargeInMonitor()
         }
     }
 

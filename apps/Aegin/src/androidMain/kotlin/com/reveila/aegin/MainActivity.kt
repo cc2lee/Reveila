@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import com.reveila.aegin.bridge.LlamaJniBridge
 import com.reveila.aegin.bridge.PlatformEngineBridge
+import com.reveila.aegin.marketplace.PlatformMarketplaceBridge
 import com.reveila.aegin.ui.AeginApp
 import com.reveila.aegin.voice.PlatformVoiceController
 
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         handleShareIntent(intent)
         PlatformEngineBridge.attachContext(applicationContext)
+        PlatformMarketplaceBridge.attachActivity(this)
 
         folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
             PlatformEngineBridge.onSystemFolderPicked(uri)
@@ -164,6 +166,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+    }
+
+    override fun onDestroy() {
+        PlatformMarketplaceBridge.detachActivity(this)
+        super.onDestroy()
     }
 
     override fun onTrimMemory(level: Int) {

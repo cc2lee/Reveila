@@ -376,4 +376,208 @@ class VaultDocumentTool(
             )
         )
     }
+
+    companion object {
+        private val QUERY_SPLIT_REGEX = Regex("[\\s,;_/\\-?.!:;()\\[\\]{}\"']+")
+        private val STOP_WORDS = setOf(
+            "a", "an", "the", "and", "or", "but", "for", "nor", "with", "from", "into",
+            "onto", "upon", "about", "over", "under", "what", "when", "where", "which",
+            "who", "whom", "whose", "why", "how", "that", "this", "these", "those",
+            "are", "was", "were", "been", "being", "have", "has", "had", "does", "did",
+            "will", "would", "should", "could", "can", "may", "might", "must", "shall",
+            "you", "your", "yours", "their", "them", "they", "our", "ours", "his", "her",
+            "its", "not", "just", "very", "also", "then", "than", "here", "there", "please",
+            "tell", "show", "give", "make", "find", "check", "know", "need", "want"
+        )
+        private val BINARY_EXTENSIONS = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic",
+            "pdf", "zip", "tar", "gz", "7z", "rar", "jar", "apk", "aab",
+            "mp3", "wav", "ogg", "m4a", "flac", "mp4", "mov", "avi", "mkv", "webm",
+            "gguf", "onnx", "bin", "exe", "dll", "so", "dylib", "class", "dex", "db", "sqlite"
+        )
+        private val MEMORY_INTENT_HINTS = listOf(
+            "memory", "remember", "ai doc", "ai-doc", "ai generated", "saved note",
+            "saved doc", "my note", "my info", "personal info", "my profile",
+            "about me", "resume", "cv", "bio", "preference", "my draft", "my summary"
+        )
+        private val PRIORITY_MEMORY_NAMES = listOf(
+            "personal", "profile", "resume", "cv", "memory", "preference", "bio", "about"
+        )
+        private const val MAX_SCAN_FILES = 50
+        private const val MAX_TEXT_SCAN_CHARS = 120_000
+
+        /**
+         * Performs a lightweight, zero-index live scan of the AI Memory folder (`aiDocsRoot`)
+         * and formats a token-budgeted context block containing:
+         * 1. A compact manifest of saved AI Memory filenames so the model knows what exists on Turn 1.
+         * 2. Top live keyword-matched excerpts (or priority previews when the user asks about AI Memory).
+         *
+         * Returns an empty string if the folder does not exist or contains no visible files.
+         */
+        fun buildPromptContext(
+            aiDocsRoot: String,
+            query: String,
+            isSmallLocal: Boolean = false,
+            fs: PlatformFileSystem = PlatformFileSystem()
+        ): String {
+            val cleanRoot = aiDocsRoot.trim()
+            if (cleanRoot.isBlank()) return ""
+            val dir = try {
+                VaultPathGuard.resolveAiDocsDir(cleanRoot, "", fs)
+            } catch (_: Exception) {
+                return ""
+            }
+            if (!fs.exists(dir)) return ""
+
+            val visiblePaths = try {
+                fs.listRelativePaths(dir)
+                    .filter { rel ->
+                        rel.isNotBlank() &&
+                            rel.split('/', '\\').none { seg -> seg.startsWith(".") }
+                    }
+                    .sorted()
+            } catch (_: Exception) {
+                return ""
+            }
+            if (visiblePaths.isEmpty()) return ""
+
+            val maxTotalChars = if (isSmallLocal) 1400 else 3600
+            val maxMatchedDocs = if (isSmallLocal) 2 else 3
+            val snippetChars = if (isSmallLocal) 420 else 900
+            val maxManifestFiles = if (isSmallLocal) 10 else 20
+
+            val shownFiles = visiblePaths.take(maxManifestFiles)
+            val extraCount = (visiblePaths.size - shownFiles.size).coerceAtLeast(0)
+            val manifestLine = buildString {
+                append("Saved AI Memory files (${visiblePaths.size}): ")
+                append(shownFiles.joinToString(", "))
+                if (extraCount > 0) {
+                    append(" (+$extraCount more)")
+                }
+            }
+
+            val lowerQuery = query.lowercase()
+            val terms = lowerQuery
+                .split(QUERY_SPLIT_REGEX)
+                .map { it.trim() }
+                .filter { it.length >= 2 && it !in STOP_WORDS }
+                .distinct()
+            val asksAboutMemory = MEMORY_INTENT_HINTS.any { lowerQuery.contains(it) }
+
+            data class ScoredDoc(
+                val relativePath: String,
+                val score: Int,
+                val snippet: String
+            )
+
+            val textPaths = visiblePaths
+                .filterNot { isBinaryPath(it) }
+                .take(MAX_SCAN_FILES)
+
+            val scored = mutableListOf<ScoredDoc>()
+            if (terms.isNotEmpty()) {
+                for (rel in textPaths) {
+                    val lowerRel = rel.lowercase()
+                    val nameHits = terms.count { lowerRel.contains(it) }
+                    val text = readSafeText(dir, rel, fs)
+                    if (text.isBlank() && nameHits == 0) continue
+
+                    val lowerText = text.lowercase()
+                    var distinctContentHits = 0
+                    var totalContentHits = 0
+                    var firstMatchIdx = -1
+                    for (term in terms) {
+                        val idx = lowerText.indexOf(term)
+                        if (idx >= 0) {
+                            distinctContentHits++
+                            if (firstMatchIdx < 0 || idx < firstMatchIdx) {
+                                firstMatchIdx = idx
+                            }
+                            var pos = idx
+                            var count = 0
+                            while (pos >= 0 && count < 4) {
+                                count++
+                                pos = lowerText.indexOf(term, pos + term.length)
+                            }
+                            totalContentHits += count
+                        }
+                    }
+
+                    val score = nameHits * 4 + distinctContentHits * 2 + totalContentHits.coerceAtMost(6)
+                    if (score > 0 && text.isNotBlank()) {
+                        val snippet = extractSnippet(text, firstMatchIdx, snippetChars)
+                        scored.add(ScoredDoc(rel, score, snippet))
+                    }
+                }
+            }
+
+            val selectedDocs: List<ScoredDoc> = if (scored.isNotEmpty()) {
+                scored
+                    .sortedWith(compareByDescending<ScoredDoc> { it.score }.thenBy { it.relativePath })
+                    .take(maxMatchedDocs)
+            } else if (asksAboutMemory) {
+                textPaths
+                    .sortedWith(
+                        compareByDescending<String> { rel ->
+                            val lower = rel.lowercase()
+                            if (PRIORITY_MEMORY_NAMES.any { lower.contains(it) }) 1 else 0
+                        }.thenBy { it }
+                    )
+                    .mapNotNull { rel ->
+                        val text = readSafeText(dir, rel, fs)
+                        if (text.isBlank()) null
+                        else ScoredDoc(rel, 1, extractSnippet(text, 0, snippetChars))
+                    }
+                    .take(maxMatchedDocs)
+            } else {
+                emptyList()
+            }
+
+            val sb = StringBuilder()
+            sb.append(manifestLine)
+
+            for (doc in selectedDocs) {
+                val header = "\n\n[AI Memory: ${doc.relativePath}]\n"
+                val remaining = maxTotalChars - sb.length - header.length
+                if (remaining < 80) break
+                sb.append(header)
+                if (doc.snippet.length <= remaining) {
+                    sb.append(doc.snippet)
+                } else {
+                    sb.append(doc.snippet.take((remaining - 3).coerceAtLeast(1)).trimEnd())
+                    sb.append("...")
+                    break
+                }
+            }
+
+            return sb.toString().trim()
+        }
+
+        private fun isBinaryPath(relativePath: String): Boolean {
+            val ext = relativePath.substringAfterLast('.', "").lowercase()
+            return ext.isNotEmpty() && ext in BINARY_EXTENSIONS
+        }
+
+        private fun readSafeText(dir: String, relativePath: String, fs: PlatformFileSystem): String {
+            return try {
+                val fullPath = fs.toSafePath(dir, relativePath)
+                val raw = fs.readText(fullPath)
+                if (raw.length > MAX_TEXT_SCAN_CHARS) raw.take(MAX_TEXT_SCAN_CHARS) else raw
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        private fun extractSnippet(text: String, firstMatchIdx: Int, maxChars: Int): String {
+            val trimmed = text.trim()
+            if (trimmed.length <= maxChars) return trimmed
+            val anchor = if (firstMatchIdx >= 0) firstMatchIdx else 0
+            val start = (anchor - (maxChars / 4)).coerceAtLeast(0)
+            val end = (start + maxChars).coerceAtMost(trimmed.length)
+            val core = trimmed.substring(start, end).trim()
+            val prefix = if (start > 0) "..." else ""
+            val suffix = if (end < trimmed.length) "..." else ""
+            return "$prefix$core$suffix"
+        }
+    }
 }

@@ -13,6 +13,9 @@ import com.reveila.server.api.ApiResult
 import com.reveila.server.api.InvocationPayload
 import com.reveila.server.api.ServerApiHandlers
 import com.reveila.server.db.JdbcDataStore
+import com.reveila.server.ktor.marketplace.MarketplaceConfig
+import com.reveila.server.ktor.marketplace.MarketplaceService
+import com.reveila.server.ktor.marketplace.registerMarketplaceRoutes
 import com.reveila.server.runtime.ReveilaServerRuntime
 import com.reveila.system.Constants
 import io.ktor.http.ContentType
@@ -113,8 +116,12 @@ fun main(args: Array<String>) {
 fun Application.configureReveilaKtor(
     handlers: ServerApiHandlers,
     dataStore: JdbcDataStore?,
-    authConfig: KtorAuthConfig = KtorAuthConfig()
+    authConfig: KtorAuthConfig = KtorAuthConfig(),
+    marketplaceService: MarketplaceService? = null
 ) {
+    val activeMarketplace = marketplaceService ?: MarketplaceService(
+        MarketplaceConfig.fromEnv(handlers.resolveSystemHomeFile())
+    )
     install(ContentNegotiation) {
         jackson {
             registerModule(JavaTimeModule())
@@ -547,6 +554,12 @@ fun Application.configureReveilaKtor(
                 )
             }
         }
+
+        // Aegin Marketplace, Entitlements, Google Play + RTDN + Stripe Billing, Skills CDN & Priority Support (/v1/**)
+        registerMarketplaceRoutes(
+            service = activeMarketplace,
+            requireAdmin = { requireAuth(requireAdmin = true) != null }
+        )
 
         // Static Aegin WasmJS UI (external web/ override first, then bundled classpath:/static/)
         val webDir = File(handlers.resolveSystemHomeFile(), "web")

@@ -354,8 +354,8 @@ fun HomeScreen(
     val isHandsFreeActive by remember { derivedStateOf { handsFreeStateRef.value.isActive } }
     LaunchedEffect(Unit) {
         try {
+            PlatformVoiceController.warmUpPersonalWakeWords()
             handsFree.setWakeWordEnabled(AeginBridge.getStorageItem("hands_free_wake_word") == "true")
-            handsFree.setBargeInEnabled(AeginBridge.getStorageItem("hands_free_barge_in") == "true")
             // Neural (Silero) VAD is enabled automatically in the background (silent fallback to energy VAD if offline).
             handsFree.prepareNeuralVadSilently()
             val savedCues = AeginBridge.getStorageItem("hands_free_audio_cues")
@@ -1394,7 +1394,7 @@ fun HomeScreen(
                     appendLine("• /kill [taskId|all] — Stop inference, kill a task, or engage Global Kill Switch")
                     appendLine("• /help — Show this command reference")
                     appendLine()
-                    append("Tip: Tap + or type @file / @folder (e.g. @expenses/q4.pdf) to focus Aegin on specific Knowledge Vault items.")
+                    append("Tip: Tap + or type @file / @folder (e.g. @expenses/q4.pdf) to focus Aegis on specific Knowledge Vault items.")
                 }
                 "status" -> {
                     refreshVaultSummary()
@@ -3284,7 +3284,7 @@ fun HomeScreen(
                                             PROMOTED_TASK_STATUS_KILLED -> "Background Task Stopped"
                                             else -> "Background Task Update"
                                         }
-                                        else -> "Aegin"
+                                        else -> "Aegis"
                                     }
                                     Text(
                                         text = cardHeaderTitle,
@@ -4812,10 +4812,10 @@ internal fun HomeFloatingComposerBar(
             placeholder = {
                 Text(
                     text = when {
-                        isAutoMode -> "Ask Aegin (Auto)..."
-                        isLocalMode -> "Ask Aegin (On-Device)..."
-                        isClusterMode -> "Ask Aegin (Cluster)..."
-                        isCloudMode -> "Ask Aegin ($cloudProviderName)..."
+                        isAutoMode -> "Ask Aegis (Auto)..."
+                        isLocalMode -> "Ask Aegis (On-Device)..."
+                        isClusterMode -> "Ask Aegis (Cluster)..."
+                        isCloudMode -> "Ask Aegis ($cloudProviderName)..."
                         else -> "Configure AI Model in Studio..."
                     },
                     color = theme.subText,
@@ -4985,7 +4985,7 @@ internal fun HomeFloatingComposerBar(
                 if (isVoiceSupported) {
                     Box(
                         modifier = Modifier
-                            .height(34.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isHandsFreeActive) theme.success.copy(alpha = 0.22f) else theme.cardAlt
@@ -4995,74 +4995,15 @@ internal fun HomeFloatingComposerBar(
                                 if (isHandsFreeActive) theme.success else theme.glassBorder,
                                 CircleShape
                             )
-                            .clickable(onClick = onToggleHandsFree)
-                            .padding(horizontal = 10.dp),
+                            .clickable(onClick = onToggleHandsFree),
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isHandsFreeActive) theme.success else theme.cyan)
-                            )
-                            Text(
-                                text = if (isHandsFreeActive) "Live" else "Hands-Free",
-                                color = if (isHandsFreeActive) theme.success else theme.text,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    isVoiceListening -> theme.danger
-                                    isVoiceTranscribing -> theme.cyan.copy(alpha = 0.25f)
-                                    else -> theme.cardAlt
-                                }
-                            )
-                            .border(
-                                1.dp,
-                                if (isVoiceListening) theme.danger else theme.glassBorder,
-                                CircleShape
-                            )
-                            .clickable(enabled = !isVoiceTranscribing, onClick = onToggleVoice),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when {
-                            isVoiceListening -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color.White)
-                                )
-                            }
-                            isVoiceTranscribing -> {
-                                Text(
-                                    text = "…",
-                                    color = theme.text,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            else -> {
-                                AeginVectorIcon(
-                                    type = AeginIconType.MIC,
-                                    tint = theme.text,
-                                    size = 15.dp,
-                                    strokeWidth = 1.7.dp
-                                )
-                            }
-                        }
+                        AeginVectorIcon(
+                            type = AeginIconType.MIC,
+                            tint = if (isHandsFreeActive) theme.success else theme.text,
+                            size = 15.dp,
+                            strokeWidth = 1.7.dp
+                        )
                     }
                 }
 

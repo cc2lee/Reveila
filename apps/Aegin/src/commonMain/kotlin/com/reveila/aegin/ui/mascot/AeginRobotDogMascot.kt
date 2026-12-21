@@ -927,8 +927,8 @@ fun AeginRobotDogMascot(
                                 bitmap = poseBitmap,
                                 contentDescription = when {
                                     isCorporateLogo -> "Brand Assistant (${state.statusLabel})"
-                                    isEnterpriseEdition -> "Aegin Enterprise Guardian (${state.statusLabel})"
-                                    else -> "Aegin Robot Dog (${state.statusLabel})"
+                                    isEnterpriseEdition -> "Aegis Enterprise Guardian (${state.statusLabel})"
+                                    else -> "Aegis Assistant (${state.statusLabel})"
                                 },
                                 contentScale = ContentScale.Fit,
                                 filterQuality = FilterQuality.Low,

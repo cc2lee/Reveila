@@ -48,4 +48,13 @@ actual object PlatformVoiceController {
     actual fun setNeuralVadEnabled(enabled: Boolean) {}
     actual fun finishCurrentUtterance() {}
     actual fun playVoiceCue(cue: com.reveila.voice.VoiceCue) {}
+    actual fun trainWakeWordPronunciation(
+        targetLabel: String,
+        onProgress: (String) -> Unit,
+        onDone: (com.reveila.voice.WakeAdaptationOutcome) -> Unit
+    ) {
+        onDone(com.reveila.voice.WakeAdaptationOutcome(false, false, "", "", "Voice training is not available on iOS yet.", 0))
+    }
+    actual fun resetPersonalWakeWords() { com.reveila.voice.PersonalWakeWordAdapter.clearAll() }
+    actual fun warmUpPersonalWakeWords() {}
 }

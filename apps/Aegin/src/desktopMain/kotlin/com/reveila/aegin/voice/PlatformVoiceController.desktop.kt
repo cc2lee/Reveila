@@ -31,8 +31,8 @@ actual object PlatformVoiceController {
     actual val isWhisperLocalAvailable: Boolean = false
     actual val isOsSpeechRecognizerAvailable: Boolean get() = micAvailable
     actual val isVoiceBargeInSupported: Boolean = false
-    /** On-device keyword spotter (Windows x64): wake word gates listening without transcribing side conversations. */
-    actual val isWakeWordKwsAvailable: Boolean get() = isWindows && DesktopWakeWordSpotter.isAvailable
+    /** On-device keyword spotter (custom openWakeWord ONNX + Sherpa KWS): wake word gates listening without transcribing side conversations. */
+    actual val isWakeWordKwsAvailable: Boolean get() = isWindows && (DesktopOpenWakeWord.isAvailable || DesktopWakeWordSpotter.isAvailable)
     /** No echo cancellation on desktop yet, so the wake word cannot interrupt speech (use Interrupt & Speak). */
     actual val isWakeWordInterruptSupported: Boolean = false
 
@@ -231,7 +231,12 @@ actual object PlatformVoiceController {
         if (active && isWindows) {
             recognizer.warmUp()
             synth.warmUp()
-            if (DesktopWakeWordSpotter.isAvailable) thread(isDaemon = true, name = "aegin-kws-warmup") { DesktopWakeWordSpotter.ensureLoaded() }
+            if (DesktopOpenWakeWord.isAvailable || DesktopWakeWordSpotter.isAvailable) {
+                thread(isDaemon = true, name = "aegin-kws-warmup") {
+                    DesktopOpenWakeWord.ensureLoaded()
+                    if (DesktopWakeWordSpotter.isAvailable) DesktopWakeWordSpotter.ensureLoaded()
+                }
+            }
         }
         if (!active) continuous?.stop()
     }
@@ -290,14 +295,14 @@ actual object PlatformVoiceController {
     actual fun playVoiceCue(cue: VoiceCue) {
         thread(isDaemon = true, name = "aegin-desktop-cue") {
             runCatching {
-                val sampleRate = 16_000
+                val sampleRate = 48_000
                 val pcm = synthesizeCueBytes(cue, sampleRate)
                 val fmt = javax.sound.sampled.AudioFormat(sampleRate.toFloat(), 16, 1, true, false)
                 val info = javax.sound.sampled.DataLine.Info(javax.sound.sampled.SourceDataLine::class.java, fmt)
                 if (!javax.sound.sampled.AudioSystem.isLineSupported(info)) return@runCatching
                 val line = javax.sound.sampled.AudioSystem.getLine(info) as javax.sound.sampled.SourceDataLine
                 try {
-                    line.open(fmt, pcm.size.coerceAtLeast(2048))
+                    line.open(fmt, pcm.size.coerceAtLeast(4096))
                     line.start()
                     line.write(pcm, 0, pcm.size)
                     line.drain()
@@ -310,39 +315,161 @@ actual object PlatformVoiceController {
     }
 
     private fun synthesizeCueBytes(cue: VoiceCue, sampleRate: Int): ByteArray {
-        fun tone(ms: Int, startHz: Double, endHz: Double, amp: Double): ShortArray {
-            val n = (sampleRate * ms) / 1000
-            val fade = (sampleRate * 10) / 1000
-            val out = ShortArray(n)
-            var phase = 0.0
-            for (i in 0 until n) {
-                val t = if (n > 1) i.toDouble() / (n - 1) else 0.0
-                val freq = startHz + (endHz - startHz) * t
-                phase += 2.0 * kotlin.math.PI * freq / sampleRate
-                val env = when {
-                    i < fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / fade)
-                    i >= n - fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (n - 1 - i) / fade)
-                    else -> 1.0
-                }
-                out[i] = (kotlin.math.sin(phase) * amp * env * Short.MAX_VALUE).toInt().toShort()
+        fun mixSpaceBellNote(buf: DoubleArray, startMs: Int, durationMs: Int, freqHz: Double, amp: Double, decayMs: Double) {
+            val startIdx = (sampleRate * startMs) / 1000
+            val count = (sampleRate * durationMs) / 1000
+            val attackSamples = maxOf(1, (sampleRate * 5) / 1000)
+            val releaseSamples = maxOf(1, (sampleRate * 45) / 1000)
+            val twoPi = 2.0 * kotlin.math.PI
+            for (i in 0 until count) {
+                val idx = startIdx + i
+                if (idx >= buf.size) break
+                val tSec = i.toDouble() / sampleRate
+                val tMs = tSec * 1000.0
+                val attack = if (i < attackSamples) 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / attackSamples) else 1.0
+                val tailFade = if (i >= count - releaseSamples) {
+                    0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (count - 1 - i) / releaseSamples)
+                } else 1.0
+                val w = freqHz * twoPi * tSec
+                val fund = (kotlin.math.sin(w * 0.9986) + kotlin.math.sin(w * 1.0016)) * 0.5
+                val oct = (kotlin.math.sin(w * 1.9990) + kotlin.math.sin(w * 2.0022)) * 0.5
+                val sample = (
+                    fund * 0.54 * kotlin.math.exp(-tMs / decayMs) +
+                        oct * 0.28 * kotlin.math.exp(-tMs / (decayMs * 0.72)) +
+                        kotlin.math.sin(w * 3.0012) * 0.12 * kotlin.math.exp(-tMs / (decayMs * 0.52)) +
+                        kotlin.math.sin(w * 4.0055) * 0.06 * kotlin.math.exp(-tMs / (decayMs * 0.30))
+                    ) * amp * attack * tailFade
+                buf[idx] += sample
             }
-            return out
         }
-        val samples = when (cue) {
+        val totalMs = when (cue) {
+            VoiceCue.READY -> 740
+            VoiceCue.CAPTURED -> 520
+            VoiceCue.BUSY -> 460
+        }
+        val dry = DoubleArray((sampleRate * totalMs) / 1000)
+        when (cue) {
             VoiceCue.READY -> {
-                val a = tone(42, 523.25, 523.25, 0.14)
-                val b = tone(55, 659.25, 659.25, 0.14)
-                ShortArray(a.size + b.size).also { a.copyInto(it, 0); b.copyInto(it, a.size) }
+                mixSpaceBellNote(dry, 10, 460, 1046.50, 0.22, 155.0)
+                mixSpaceBellNote(dry, 72, 480, 1318.51, 0.21, 175.0)
+                mixSpaceBellNote(dry, 134, 540, 1567.98, 0.24, 220.0)
             }
-            VoiceCue.CAPTURED -> tone(72, 440.0, 349.23, 0.12)
-            VoiceCue.BUSY -> tone(65, 310.0, 290.0, 0.10)
+            VoiceCue.CAPTURED -> {
+                mixSpaceBellNote(dry, 10, 300, 1567.98, 0.19, 110.0)
+                mixSpaceBellNote(dry, 74, 360, 1174.66, 0.20, 145.0)
+            }
+            VoiceCue.BUSY -> {
+                mixSpaceBellNote(dry, 10, 240, 880.00, 0.17, 95.0)
+                mixSpaceBellNote(dry, 90, 280, 659.25, 0.16, 115.0)
+            }
         }
-        val bytes = ByteArray(samples.size * 2)
-        for (i in samples.indices) {
-            val v = samples[i].toInt()
+        val wet = dry.copyOf()
+        val taps = arrayOf(37 to 0.34, 67 to 0.28, 103 to 0.22, 149 to 0.16, 203 to 0.11, 269 to 0.07)
+        for ((delayMs, gain) in taps) {
+            val d = (sampleRate * delayMs) / 1000
+            var lp = 0.0
+            for (i in d until wet.size) {
+                lp += 0.22 * (dry[i - d] - lp)
+                wet[i] += lp * gain
+            }
+        }
+        val endFade = maxOf(1, (sampleRate * 30) / 1000)
+        for (i in 0 until minOf(endFade, wet.size)) {
+            val idx = wet.size - 1 - i
+            wet[idx] *= 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / endFade)
+        }
+        val bytes = ByteArray(wet.size * 2)
+        for (i in wet.indices) {
+            val v = (wet[i].coerceIn(-0.85, 0.85) * Short.MAX_VALUE).toInt().coerceIn(-32768, 32767)
             bytes[2 * i] = (v and 0xFF).toByte()
             bytes[2 * i + 1] = ((v shr 8) and 0xFF).toByte()
         }
         return bytes
+    }
+
+    actual fun warmUpPersonalWakeWords() {
+        if (DesktopWakeWordSpotter.isAvailable) {
+            thread(isDaemon = true, name = "aegin-desktop-kws-personal") { DesktopWakeWordSpotter.warmUpPersonalProfile() }
+        }
+    }
+
+    actual fun resetPersonalWakeWords() {
+        DesktopWakeWordSpotter.clearPersonalProfile()
+    }
+
+    actual fun trainWakeWordPronunciation(
+        targetLabel: String,
+        onProgress: (String) -> Unit,
+        onDone: (com.reveila.voice.WakeAdaptationOutcome) -> Unit
+    ) {
+        if (!DesktopWakeWordSpotter.isAvailable || !micAvailable) {
+            ui {
+                onDone(
+                    com.reveila.voice.WakeAdaptationOutcome(
+                        accepted = false,
+                        newlyAdded = false,
+                        heardText = "",
+                        bpeSequence = "",
+                        message = "Microphone or wake-word model is unavailable on this computer.",
+                        totalLearned = com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
+                    )
+                )
+            }
+            return
+        }
+        continuous?.stop()
+        thread(isDaemon = true, name = "aegin-desktop-kws-enroll") {
+            try {
+                val sampleRate = 16_000
+                val totalSamples = (sampleRate * 2.4f).toInt()
+                val pcm = FloatArray(totalSamples)
+                var written = 0
+                var peak = 0f
+                val src = MicrophonePcmSource()
+                try {
+                    ui { onProgress("Listening… say \"${targetLabel.replace('_', ' ')}\" naturally") }
+                    val buf = ShortArray(320)
+                    while (written < totalSamples) {
+                        val n = src.read(buf)
+                        if (n <= 0) break
+                        val take = minOf(n, totalSamples - written)
+                        for (i in 0 until take) {
+                            val v = buf[i] / 32768f
+                            pcm[written + i] = v
+                            val a = kotlin.math.abs(v)
+                            if (a > peak) peak = a
+                        }
+                        written += take
+                    }
+                } finally {
+                    src.close()
+                }
+                if (peak < 0.008f || written < sampleRate / 2) {
+                    ui {
+                        onDone(
+                            com.reveila.voice.WakeAdaptationOutcome(
+                                false, false, "", "",
+                                "No speech detected — speak closer to your mic and try again.",
+                                com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
+                            )
+                        )
+                    }
+                    return@thread
+                }
+                ui { onProgress("Learning your pronunciation on-device…") }
+                val outcome = DesktopWakeWordSpotter.enrollWakeWordAudio(pcm.copyOf(written), targetLabel)
+                ui { onDone(outcome) }
+            } catch (t: Throwable) {
+                ui {
+                    onDone(
+                        com.reveila.voice.WakeAdaptationOutcome(
+                            false, false, "", "",
+                            "Voice training failed: ${t.message}",
+                            com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
+                        )
+                    )
+                }
+            }
+        }
     }
 }

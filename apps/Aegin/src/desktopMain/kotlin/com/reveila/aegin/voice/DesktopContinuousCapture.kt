@@ -214,11 +214,15 @@ internal class DesktopContinuousCapture(
                 post(s) { it.onSilenceProgress(clamped) }
             }
             var kwsStream: com.k2fsa.sherpa.onnx.OnlineStream? = null
+            var owwStream: OpenWakeWordStream? = null
+            var kwsAppliedVersion = -1L
             var kwsActive = false
             var afterWake = false
             var awaitingPostWakeSpeech = false
             var postWakeSpeechMs = 0L
             var standbyOnset = -1L
+            var standbySawSpeech = false
+            var standbyQuietMs = 0L
             var vad: com.k2fsa.sherpa.onnx.Vad? = null
             var vadFailed = false
             val vadWindow = FloatArray(DesktopSileroVad.WINDOW)
@@ -331,11 +335,22 @@ internal class DesktopContinuousCapture(
                         capturing = null
                     }
                     if (!transcribing) enterIdle() else wakeConfirmed = mode == ContinuousListenMode.WAKE_CONFIRMED
-                    kwsActive = mode == ContinuousListenMode.WAKE_WORD && useWakeSpotter() && DesktopWakeWordSpotter.isAvailable
+                    kwsActive = mode == ContinuousListenMode.WAKE_WORD && useWakeSpotter() &&
+                        (DesktopOpenWakeWord.isAvailable || DesktopWakeWordSpotter.isAvailable)
                     if (kwsActive) {
-                        if (kwsStream == null) kwsStream = DesktopWakeWordSpotter.createStream().also { kwsStreamRef = it }
-                        if (kwsStream == null) kwsActive = false
+                        if (owwStream == null) owwStream = DesktopOpenWakeWord.createStream()
+                        else owwStream?.reset()
+                        if (DesktopWakeWordSpotter.isAvailable) {
+                            val curVer = com.reveila.voice.PersonalWakeWordAdapter.version
+                            if (kwsStream == null || kwsAppliedVersion != curVer) {
+                                DesktopWakeWordSpotter.release(kwsStream)
+                                kwsStream = DesktopWakeWordSpotter.createStream().also { kwsStreamRef = it }
+                                kwsAppliedVersion = curVer
+                            }
+                        }
+                        if (owwStream == null && kwsStream == null) kwsActive = false
                     } else {
+                        owwStream?.reset()
                         DesktopWakeWordSpotter.release(kwsStream)
                         kwsStream = null
                         kwsStreamRef = null
@@ -402,7 +417,7 @@ internal class DesktopContinuousCapture(
                     continue
                 }
 
-                if (kwsActive && kwsStream != null) {
+                if (kwsActive && (owwStream != null || kwsStream != null)) {
                     // Wake-word standby: nothing is transcribed until the on-device spotter hears the keyword.
                     val ev = feedEp(rms, fl)
                     if (ev == UtteranceEndpointer.Event.SPEECH_START) standbyOnset = frameStart - onsetSamples
@@ -411,15 +426,38 @@ internal class DesktopContinuousCapture(
                         if (ev == UtteranceEndpointer.Event.SPEECH_START) {
                             afterWake = false
                             beginCapture(frameStart - onsetSamples - SAMPLE_RATE * PRE_ROLL_MS / 1000L)
-                        } else if (System.currentTimeMillis() > followUpDeadline) {
-                            afterWake = false
-                            wakeConfirmed = false
-                            post(s) { it.onFollowUpWindowExpired() }
                         }
                     } else {
-                        val spotted = DesktopWakeWordSpotter.feed(kwsStream!!, fl)
+                        if (DesktopWakeWordSpotter.isAvailable) {
+                            val curVer = com.reveila.voice.PersonalWakeWordAdapter.version
+                            if (kwsAppliedVersion != curVer) {
+                                DesktopWakeWordSpotter.release(kwsStream)
+                                kwsStream = DesktopWakeWordSpotter.createStream().also { kwsStreamRef = it }
+                                kwsAppliedVersion = curVer
+                            }
+                        }
+                        if (endpointer.inUtterance || rms >= 0.015f) {
+                            standbySawSpeech = true
+                            standbyQuietMs = 0L
+                        } else if (standbySawSpeech) {
+                            standbyQuietMs += frameMs
+                            if (standbyQuietMs >= 600L) {
+                                DesktopWakeWordSpotter.reset(kwsStream)
+                                standbySawSpeech = false
+                                standbyQuietMs = 0L
+                            }
+                        }
+                        val owwSpotted = owwStream?.acceptSamples(fl, n)
+                        val kwsSpotted = kwsStream?.let { DesktopWakeWordSpotter.feed(it, fl) }
+                        val spotted = owwSpotted ?: kwsSpotted
                         if (spotted != null) {
+                            owwStream?.reset()
+                            DesktopWakeWordSpotter.reset(kwsStream)
+                            standbySawSpeech = false
+                            standbyQuietMs = 0L
                             wakeConfirmed = true
+                            val wakeClip = readFrom(total - SAMPLE_RATE * 1400L / 1000L)
+                            DesktopWakeWordSpotter.observeConfirmedWakeAudio(wakeClip, spotted)
                             post(s) { it.onWakeWordDetected(spotted) }
                             if (endpointer.inUtterance && standbyOnset >= 0) {
                                 beginCapture(standbyOnset - SAMPLE_RATE / 5L, isWakeTail = true)
@@ -436,11 +474,7 @@ internal class DesktopContinuousCapture(
                     beginCapture(frameStart - onsetSamples - SAMPLE_RATE * PRE_ROLL_MS / 1000L)
                 } else {
                     val now = System.currentTimeMillis()
-                    if (mode == ContinuousListenMode.WAKE_CONFIRMED && followUpDeadline > 0 && now > followUpDeadline) {
-                        mode = ContinuousListenMode.WAKE_WORD
-                        modeToken++
-                        post(s) { it.onFollowUpWindowExpired() }
-                    } else if (mode == ContinuousListenMode.OPEN_MIC && now - waitingSince >= IDLE_TIMEOUT_MS) {
+                    if (mode == ContinuousListenMode.OPEN_MIC && now - waitingSince >= IDLE_TIMEOUT_MS) {
                         waitingSince = now
                         post(s) { it.onIdleTimeout() }
                     }

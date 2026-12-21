@@ -72,6 +72,7 @@ class Prompt private constructor() {
             spaceName: String? = null,
             tools: List<LlmTool> = emptyList(),
             vaultContext: String? = null,
+            aiMemoryContext: String? = null,
             constraints: String? = null,
             modelName: String? = null,
             systemHome: String? = null,
@@ -87,8 +88,10 @@ class Prompt private constructor() {
             val effectiveSpace = spaceName?.trim()?.takeIf { it.isNotEmpty() } ?: AgentSession.DEFAULT_SPACE_NAME
             val cleanVault = cleanVaultContext(vaultContext)
             val hasVault = cleanVault.isNotEmpty()
+            val cleanAiMemory = aiMemoryContext?.trim().orEmpty()
+            val hasAiMemory = cleanAiMemory.isNotEmpty()
 
-            val vaultSection = if (hasVault) {
+            val vaultOnlySection = if (hasVault) {
                 """
 ## REFERENCE DOCUMENTS (OPTIONAL VAULT CONTEXT)
 <vault_context>
@@ -99,7 +102,18 @@ $cleanVault
                 ""
             }
 
-            val vaultPlainSection = if (hasVault) {
+            val aiMemorySection = if (hasAiMemory) {
+                """
+## AI MEMORY (PERSISTENT AI GENERATED DOCS)
+<ai_memory>
+$cleanAiMemory
+</ai_memory>
+""".trim()
+            } else {
+                ""
+            }
+
+            val vaultOnlyPlainSection = if (hasVault) {
                 """
 [Reference Documents]
 $cleanVault
@@ -109,10 +123,43 @@ $cleanVault
                 ""
             }
 
-            val vaultConstraintsLine = if (hasVault) {
-                "- If the user asks about their private/internal files or workspace data, prioritize and cite the Reference Documents inside <vault_context>; ignore unrelated excerpts on general questions. Only return status \"${Constants.AI_STATUS_INSUFFICIENT_CONTEXT}\" if the user explicitly asks about private records not present in <vault_context>."
+            val aiMemoryPlainSection = if (hasAiMemory) {
+                """
+[AI Memory]
+$cleanAiMemory
+[/AI Memory]
+""".trim()
             } else {
-                "- Only return status \"${Constants.AI_STATUS_INSUFFICIENT_CONTEXT}\" if the user explicitly asks about private workspace documents or files that have not been provided."
+                ""
+            }
+
+            val templateHasExplicitAiMemorySlot =
+                resolved.body.contains("{{ai_memory_section}}") ||
+                    resolved.body.contains("\${ai_memory_section}") ||
+                    resolved.body.contains("{{ai_memory_plain_section}}") ||
+                    resolved.body.contains("\${ai_memory_plain_section}")
+
+            val vaultSection = if (templateHasExplicitAiMemorySlot) {
+                vaultOnlySection
+            } else {
+                listOf(vaultOnlySection, aiMemorySection).filter { it.isNotEmpty() }.joinToString("\n\n")
+            }
+
+            val vaultPlainSection = if (templateHasExplicitAiMemorySlot) {
+                vaultOnlyPlainSection
+            } else {
+                listOf(vaultOnlyPlainSection, aiMemoryPlainSection).filter { it.isNotEmpty() }.joinToString("\n\n")
+            }
+
+            val vaultConstraintsLine = when {
+                hasVault && hasAiMemory ->
+                    "- If the user asks about their private/internal files, workspace data, or saved AI memory/notes, prioritize and cite the Reference Documents inside <vault_context> and persistent AI Memory inside <ai_memory>; ignore unrelated excerpts on general questions. Only return status \"${Constants.AI_STATUS_INSUFFICIENT_CONTEXT}\" if the user explicitly asks about private records not present in <vault_context> or <ai_memory>."
+                hasVault ->
+                    "- If the user asks about their private/internal files or workspace data, prioritize and cite the Reference Documents inside <vault_context>; ignore unrelated excerpts on general questions. Only return status \"${Constants.AI_STATUS_INSUFFICIENT_CONTEXT}\" if the user explicitly asks about private records not present in <vault_context>."
+                hasAiMemory ->
+                    "- If the user asks about personal info, preferences, or saved notes/drafts, prioritize the persistent AI Memory inside <ai_memory>; ignore unrelated excerpts on general questions. Only return status \"${Constants.AI_STATUS_INSUFFICIENT_CONTEXT}\" if the user explicitly asks about private records not present in <ai_memory>."
+                else ->
+                    "- Only return status \"${Constants.AI_STATUS_INSUFFICIENT_CONTEXT}\" if the user explicitly asks about private workspace documents or files that have not been provided."
             }
 
             val validTools = tools.filter { !it.name.isNullOrBlank() }
@@ -172,7 +219,7 @@ $formattedTools
             val constraintsLine = "Additional rules:\n$mergedConstraints"
 
             val legacyContextSection = buildString {
-                if (validTools.isNotEmpty() || hasVault) {
+                if (validTools.isNotEmpty() || hasVault || hasAiMemory) {
                     appendLine("## CONTEXT")
                     appendLine("<context_boundary>")
                     if (validTools.isNotEmpty()) {
@@ -180,6 +227,9 @@ $formattedTools
                     }
                     if (hasVault) {
                         appendLine("Related Documents: $cleanVault")
+                    }
+                    if (hasAiMemory) {
+                        appendLine("AI Memory: $cleanAiMemory")
                     }
                     append("</context_boundary>")
                 }
@@ -190,6 +240,9 @@ $formattedTools
                 "space_name" to effectiveSpace,
                 "vault_section" to vaultSection,
                 "vault_plain_section" to vaultPlainSection,
+                "ai_memory_section" to aiMemorySection,
+                "ai_memory_plain_section" to aiMemoryPlainSection,
+                "ai_memory_docs" to cleanAiMemory,
                 "vault_docs" to cleanVault,
                 "vault_constraints_line" to vaultConstraintsLine,
                 "tools_section" to toolsSection,

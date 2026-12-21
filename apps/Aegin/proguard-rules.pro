@@ -36,3 +36,7 @@
 -dontwarn javax.tools.**
 -dontwarn java.net.http.**
 -dontwarn org.slf4j.impl.**
+
+# Keep WebRTC AEC3 JNI bindings and ONNX Runtime intact for Release R8 builds
+-keep class cn.enaium.webrtc.aec3.Jni { *; }
+-keep class ai.onnxruntime.** { *; }

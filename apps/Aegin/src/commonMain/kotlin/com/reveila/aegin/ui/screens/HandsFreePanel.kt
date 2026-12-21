@@ -151,7 +151,7 @@ import com.reveila.voice.VoicePlatform
 
 /**
  * Hands-Free conversation card (status, level meter, transcript/caption, pause/resume/interrupt,
- * wake word & barge-in toggles). Extracted from HomeScreen so it stays under ART's JIT method-size limit.
+ * wake word & chimes toggles). Extracted from HomeScreen so it stays under ART's JIT method-size limit.
  * All conversation logic lives in [HandsFreeConversationController] (reveila/ext, package com.reveila.voice).
  */
 @Composable
@@ -159,18 +159,17 @@ internal fun HandsFreePanel(
     controller: HandsFreeConversationController,
     platform: VoicePlatform,
     theme: AeginColors,
-    onPersistWakeWord: (Boolean) -> Unit,
-    onPersistBargeIn: (Boolean) -> Unit
+    onPersistWakeWord: (Boolean) -> Unit
 ) {
     val hf by controller.state.collectAsState()
     // Read only in VoiceLevelBars' draw phase so mic level updates never recompose this panel.
     val rmsLevel = controller.rmsLevel.collectAsState()
-    val isStandby = hf.phase == HandsFreePhase.LISTENING && hf.wakeWordEnabled && !hf.awaitingFollowUp && !hf.isCapturingSpeech
+    val isWakeGated = hf.phase == HandsFreePhase.LISTENING && hf.wakeWordEnabled && !hf.awaitingFollowUp && !hf.isCapturingSpeech
     val isCapturing = hf.phase == HandsFreePhase.LISTENING && hf.isCapturingSpeech
     val hfAccent = when (hf.phase) {
         HandsFreePhase.LISTENING -> when {
             isCapturing -> theme.cyan
-            isStandby -> theme.subText
+            isWakeGated -> theme.cyan.copy(alpha = 0.85f)
             else -> theme.success
         }
         HandsFreePhase.TRANSCRIBING -> theme.warning
@@ -182,7 +181,7 @@ internal fun HandsFreePanel(
     val hfTitle = when (hf.phase) {
         HandsFreePhase.LISTENING -> when {
             isCapturing -> "Hearing you…"
-            isStandby -> "Standby • Wake Word"
+            isWakeGated -> "Listening • Wake Word"
             else -> "Your Turn • Listening"
         }
         HandsFreePhase.TRANSCRIBING -> "Transcribing • Hold On"
@@ -199,7 +198,7 @@ internal fun HandsFreePanel(
         HandsFreePhase.PAUSED, HandsFreePhase.INACTIVE -> -1
     }
     val stepLabels = listOf(
-        if (hf.wakeWordEnabled && !hf.awaitingFollowUp) "Standby" else "Ready",
+        "Listening",
         "Hearing",
         "Transcribing",
         "Thinking",
@@ -268,9 +267,7 @@ internal fun HandsFreePanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (hf.phase == HandsFreePhase.LISTENING ||
-                    (hf.phase == HandsFreePhase.SPEAKING &&
-                        ((hf.wakeWordEnabled && platform.isWakeWordInterruptSupported) ||
-                            (!hf.wakeWordEnabled && hf.bargeInEnabled && platform.isVoiceBargeInSupported)))
+                    (hf.phase == HandsFreePhase.SPEAKING && platform.isWakeWordInterruptSupported)
                 ) {
                     val barFactors = listOf(0.45f, 0.85f, 1.0f, 0.75f, 0.5f)
                     Row(
@@ -310,19 +307,14 @@ internal fun HandsFreePanel(
                     isCapturing ->
                         "Pause briefly to send"
                     hf.phase == HandsFreePhase.SPEAKING &&
-                        hf.wakeWordEnabled &&
                         platform.isWakeWordInterruptSupported ->
-                        "Say \"Hey Aegis\", \"Reveila\", or \"Aegin\" to interrupt"
-                    hf.wakeWordEnabled && hf.awaitingFollowUp ->
+                        "Say \"Reveila\", \"Hey Aegis\", or \"Aegis stop\" to interrupt"
+                    hf.awaitingFollowUp ->
                         "Go ahead — listening…"
                     hf.wakeWordEnabled ->
                         "Say \"Hey Aegis\", \"Reveila\", or \"Aegin\""
-                    hf.phase == HandsFreePhase.SPEAKING &&
-                        hf.bargeInEnabled &&
-                        platform.isVoiceBargeInSupported ->
-                        "Speak anytime to interrupt"
                     else ->
-                        "Say \"stop hands-free\" to exit"
+                        "Speak directly • \"stop hands-free\" to exit"
                 },
                 color = if (hf.phase == HandsFreePhase.TRANSCRIBING || hf.phase == HandsFreePhase.THINKING) hfAccent else theme.subText,
                 fontSize = 10.sp,
@@ -386,24 +378,50 @@ internal fun HandsFreePanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             when (hf.phase) {
-                HandsFreePhase.SPEAKING -> {
+                HandsFreePhase.PAUSED -> {
+                    // Only reachable on external OS audio interruption (e.g. phone call).
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(theme.primary.copy(alpha = 0.2f))
-                            .border(1.dp, theme.primary.copy(alpha = 0.55f), CircleShape)
-                            .clickable { controller.interruptAndListen() }
+                            .background(theme.success.copy(alpha = 0.2f))
+                            .border(1.dp, theme.success.copy(alpha = 0.55f), CircleShape)
+                            .clickable { controller.resume() }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "Interrupt & Speak",
-                            color = theme.primary,
+                            text = "Resume",
+                            color = theme.success,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
-                HandsFreePhase.LISTENING -> {
+                HandsFreePhase.INACTIVE -> {}
+                else -> {
+                    // Always show the Interrupt button in the left slot (highlighted & active while Aegis is
+                    // speaking/thinking/transcribing; softly muted while already listening so layout stays steady).
+                    val canInterrupt = hf.phase == HandsFreePhase.SPEAKING ||
+                        hf.phase == HandsFreePhase.THINKING ||
+                        hf.phase == HandsFreePhase.TRANSCRIBING
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (canInterrupt) theme.primary.copy(alpha = 0.22f) else theme.cardAlt)
+                            .border(
+                                1.dp,
+                                if (canInterrupt) theme.primary.copy(alpha = 0.65f) else theme.glassBorder,
+                                CircleShape
+                            )
+                            .clickable(enabled = canInterrupt) { controller.interruptAndListen() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Interrupt",
+                            color = if (canInterrupt) theme.primary else theme.subText,
+                            fontSize = 11.sp,
+                            fontWeight = if (canInterrupt) FontWeight.Bold else FontWeight.SemiBold
+                        )
+                    }
                     if (isCapturing) {
                         Box(
                             modifier = Modifier
@@ -421,59 +439,7 @@ internal fun HandsFreePanel(
                             )
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(theme.cardAlt)
-                            .border(1.dp, theme.glassBorder, CircleShape)
-                            .clickable { controller.pause("Paused — tap Resume to continue") }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "Pause",
-                            color = theme.text,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 }
-                HandsFreePhase.PAUSED -> {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(theme.success.copy(alpha = 0.2f))
-                            .border(1.dp, theme.success.copy(alpha = 0.55f), CircleShape)
-                            .clickable {
-                                controller.resume()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "Resume",
-                            color = theme.success,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                HandsFreePhase.THINKING, HandsFreePhase.TRANSCRIBING -> {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(theme.cardAlt)
-                            .border(1.dp, theme.glassBorder, CircleShape)
-                            .clickable { controller.pause("Paused — tap Resume to continue") }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "Pause",
-                            color = theme.text,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                HandsFreePhase.INACTIVE -> {}
             }
             Row(
                 modifier = Modifier
@@ -506,33 +472,6 @@ internal fun HandsFreePanel(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
-                }
-                if (platform.isVoiceBargeInSupported && !hf.wakeWordEnabled) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (hf.bargeInEnabled) theme.success.copy(alpha = 0.16f) else theme.cardAlt
-                            )
-                            .border(
-                                1.dp,
-                                if (hf.bargeInEnabled) theme.success.copy(alpha = 0.5f) else theme.glassBorder,
-                                CircleShape
-                            )
-                            .clickable {
-                                val next = !hf.bargeInEnabled
-                                controller.setBargeInEnabled(next)
-                                onPersistBargeIn(next)
-                            }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = if (hf.bargeInEnabled) "Barge-In: Headset" else "Barge-In: Off",
-                            color = if (hf.bargeInEnabled) theme.success else theme.subText,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                 }
                 Box(
                     modifier = Modifier
@@ -613,5 +552,169 @@ private fun HandsFreeSilenceProgressBar(
             fontSize = 9.sp,
             fontWeight = if (progress >= 0.2f) FontWeight.Bold else FontWeight.Normal
         )
+    }
+}
+
+/**
+ * Interactive on-device wake-word accent trainer (100% offline). Lets any speaker — especially non-native
+ * English speakers — record 2.4s samples so Sherpa Zipformer extracts their exact BPE token sequence
+ * and adds it to the active keyword spotter + STT wake-word aliases.
+ */
+@Composable
+internal fun AdaptiveWakeWordTrainerSection(theme: AeginColors) {
+    val learnedVariants by com.reveila.voice.PersonalWakeWordAdapter.variantsFlow.collectAsState()
+    var selectedTarget by remember { mutableStateOf("Hey_Aegis") }
+    var isTraining by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf("") }
+    var statusSuccess by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        com.reveila.aegin.voice.PlatformVoiceController.warmUpPersonalWakeWords()
+    }
+
+    val targets = listOf("Hey_Aegis" to "Hey Aegis", "Reveila" to "Reveila", "Aegin" to "Aegin")
+    val kwsSupported = com.reveila.aegin.voice.PlatformVoiceController.isWakeWordKwsAvailable
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(theme.cardAlt.copy(alpha = 0.65f))
+            .border(1.dp, theme.cyan.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Adaptive Accent Learning",
+                color = theme.text,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (learnedVariants.isEmpty()) "Auto-Learning On" else "${learnedVariants.size} learned",
+                color = theme.cyan,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Text(
+            text = "Aegis adapts automatically to your voice on-device. To teach your accent or tone right away, pick a wake word and tap Train (speak naturally for 2 seconds):",
+            color = theme.subText,
+            fontSize = 11.sp,
+            lineHeight = 16.sp
+        )
+        if (kwsSupported) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                targets.forEach { (id, label) ->
+                    val active = selectedTarget == id
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (active) theme.cyan.copy(alpha = 0.22f) else theme.card)
+                            .border(1.dp, if (active) theme.cyan else theme.glassBorder, CircleShape)
+                            .clickable(enabled = !isTraining) { selectedTarget = id }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) theme.cyan else theme.subText,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isTraining) theme.success.copy(alpha = 0.25f) else theme.primary.copy(alpha = 0.22f))
+                        .border(1.dp, if (isTraining) theme.success else theme.primary.copy(alpha = 0.65f), CircleShape)
+                        .clickable(enabled = !isTraining) {
+                            isTraining = true
+                            statusSuccess = true
+                            statusMessage = "Get ready… say \"${selectedTarget.replace('_', ' ')}\""
+                            com.reveila.aegin.voice.PlatformVoiceController.trainWakeWordPronunciation(
+                                targetLabel = selectedTarget,
+                                onProgress = { msg -> statusMessage = msg },
+                                onDone = { outcome ->
+                                    isTraining = false
+                                    statusSuccess = outcome.accepted
+                                    statusMessage = outcome.message
+                                }
+                            )
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (isTraining) "Listening…" else "Train My Voice (2.5s)",
+                        color = if (isTraining) theme.success else theme.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (learnedVariants.isNotEmpty() && !isTraining) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.danger.copy(alpha = 0.14f))
+                            .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
+                            .clickable {
+                                com.reveila.aegin.voice.PlatformVoiceController.resetPersonalWakeWords()
+                                statusSuccess = true
+                                statusMessage = "Cleared personal wake-word patterns."
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Reset",
+                            color = theme.danger,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            if (statusMessage.isNotBlank()) {
+                Text(
+                    text = statusMessage,
+                    color = if (isTraining) theme.cyan else if (statusSuccess) theme.success else theme.warning,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 15.sp
+                )
+            }
+            if (learnedVariants.isNotEmpty()) {
+                val preview = learnedVariants.take(6).joinToString(" • ") { v ->
+                    "\"${v.heardText.lowercase()}\" → ${v.label.replace('_', ' ')}"
+                }
+                val more = if (learnedVariants.size > 6) " (+${learnedVariants.size - 6} more)" else ""
+                Text(
+                    text = "Learned on-device: $preview$more",
+                    color = theme.subText,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp
+                )
+            }
+        } else {
+            Text(
+                text = "On-device wake-word training is available on Android and Windows Desktop.",
+                color = theme.subText,
+                fontSize = 11.sp
+            )
+        }
     }
 }

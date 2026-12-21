@@ -152,4 +152,127 @@ class DesktopVoiceEndToEndTest {
         assertTrue(utterances.size == 1, "side conversation must not be transcribed: $utterances")
         assertTrue(utterances[0].lowercase().contains("capital of japan"), "$utterances")
     }
+
+    @Test
+    fun sharedKwsKeywordsFileHasLfEndingsAndValidTokens() {
+        val kwsDir = listOf(File("assets/kws"), File("../../assets/kws")).firstOrNull { it.isDirectory }
+        assertNotNull(kwsDir, "Could not locate shared assets/kws directory")
+        val tokensFile = File(kwsDir, "tokens.txt")
+        val keywordsFile = File(kwsDir, "keywords.txt")
+        val rawBytes = keywordsFile.readBytes()
+        assertTrue(rawBytes.none { it == '\r'.code.toByte() }, "assets/kws/keywords.txt must use LF-only line endings")
+        val validTokens = tokensFile.readLines(Charsets.UTF_8)
+            .mapNotNull { it.trim().split(' ').firstOrNull()?.takeIf(String::isNotEmpty) }
+            .toSet()
+        val lines = keywordsFile.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        assertTrue(lines.isNotEmpty(), "assets/kws/keywords.txt must not be empty")
+        for ((idx, line) in lines.withIndex()) {
+            for (tok in line.split(' ').filter { it.isNotEmpty() }) {
+                if (tok.startsWith(":") || tok.startsWith("#") || tok.startsWith("@")) continue
+                assertTrue(tok in validTokens, "Invalid KWS token '$tok' on line ${idx + 1}: $line")
+            }
+        }
+    }
+
+    @Test
+    fun wakeWordSpotterDetectsAllThreeWakeWords() {
+        assumeTrue(isWindows && DesktopWakeWordSpotter.isAvailable)
+        assertTrue(DesktopWakeWordSpotter.ensureLoaded(), "DesktopWakeWordSpotter failed to load")
+        val cases = listOf(
+            "Hey Aegis" to "<break time='400ms'/>Hey Aegis<break time='800ms'/>",
+            "Hey Aegis (EE-jis)" to "<break time='400ms'/>Hey <phoneme alphabet='ipa' ph='&#x02C8;i&#x02D0;d&#x0292;&#x026A;s'>Aegis</phoneme><break time='800ms'/>",
+            "Hey Aegis (AY-jis)" to "<break time='400ms'/>Hey <phoneme alphabet='ipa' ph='&#x02C8;e&#x026A;d&#x0292;&#x026A;s'>Aegis</phoneme><break time='800ms'/>",
+            "Reveila" to "<break time='400ms'/>Reveila<break time='800ms'/>",
+            "Hey Reveila" to "<break time='400ms'/>Hey Reveila<break time='800ms'/>",
+            "Hey Aegin" to "<break time='400ms'/>Hey Aegin<break time='800ms'/>",
+            "Aegin" to "<break time='400ms'/>Aegin<break time='800ms'/>"
+        )
+        for ((label, ssml) in cases) {
+            val wav = synthWav("kw_${label.replace(Regex("[^a-zA-Z0-9]"), "_")}", ssml)
+            try {
+                val stream = DesktopWakeWordSpotter.createStream()
+                assertNotNull(stream, "KWS stream unavailable")
+                var spotted: String? = null
+                try {
+                    val src = WavPcmSource(wav, realTime = false)
+                    try {
+                        val buf = ShortArray(640)
+                        val maxFrames = ((wav.length() / 2L) / buf.size + 10L).toInt().coerceAtLeast(25)
+                        for (frameIdx in 0 until maxFrames) {
+                            val n = src.read(buf)
+                            if (n <= 0) break
+                            val fl = FloatArray(n) { buf[it] / 32768f }
+                            val hit = DesktopWakeWordSpotter.feed(stream, fl)
+                            if (hit != null) {
+                                spotted = hit
+                                break
+                            }
+                        }
+                    } finally {
+                        src.close()
+                    }
+                } finally {
+                    DesktopWakeWordSpotter.release(stream)
+                }
+                assertNotNull(spotted, "Wake word spotter did not detect '$label'")
+            } finally {
+                wav.delete()
+            }
+        }
+    }
+
+    @Test
+    fun personalAccentEnrollmentTeachesSpotterToRecognizeNewPronunciation() {
+        assumeTrue(isWindows && DesktopWakeWordSpotter.isAvailable)
+        assertTrue(DesktopWakeWordSpotter.ensureLoaded(), "DesktopWakeWordSpotter failed to load")
+        val saved = com.reveila.voice.PersonalWakeWordAdapter.exportSerialized()
+        com.reveila.voice.PersonalWakeWordAdapter.clearAll()
+        // Simulate a non-native pronunciation that isn't in built-in keywords.txt (e.g. "Hey Ajis-o" / "Hey Zora")
+        val wav = synthWav("enroll_accent", "<break time='400ms'/>Hey Zora<break time='800ms'/>")
+        try {
+            val pcmList = ArrayList<Float>()
+            val src = WavPcmSource(wav, realTime = false)
+            try {
+                val buf = ShortArray(640)
+                val maxFrames = ((wav.length() / 2L) / buf.size + 4L).toInt().coerceAtLeast(20)
+                for (i in 0 until maxFrames) {
+                    val n = src.read(buf)
+                    if (n <= 0) break
+                    for (j in 0 until n) pcmList.add(buf[j] / 32768f)
+                }
+            } finally {
+                src.close()
+            }
+            val pcm = pcmList.toFloatArray()
+            val outcome = DesktopWakeWordSpotter.enrollWakeWordAudio(pcm, "Hey_Aegis")
+            assertTrue(outcome.accepted, "Expected enrollment to accept clear spoken sample: $outcome")
+            // Now a freshly created stream must immediately detect that exact pronunciation as Hey_Aegis!
+            val stream = DesktopWakeWordSpotter.createStream()
+            assertNotNull(stream)
+            var spotted: String? = null
+            try {
+                var off = 0
+                while (off < pcm.size) {
+                    val end = minOf(pcm.size, off + 640)
+                    val hit = DesktopWakeWordSpotter.feed(stream, pcm.copyOfRange(off, end))
+                    if (hit != null) {
+                        spotted = hit
+                        break
+                    }
+                    off = end
+                }
+            } finally {
+                DesktopWakeWordSpotter.release(stream)
+            }
+            assertNotNull(spotted, "Enrolled pronunciation '${outcome.heardText}' [${outcome.bpeSequence}] was not spotted by KWS!")
+        } finally {
+            if (saved.isBlank()) {
+                DesktopWakeWordSpotter.clearPersonalProfile()
+            } else {
+                com.reveila.voice.PersonalWakeWordAdapter.clearAll()
+                DesktopWakeWordSpotter.warmUpPersonalProfile()
+            }
+            wav.delete()
+        }
+    }
 }

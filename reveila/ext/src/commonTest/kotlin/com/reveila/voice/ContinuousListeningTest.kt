@@ -25,7 +25,7 @@ class ContinuousListeningTest {
         // A mid-thought pause shorter than the end-silence window keeps the utterance open.
         assertTrue(ep.run(0.01f, 900).isEmpty())
         assertTrue(ep.run(0.2f, 600).isEmpty())
-        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), ep.run(0.01f, 1400))
+        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), ep.run(0.01f, 2000))
     }
 
     @Test
@@ -35,10 +35,10 @@ class ContinuousListeningTest {
         assertTrue(ep.run(0.3f, 100).isEmpty(), "100ms click is below the onset window")
         ep.run(0.01f, 500)
         ep.forceStart()
-        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), ep.run(0.01f, 1400), "forceStart counts as speech")
+        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), ep.run(0.01f, 2000), "forceStart counts as speech")
         val ep2 = UtteranceEndpointer(minSpeechMs = 400L)
         ep2.run(0.01f, 1000)
-        val ev = ep2.run(0.2f, 200) + ep2.run(0.01f, 1400)
+        val ev = ep2.run(0.2f, 200) + ep2.run(0.01f, 2000)
         assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_START, UtteranceEndpointer.Event.TOO_SHORT), ev)
     }
 
@@ -102,6 +102,6 @@ class ContinuousListeningTest {
         assertTrue(run(false, 0.4f, 2000).isEmpty())
         // Quiet speech is still detected.
         assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_START), run(true, 0.02f, 400))
-        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), run(false, 0.4f, 1400))
+        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), run(false, 0.4f, 1800))
     }
 }

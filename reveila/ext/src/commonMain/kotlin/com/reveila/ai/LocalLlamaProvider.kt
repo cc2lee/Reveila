@@ -355,8 +355,20 @@ open class LocalLlamaProvider : BaseLlmProvider() {
             else -> ""
         }
 
-        val vaultSnippets = if (rawVaultContext.isNotBlank() && !rawVaultContext.contains("No relevant internal documents found.")) {
-            rawVaultContext
+        val rawAiMemoryContext = when {
+            systemMsg.contains("<ai_memory>") && systemMsg.contains("</ai_memory>") ->
+                systemMsg.substringAfter("<ai_memory>").substringBefore("</ai_memory>").trim()
+            systemMsg.contains("[AI Memory]") && systemMsg.contains("[/AI Memory]") ->
+                systemMsg.substringAfter("[AI Memory]").substringBefore("[/AI Memory]").trim()
+            else -> ""
+        }
+
+        val combinedVaultContext = listOf(rawVaultContext, rawAiMemoryContext)
+            .filter { it.isNotBlank() && !it.contains("No relevant internal documents found.") }
+            .joinToString("\n\n")
+
+        val vaultSnippets = if (combinedVaultContext.isNotBlank()) {
+            combinedVaultContext
         } else {
             try {
                 val kv = context?.getProxy("KnowledgeVault")
@@ -439,22 +451,22 @@ open class LocalLlamaProvider : BaseLlmProvider() {
         if (isGreeting) {
             return if (excerpts.isNotEmpty()) {
                 val docNames = excerpts.map { it.fileName }.distinct().joinToString(", ")
-                "Hello! I'm Aegin, your sovereign on-device AI assistant. I currently have ${excerpts.map { it.fileName }.distinct().size} reference document(s) indexed ($docNames). What would you like to analyze or ask about?"
+                "Hello! I'm Aegis, your assistant in the Aegin app. I currently have ${excerpts.map { it.fileName }.distinct().size} reference document(s) indexed ($docNames). What would you like to analyze or ask about?"
             } else {
-                "Hello! I'm Aegin, your sovereign on-device AI assistant. Ask me a question or add documents to Documents/Reveila to analyze them."
+                "Hello! I'm Aegis, your assistant in the Aegin app. Ask me a question or add documents to Documents/Reveila to analyze them."
             }
         }
 
         // Check if identity / self-introduction / capability intent
         val isIdentityQuestion = normalizedPrompt in setOf(
-            "who are you", "what are you", "who is aegin", "what is aegin",
+            "who are you", "what are you", "who is aegin", "what is aegin", "who is aegis", "what is aegis",
             "tell me about yourself", "introduce yourself", "your name", "what is your name"
         ) || normalizedPrompt.startsWith("who are you ") || normalizedPrompt.startsWith("what are you ")
         if (isIdentityQuestion) {
             val docCount = excerpts.map { it.fileName }.distinct().size
             return buildString {
-                append("I am Aegis, your sovereign AI companion in the Aegin app powered by Reveila. ")
-                append("I run privately on your device to help you search and synthesize your Knowledge Vault, answer questions, and automate tasks—with optional Cloud AI support when you choose.")
+                append("I'm Aegis, your assistant in the Aegin app powered by Reveila. ")
+                append("I run privately on your device to help you search and synthesize your Knowledge Vault, answer questions, and automate tasks—with optional Cloud AI support when you choose (available capabilities are subject to the configured LLM).")
                 if (docCount > 0) {
                     append(" ($docCount reference document(s) currently indexed.)")
                 }
@@ -468,7 +480,7 @@ open class LocalLlamaProvider : BaseLlmProvider() {
             return if (normalizedPrompt == "how are you") {
                 "I'm running smoothly on-device and ready to help! Ask me about your indexed documents or launch a workflow in Spaces."
             } else {
-                "I can search and summarize documents in your Knowledge Vault, answer questions using on-device or cloud AI, and run scheduled automations in Spaces with Human-in-the-Loop approval."
+                "I can search and summarize documents in your Knowledge Vault, answer questions using on-device or cloud AI, and run scheduled automations in Spaces with Human-in-the-Loop approval (specific capabilities are subject to the configured LLM)."
             }
         }
 

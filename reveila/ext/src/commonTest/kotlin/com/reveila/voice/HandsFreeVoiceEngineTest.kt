@@ -510,5 +510,133 @@ class HandsFreeVoiceEngineTest {
         // "Ages" alone must NOT trigger ordinary sentences
         assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Ages ago we visited Rome"))
         assertTrue(isHandsFreeExitCommand("Goodbye Aegis"))
+        // Newly observed Zipformer/STT spellings (including S23 Ultra Android SODA logs)
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("Hey egys what time is it")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check the weather"),
+            matchHandsFreeWakeWord("Ravela check the weather")
+        )
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("Egy and what time is it"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("okay atheist"))
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("okay atheist what time is it")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("hey agents"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("hi Egypt"))
+        assertEquals("", resolveWakeConfirmedPrompt("okay atheist"))
+        assertEquals("", resolveWakeConfirmedPrompt("hey agents"))
+        assertEquals("", resolveWakeConfirmedPrompt("hi Egypt"))
+        assertEquals("", resolveWakeConfirmedPrompt("the ages"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("the ages what time is it"))
+        // Bare contextual words must NOT trigger ordinary sentences
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Agents arrived early"))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Atheist philosophers wrote about this"))
+        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Egypt is in Africa"))
+    }
+
+    @Test
+    fun wakeConfirmedPromptStripsStopAndListenCommandsCleanly() {
+        assertEquals("", resolveWakeConfirmedPrompt("Aegis stop"))
+        assertEquals("", resolveWakeConfirmedPrompt("Aegis listen"))
+        assertEquals("", resolveWakeConfirmedPrompt("stop"))
+        assertEquals("", resolveWakeConfirmedPrompt("listen"))
+        assertEquals("Where is Tokyo", resolveWakeConfirmedPrompt("Aegis listen, where is Tokyo"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("listen what time is it"))
+        assertEquals("Tell me about Japan", resolveWakeConfirmedPrompt("Aegis stop, tell me about Japan"))
+    }
+
+    @Test
+    fun loudspeakerVoiceRecognitionBargeInTriggersWithoutSelfEcho() {
+        val detector = BargeInDetector(
+            isHeadsetMode = false,
+            startupGraceMs = 400L,
+            speechThreshold = 0.035f,
+            echoBaselineMultiplier = 1.6f,
+            echoBaselineMargin = 0.018f,
+            requiredSustainedSpeechMs = 160L
+        )
+        // TTS active on VOICE_RECOGNITION with low hardware-suppressed echo (~0.002-0.010 RMS)
+        repeat(20) { idx ->
+            val echo = if (idx % 3 == 0) 0.010f else 0.003f
+            assertFalse(detector.feed(echo, 40L, isTtsOutputActive = true))
+        }
+        assertFalse(detector.triggered)
+        // User speaks over TTS at conversational VOICE_RECOGNITION level (~0.055 RMS) for 160ms -> triggers!
+        repeat(3) { assertFalse(detector.feed(0.055f, 40L, isTtsOutputActive = true)) }
+        assertTrue(detector.feed(0.055f, 40L, isTtsOutputActive = true))
+        assertTrue(detector.triggered)
+    }
+
+    @Test
+    fun personalWakeWordAdapterEnrollsPassivelyAdaptsPersistsAndProtectsStopPhrases() {
+        PersonalWakeWordAdapter.clearAll()
+        try {
+            val vocab = setOf("▁HE", "Y", "▁HA", "▁A", "J", "US", "▁E", "G", "IS", "▁TH", "E", "▁OKAY", "▁NO", "▁Z", "O", "R", "K")
+            // Rejects invalid tokens outside tokens.txt (JNI safety)
+            val invalid = PersonalWakeWordAdapter.enrollFromRecognizerTokens(
+                rawTokens = listOf(" NOPE", "BAD"),
+                validTokens = vocab,
+                targetLabel = "Hey_Aegis"
+            )
+            assertFalse(invalid.accepted)
+
+            // Rejects common stop phrases
+            val stop = PersonalWakeWordAdapter.enrollFromRecognizerTokens(
+                rawTokens = listOf(" OKAY"),
+                validTokens = vocab,
+                targetLabel = "Hey_Aegis"
+            )
+            assertFalse(stop.accepted)
+
+            // Enrolls non-native pronunciation ("HAY AJUS") converting space -> U+2581
+            val enrolled = PersonalWakeWordAdapter.enrollFromRecognizerTokens(
+                rawTokens = listOf(" HA", "Y", " A", "J", "US"),
+                validTokens = vocab,
+                targetLabel = "Hey_Aegis"
+            )
+            assertTrue(enrolled.accepted)
+            assertTrue(enrolled.newlyAdded)
+            assertEquals("▁HA Y ▁A J US", enrolled.bpeSequence)
+            assertEquals("HAY AJUS", enrolled.heardText)
+
+            // Learned STT alias immediately matches in matchHandsFreeWakeWord
+            assertEquals(
+                WakeWordMatch.MatchedWithPrompt("What time is it"),
+                matchHandsFreeWakeWord("hay ajus what time is it")
+            )
+
+            // Passive observation requires 2 sightings for non-anchored words, then promotes
+            val obs1 = PersonalWakeWordAdapter.observeConfirmedWakeTokens(
+                rawTokens = listOf(" Z", "O", "R", "K"),
+                validTokens = vocab,
+                spottedLabel = "Reveila",
+                builtInBpeKeys = emptySet()
+            )
+            assertFalse(obs1.newlyAdded)
+            val obs2 = PersonalWakeWordAdapter.observeConfirmedWakeTokens(
+                rawTokens = listOf(" Z", "O", "R", "K"),
+                validTokens = vocab,
+                spottedLabel = "Reveila",
+                builtInBpeKeys = emptySet()
+            )
+            assertTrue(obs2.newlyAdded)
+
+            // Round-trip serialization + KWS string export
+            val serialized = PersonalWakeWordAdapter.exportSerialized()
+            val extraKws = PersonalWakeWordAdapter.buildExtraKwsString(vocab)
+            assertTrue(extraKws.contains("▁HA Y ▁A J US :2.2 #0.16 @Hey_Aegis"))
+            assertTrue(extraKws.contains("▁Z O R K :2.0 #0.18 @Reveila"))
+
+            PersonalWakeWordAdapter.clearAll()
+            assertEquals(0, PersonalWakeWordAdapter.learnedCount())
+            PersonalWakeWordAdapter.loadSerialized(serialized, vocab)
+            assertEquals(2, PersonalWakeWordAdapter.learnedCount())
+        } finally {
+            PersonalWakeWordAdapter.clearAll()
+        }
     }
 }

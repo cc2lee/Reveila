@@ -73,6 +73,8 @@ import com.reveila.aegin.bridge.LocalModelDownloadState
 import com.reveila.aegin.bridge.LocalModelManifestEntry
 import androidx.compose.foundation.layout.windowInsetsPadding
 import com.reveila.aegin.ui.PlatformBackHandler
+import com.reveila.aegin.ui.components.SkillsStoreModal
+import com.reveila.aegin.ui.components.SupportPlanAndSkillsSection
 import com.reveila.aegin.ui.components.VaultFolderPickerDialog
 import com.reveila.aegin.ui.theme.AeginBrandPreset
 import com.reveila.aegin.ui.theme.AeginIconLabel
@@ -108,6 +110,7 @@ fun SettingsScreen(
 
     val tabs = listOf("General", "Security", "Advanced", "Help")
     var localActiveTab by remember(activeTab) { mutableStateOf(activeTab) }
+    var showSkillsStoreModal by remember { mutableStateOf(false) }
     val currentTab = if (onSelectTab != null) activeTab else localActiveTab
     fun selectTab(tab: String) {
         localActiveTab = tab
@@ -2527,15 +2530,15 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Aegin is the app name (powered by Reveila), and Aegis is your AI avatar. When Wake Word mode is on, say any of these names—wait for the green \"Your Turn • Listening\" indicator and chime, or speak your question right away:",
+                        text = "Aegin is the app name (powered by Reveila), and Aegis is your AI avatar. With Wake: Off, speak prompts directly while listening. With Wake: On, say a wake word first to activate listening (great for busy rooms—side conversations are ignored). While Aegis is speaking, wake-word interrupt is always active:",
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
                     Text(
-                        text = "• Hey Aegis (recommended — AI avatar) — pronounced EE-jis (/ˈiː.dʒɪs/) or AY-jis / AY-jees (/ˈeɪ.dʒɪs/).\n" +
-                            "• Reveila (platform name) — pronounced reh-VAY-luh (/rɛˈveɪ.lə/), ruh-VAY-luh (/rəˈveɪ.lə/), or ruh-VEE-luh (/rəˈviː.lə/).\n" +
-                            "• Aegin (app name) — pronounced AY-jin (/ˈeɪ.dʒɪn/) or AY-gin (/ˈeɪ.ɡɪn/).",
+                        text = "• Hey Aegis / Aegis listen / Aegis stop — pronounced AY-jis (/ˈeɪ.dʒɪs/, also accepts EE-jis).\n" +
+                            "• Reveila (platform name — highest catch rate during speech) — pronounced reh-VAY-la.\n" +
+                            "• Aegin (app name) — pronounced AY-jin (/ˈeɪ.dʒɪn/).",
                         color = theme.text,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
@@ -2546,6 +2549,7 @@ fun SettingsScreen(
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
+                    AdaptiveWakeWordTrainerSection(theme = theme)
                 }
                 Column(
                     modifier = Modifier
@@ -2654,6 +2658,12 @@ fun SettingsScreen(
                     }
                 }
 
+                // Aegin Support Plan, Priority Tickets & Skills Store
+                SupportPlanAndSkillsSection(
+                    buildVersion = buildVersion,
+                    onOpenSkillsStore = { showSkillsStoreModal = true }
+                )
+
                 // Open-Source Software & Model License Disclosures (MIT Compliance)
                 var showMitLicenseText by remember { mutableStateOf(false) }
                 Column(
@@ -2742,6 +2752,10 @@ fun SettingsScreen(
         }
             }
         }
+    }
+
+    if (showSkillsStoreModal) {
+        SkillsStoreModal(onDismiss = { showSkillsStoreModal = false })
     }
 
     // Worker AI Model Selection Modal (Auto + Configured & Tested models only)

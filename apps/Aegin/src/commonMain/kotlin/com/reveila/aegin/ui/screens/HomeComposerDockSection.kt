@@ -236,8 +236,7 @@ internal fun HomeComposerDockSection(
                 controller = handsFree,
                 platform = AeginVoicePlatform,
                 theme = theme,
-                onPersistWakeWord = { v -> persistHandsFreeSetting("hands_free_wake_word", v) },
-                onPersistBargeIn = { v -> persistHandsFreeSetting("hands_free_barge_in", v) }
+                onPersistWakeWord = { v -> persistHandsFreeSetting("hands_free_wake_word", v) }
             )
         }
 

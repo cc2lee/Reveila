@@ -34,6 +34,7 @@ data class LicenseClaims(
     val tenantId: String = "",
     val maxDevices: Int = 5,
     val features: Set<String> = emptySet(),
+    val perpetualSkills: Set<String> = emptySet(),
     val issuedAtSec: Long = 0L,
     val expiresAtSec: Long = 0L, // 0 = Lifetime / perpetual
     val graceSec: Long = 7 * 24 * 3600L
@@ -50,7 +51,7 @@ data class LicenseClaims(
         return nowSec > expiresAtSec && nowSec <= (expiresAtSec + graceSec.coerceAtLeast(0L))
     }
 
-    fun toMap(): Map<String, Any?> = linkedMapOf(
+    fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>(
         "lic" to licenseId,
         "tier" to tier.name,
         "edition" to edition,
@@ -61,7 +62,11 @@ data class LicenseClaims(
         "iat" to issuedAtSec,
         "exp" to expiresAtSec,
         "graceSec" to graceSec
-    )
+    ).apply {
+        if (perpetualSkills.isNotEmpty()) {
+            put("skills", perpetualSkills.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.sorted())
+        }
+    }
 
     companion object {
         fun fromMap(map: Map<String, Any?>): LicenseClaims? {
@@ -79,6 +84,11 @@ data class LicenseClaims(
                 is String -> raw.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
                 else -> emptySet()
             }
+            val perpetualSkills = when (val raw = map["skills"]) {
+                is Iterable<*> -> raw.mapNotNull { it?.toString()?.trim()?.lowercase()?.takeIf(String::isNotEmpty) }.toSet()
+                is String -> raw.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+                else -> emptySet()
+            }
             val iat = (map["iat"] as? Number)?.toLong() ?: map["iat"]?.toString()?.toLongOrNull() ?: 0L
             val exp = (map["exp"] as? Number)?.toLong() ?: map["exp"]?.toString()?.toLongOrNull() ?: 0L
             val grace = (map["graceSec"] as? Number)?.toLong() ?: map["graceSec"]?.toString()?.toLongOrNull() ?: (7 * 24 * 3600L)
@@ -91,6 +101,7 @@ data class LicenseClaims(
                 tenantId = tenantId,
                 maxDevices = maxDevices,
                 features = features,
+                perpetualSkills = perpetualSkills,
                 issuedAtSec = iat,
                 expiresAtSec = exp,
                 graceSec = grace
@@ -105,13 +116,15 @@ data class LicenseVerificationResult(
     val enforcementEnabled: Boolean,
     val claims: LicenseClaims? = null,
     val inGracePeriod: Boolean = false,
-    val reason: String = ""
+    val reason: String = "",
+    val signatureVerified: Boolean = false
 ) {
     fun toMap(): Map<String, Any?> = linkedMapOf(
         "valid" to valid,
         "tier" to tier.name,
         "enforcementEnabled" to enforcementEnabled,
         "inGracePeriod" to inGracePeriod,
+        "signatureVerified" to signatureVerified,
         "reason" to reason,
         "claims" to claims?.toMap()
     )
@@ -142,6 +155,13 @@ open class LicenseManager(
         const val FEATURE_MULTIMODAL_SPECIALISTS: String = "multimodal_specialists"
         const val FEATURE_CHANNELS: String = "channels"
         const val FEATURE_ENTERPRISE_GOVERNANCE: String = "enterprise_governance"
+        const val FEATURE_SUPPORT_PRIORITY: String = "support.priority"
+        const val FEATURE_SUPPORT_DIAGNOSTICS: String = "support.diagnostics"
+        const val FEATURE_SKILLS_PASS: String = "skills.all_access"
+        const val SKILL_FEATURE_PREFIX: String = "skill:"
+
+        fun skillFeature(skillId: String): String =
+            "$SKILL_FEATURE_PREFIX${skillId.trim().lowercase()}"
 
         val FREE_FEATURES: Set<String> = setOf(
             "local_ai",
@@ -154,7 +174,9 @@ open class LicenseManager(
         val PRO_FEATURES: Set<String> = FREE_FEATURES + setOf(
             FEATURE_CLUSTER_SYNC,
             FEATURE_MULTIMODAL_SPECIALISTS,
-            FEATURE_CHANNELS
+            FEATURE_CHANNELS,
+            FEATURE_SUPPORT_PRIORITY,
+            FEATURE_SUPPORT_DIAGNOSTICS
         )
 
         val ENTERPRISE_FEATURES: Set<String> = PRO_FEATURES + setOf(
@@ -250,6 +272,73 @@ open class LicenseManager(
     }
 
     /**
+     * Returns true when the user has an active Priority Support Plan subscription
+     * (or Pro/Enterprise tier when valid). Unlike core free Aegin features, support plan
+     * gating explicitly requires an active subscription or Pro/Enterprise entitlement.
+     */
+    open fun hasSupportPriority(): Boolean {
+        val status = getStatus()
+        if (!status.valid) return false
+        val features = status.claims?.features.orEmpty()
+        return FEATURE_SUPPORT_PRIORITY in features ||
+            status.tier.rank >= LicenseTier.PRO.rank
+    }
+
+    /**
+     * Returns true when [skillId] is unlocked via:
+     * 1. Perpetual one-time purchase (`claims.perpetualSkills`, survives subscription expiration!),
+     * 2. Active subscription feature (`skill:<id>` or `skills.all_access`), or
+     * 3. Non-enforced dev/free-access mode (`enforceLicenseGating == false`).
+     */
+    open fun hasSkill(skillId: String): Boolean {
+        val norm = skillId.trim().lowercase()
+        if (norm.isEmpty()) return false
+        val status = getStatus()
+        if (!status.enforcementEnabled) return true
+
+        val claims = status.claims ?: return false
+        // Perpetual one-time purchases remain valid as long as the token signature verified,
+        // even if an attached Support Plan subscription has expired.
+        if (status.signatureVerified && norm in claims.perpetualSkills) {
+            return true
+        }
+        if (!status.valid) return false
+        return FEATURE_SKILLS_PASS in claims.features ||
+            skillFeature(norm) in claims.features ||
+            status.tier == LicenseTier.ENTERPRISE
+    }
+
+    /**
+     * Lists all skill IDs owned either perpetually or via active subscription features.
+     */
+    open fun ownedSkillIds(): Set<String> {
+        val status = getStatus()
+        val claims = status.claims ?: return emptySet()
+        val out = linkedSetOf<String>()
+        if (status.signatureVerified) {
+            out.addAll(claims.perpetualSkills)
+        }
+        if (status.valid) {
+            claims.features
+                .filter { it.startsWith(SKILL_FEATURE_PREFIX) }
+                .mapTo(out) { it.removePrefix(SKILL_FEATURE_PREFIX) }
+        }
+        return out
+    }
+
+    open fun getCurrentToken(): String? = readLicenseFile()
+        ?: context?.properties?.getProperty("reveila.license.key")?.trim()?.takeIf { it.isNotEmpty() }
+
+    open fun getStatusJson(): String {
+        val status = getStatus()
+        val map = LinkedHashMap<String, Any?>(status.toMap())
+        map["hasSupportPriority"] = hasSupportPriority()
+        map["ownedSkills"] = ownedSkillIds().sorted()
+        map["hasSkillsPass"] = status.valid && (FEATURE_SKILLS_PASS in status.claims?.features.orEmpty())
+        return JsonUtil.toJsonString(map)
+    }
+
+    /**
      * Verifies an `RVL1` license token offline without modifying stored state.
      */
     open fun verifyToken(
@@ -336,6 +425,7 @@ open class LicenseManager(
                 tier = LicenseTier.FREE,
                 enforcementEnabled = enforced,
                 claims = claims,
+                signatureVerified = true,
                 reason = "License [${claims.licenseId}] expired."
             )
         }
@@ -352,6 +442,7 @@ open class LicenseManager(
                 tier = LicenseTier.FREE,
                 enforcementEnabled = enforced,
                 claims = claims,
+                signatureVerified = true,
                 reason = "Enterprise license is bound to tenant '${claims.tenantId}', not '$expectedTenant'."
             )
         }
@@ -363,6 +454,7 @@ open class LicenseManager(
             enforcementEnabled = enforced,
             claims = claims,
             inGracePeriod = inGrace,
+            signatureVerified = true,
             reason = if (inGrace) "License [${claims.licenseId}] valid (in renewal grace period)." else "License [${claims.licenseId}] verified (${claims.tier.name})."
         )
     }
@@ -372,7 +464,7 @@ open class LicenseManager(
      */
     open fun installLicenseKey(rawToken: String, expectedTenantId: String? = null): LicenseVerificationResult {
         val result = verifyToken(rawToken, expectedTenantId)
-        if (result.valid && result.claims != null) {
+        if ((result.valid || result.signatureVerified) && result.claims != null) {
             lock.withLock {
                 currentStatus = result
             }

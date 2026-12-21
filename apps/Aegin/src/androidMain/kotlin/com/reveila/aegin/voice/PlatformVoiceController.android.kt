@@ -45,7 +45,7 @@ actual object PlatformVoiceController {
     actual val isVoiceBargeInSupported: Boolean
         get() = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
     actual val isWakeWordKwsAvailable: Boolean
-        get() = appCtx?.let { SherpaWakeWordSpotter.hasBundledAssets(it) } ?: false
+        get() = appCtx?.let { AndroidOpenWakeWord.hasBundledAssets(it) || SherpaWakeWordSpotter.hasBundledAssets(it) } ?: false
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var appCtx: Context? = null
@@ -82,9 +82,10 @@ actual object PlatformVoiceController {
     private val utteranceSeq = AtomicLong(0L)
     private val ttsSessionSeq = AtomicLong(0L)
     private val ttsAudioOutputActive = AtomicBoolean(false)
-    /** Text of the TTS utterance playing now and the one just before it (KWS fires ~0.5 s after the audio). */
+    /** Text of the TTS utterance playing now and the one just before it (KWS/STT can fire ~0.5-1.5 s after audio). */
     @Volatile private var currentlySpokenText: String = ""
     @Volatile private var previousSpokenText: String = ""
+    @Volatile private var previousSpokenUpdatedMs: Long = 0L
     private val utteranceTextById = HashMap<String, String>()
     private val ttsLock = Any()
     private val activeUtteranceIds = LinkedHashSet<String>()
@@ -117,6 +118,8 @@ actual object PlatformVoiceController {
             },
             neuralVadEnabled = { neuralVadOn },
             voiceCommMode = { voiceCommModeActive },
+            softwareAecEnabled = { useSoftwareAec(ctx) },
+            bluetoothAudio = { isBluetoothAudioOutput(ctx) },
             onSilentMic = {
                 // Safety net: never stay deaf. Leave call mode and reopen the mic with the normal source.
                 uiHandler.post {
@@ -153,10 +156,12 @@ actual object PlatformVoiceController {
     actual fun playVoiceCue(cue: VoiceCue) {
         thread(name = "aegin-voice-cue", isDaemon = true) {
             runCatching {
-                val sampleRate = 16_000
+                // Use 48 kHz (Android native mixer rate) + MODE_STREAM + USAGE_MEDIA so the chime
+                // follows Media volume like TTS and never gets cut off by MODE_STATIC buffer padding.
+                val sampleRate = 48_000
                 val pcm = synthesizeVoiceCuePcm16(cue, sampleRate)
                 val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 val format = AudioFormat.Builder()
@@ -164,61 +169,142 @@ actual object PlatformVoiceController {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
-                val byteCount = (pcm.size * 2).coerceAtLeast(
-                    android.media.AudioTrack.getMinBufferSize(
-                        sampleRate,
-                        AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT
-                    )
-                )
+                val minBuf = android.media.AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
                 val track = android.media.AudioTrack.Builder()
                     .setAudioAttributes(attrs)
                     .setAudioFormat(format)
-                    .setBufferSizeInBytes(byteCount)
-                    .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(maxOf(minBuf, sampleRate / 10 * 2))
+                    .setTransferMode(android.media.AudioTrack.MODE_STREAM)
                     .build()
                 try {
-                    track.write(pcm, 0, pcm.size)
                     track.play()
-                    Thread.sleep((pcm.size * 1000L / sampleRate) + 35L)
+                    var off = 0
+                    while (off < pcm.size) {
+                        val w = track.write(pcm, off, pcm.size - off)
+                        if (w <= 0) break
+                        off += w
+                    }
+                    // Wait until the hardware DAC finishes playing all frames (including shimmering reverb tail).
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 1_250L
+                    while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                        val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        if (head >= pcm.size) break
+                        Thread.sleep(15L)
+                    }
+                    Thread.sleep(40L)
                 } finally {
                     runCatching { track.stop() }
                     runCatching { track.release() }
                 }
-            }
+            }.onFailure { Log.w("AeginVoice", "playVoiceCue failed: ${it.message}") }
         }
     }
 
     private fun synthesizeVoiceCuePcm16(cue: VoiceCue, sampleRate: Int): ShortArray {
-        fun toneSegment(ms: Int, startHz: Double, endHz: Double, amp: Double): ShortArray {
-            val count = (sampleRate * ms) / 1000
-            val fade = (sampleRate * 10) / 1000
-            val out = ShortArray(count)
-            var phase = 0.0
+        // Ethereal "space / Christmas celesta" bell synthesis:
+        // - Gentle soft attack (5 ms) with detuned twin chorus shimmer (0.9985x & 1.0018x)
+        // - Warm crystalline harmonics (1x fundamental, 2x octave, 3x airy twelfth, 4.006x sparkle)
+        // - Multi-tap low-passed hall reverb tail so the chime spreads smoothly into space at a soft volume.
+        fun mixSpaceBellNote(
+            buf: DoubleArray,
+            startMs: Int,
+            durationMs: Int,
+            freqHz: Double,
+            amp: Double,
+            decayMs: Double
+        ) {
+            val startIdx = (sampleRate * startMs) / 1000
+            val count = (sampleRate * durationMs) / 1000
+            val attackSamples = maxOf(1, (sampleRate * 5) / 1000)
+            val releaseSamples = maxOf(1, (sampleRate * 45) / 1000)
+            val twoPi = 2.0 * kotlin.math.PI
             for (i in 0 until count) {
-                val t = if (count > 1) i.toDouble() / (count - 1) else 0.0
-                val freq = startHz + (endHz - startHz) * t
-                phase += 2.0 * kotlin.math.PI * freq / sampleRate
-                val env = when {
-                    i < fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / fade)
-                    i >= count - fade -> 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (count - 1 - i) / fade)
-                    else -> 1.0
-                }
-                out[i] = (kotlin.math.sin(phase) * amp * env * Short.MAX_VALUE).toInt().toShort()
+                val idx = startIdx + i
+                if (idx >= buf.size) break
+                val tSec = i.toDouble() / sampleRate
+                val tMs = tSec * 1000.0
+                val attack = if (i < attackSamples) 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / attackSamples) else 1.0
+                val tailFade = if (i >= count - releaseSamples) {
+                    0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (count - 1 - i) / releaseSamples)
+                } else 1.0
+                val env1 = kotlin.math.exp(-tMs / decayMs)
+                val env2 = kotlin.math.exp(-tMs / (decayMs * 0.72))
+                val env3 = kotlin.math.exp(-tMs / (decayMs * 0.52))
+                val envSparkle = kotlin.math.exp(-tMs / (decayMs * 0.30))
+                val w = freqHz * twoPi * tSec
+                // Twin gently detuned voices give the warm spreading "Christmas / space bell" bloom
+                val fund = (kotlin.math.sin(w * 0.9986) + kotlin.math.sin(w * 1.0016)) * 0.5
+                val oct = (kotlin.math.sin(w * 1.9990) + kotlin.math.sin(w * 2.0022)) * 0.5
+                val twelfth = kotlin.math.sin(w * 3.0012)
+                val sparkle = kotlin.math.sin(w * 4.0055)
+                val sample = (
+                    fund * 0.54 * env1 +
+                        oct * 0.28 * env2 +
+                        twelfth * 0.12 * env3 +
+                        sparkle * 0.06 * envSparkle
+                    ) * amp * attack * tailFade
+                buf[idx] += sample
             }
-            return out
         }
-        return when (cue) {
+
+        val totalMs = when (cue) {
+            VoiceCue.READY -> 740
+            VoiceCue.CAPTURED -> 520
+            VoiceCue.BUSY -> 460
+        }
+        val dry = DoubleArray((sampleRate * totalMs) / 1000)
+        val leadMs = 25 // 25 ms DAC wake-up lead
+        when (cue) {
             VoiceCue.READY -> {
-                val a = toneSegment(42, 523.25, 523.25, 0.14)
-                val b = toneSegment(55, 659.25, 659.25, 0.14)
-                ShortArray(a.size + b.size).also {
-                    a.copyInto(it, 0)
-                    b.copyInto(it, a.size)
-                }
+                // Soft shimmering ascending celesta triad bloom: C6 -> E6 -> G6
+                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 460, freqHz = 1046.50, amp = 0.22, decayMs = 155.0)
+                mixSpaceBellNote(dry, startMs = leadMs + 62, durationMs = 480, freqHz = 1318.51, amp = 0.21, decayMs = 175.0)
+                mixSpaceBellNote(dry, startMs = leadMs + 124, durationMs = 540, freqHz = 1567.98, amp = 0.24, decayMs = 220.0)
             }
-            VoiceCue.CAPTURED -> toneSegment(72, 440.0, 349.23, 0.12)
-            VoiceCue.BUSY -> toneSegment(65, 310.0, 290.0, 0.10)
+            VoiceCue.CAPTURED -> {
+                // Gentle descending shimmer: G6 -> D6
+                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 300, freqHz = 1567.98, amp = 0.19, decayMs = 110.0)
+                mixSpaceBellNote(dry, startMs = leadMs + 64, durationMs = 360, freqHz = 1174.66, amp = 0.20, decayMs = 145.0)
+            }
+            VoiceCue.BUSY -> {
+                // Soft airy space double-bell: A5 -> E5
+                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 240, freqHz = 880.00, amp = 0.17, decayMs = 95.0)
+                mixSpaceBellNote(dry, startMs = leadMs + 80, durationMs = 280, freqHz = 659.25, amp = 0.16, decayMs = 115.0)
+            }
+        }
+
+        // Apply lush multi-tap spreading reverb tail with gentle warm damping
+        val wet = dry.copyOf()
+        val taps = arrayOf(
+            37 to 0.34,
+            67 to 0.28,
+            103 to 0.22,
+            149 to 0.16,
+            203 to 0.11,
+            269 to 0.07
+        )
+        for ((delayMs, gain) in taps) {
+            val d = (sampleRate * delayMs) / 1000
+            var lp = 0.0
+            val lpAlpha = 0.22 // soft high-frequency damping makes the tail spread warmly instead of sounding metallic
+            for (i in d until wet.size) {
+                lp += lpAlpha * (dry[i - d] - lp)
+                wet[i] += lp * gain
+            }
+        }
+        // Smooth 30 ms end fade so the reverb tail disappears cleanly with zero click
+        val endFade = maxOf(1, (sampleRate * 30) / 1000)
+        for (i in 0 until minOf(endFade, wet.size)) {
+            val idx = wet.size - 1 - i
+            wet[idx] *= 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / endFade)
+        }
+        return ShortArray(wet.size) { i ->
+            val v = wet[i].coerceIn(-0.85, 0.85)
+            (v * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
     }
 
@@ -961,6 +1047,7 @@ actual object PlatformVoiceController {
         if (isCurrent) {
             ttsAudioOutputActive.set(true)
             previousSpokenText = currentlySpokenText
+            previousSpokenUpdatedMs = android.os.SystemClock.elapsedRealtime()
             currentlySpokenText = synchronized(ttsLock) { utteranceTextById.remove(utteranceId) }.orEmpty()
         }
     }
@@ -974,16 +1061,20 @@ actual object PlatformVoiceController {
     /** Session-long echo canceller (keeps its converged echo-path model across turns). */
     @Volatile private var echoCanceller: SpeexEchoCanceller? = null
 
-    /** Software AEC is used for hands-free on the loudspeaker (headsets have no acoustic echo). */
+    /**
+     * Full-duplex software AEC (WebRTC AEC3 + AudioSource.UNPROCESSED + AudioTimestamp delay alignment)
+     * is active on loudspeaker AND Bluetooth/car audio (only wired headsets/headphones have zero acoustic echo).
+     * On Bluetooth earbuds with no echo, AEC3 sees zero correlation and passes audio transparently.
+     */
     private fun useSoftwareAec(ctx: Context): Boolean =
-        USE_SOFTWARE_AEC && handsFreeSessionActive && SpeexDsp.isAvailable && !isHeadsetAudioOutput(ctx)
+        USE_SOFTWARE_AEC && handsFreeSessionActive && !isWiredHeadsetOutput(ctx)
 
     /**
-     * Speex software AEC with our own TTS playback. Off by default: on the S23 Ultra the VOICE_RECOGNITION mic
-     * path already removes loudspeaker echo (~-40 dB once adapted) and the Speex stage measured no additional
-     * reduction on top of it, while own-playback adds ~0.6 s before speech starts. Kept for devices/tuning.
+     * Enables full-duplex WebRTC AEC3 (with SpeexDSP MDF fallback) inline on the persistent
+     * [ContinuousVoiceCapture] stream paired with [TtsPcmPlayer] (78% linear speaker headroom +
+     * AudioTimestamp hardware delay alignment) and AudioSource.UNPROCESSED.
      */
-    private val USE_SOFTWARE_AEC = false
+    private val USE_SOFTWARE_AEC = true
 
     private fun pcmPlayerFor(ctx: Context): TtsPcmPlayer =
         pcmPlayer ?: TtsPcmPlayer(
@@ -1141,9 +1232,12 @@ actual object PlatformVoiceController {
             continuousCapture?.stop()
         }
         if (active) {
-            // Warm up the keyword spotter (~1 s model load) off the capture thread so no early speech is missed.
+            // Warm up primary + barge-in keyword spotters (Sherpa KWS + custom openWakeWord ONNX) off the capture thread.
             appCtx?.let { ctx ->
-                thread(name = "aegin-kws-warmup", isDaemon = true) { SherpaWakeWordSpotter.ensureInitialized(ctx) }
+                thread(name = "aegin-kws-warmup", isDaemon = true) {
+                    AndroidOpenWakeWord.ensureLoaded(ctx)
+                    SherpaWakeWordSpotter.warmUpBargeIn(ctx)
+                }
                 // Enter call mode synchronously, before the first listening cycle opens the microphone.
                 (ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.let { enterVoiceCommMode(ctx, it) }
             }
@@ -1257,25 +1351,73 @@ actual object PlatformVoiceController {
         val ctx = appCtx ?: return
         if (!requireWakeWord && !isVoiceBargeInSupported) return
         if (requireWakeWord && !isWakeWordKwsAvailable) return
-        if (requireWakeWord && !useSoftwareAec(ctx)) {
+        if (requireWakeWord) {
             val engine = continuousCapture
             val started = engine?.startBargeIn(
                 ContinuousVoiceCapture.BargeInCallbacks(
+                    requireWakeWord = true,
+                    isHeadset = isHeadsetAudioOutput(ctx),
+                    isTtsOutputActive = { ttsAudioOutputActive.get() },
                     onDetected = { keyword ->
                         stopSpeaking()
                         onWakeWordDetected(keyword)
                         onBargeInDetected()
                     },
                     onRmsLevel = onRmsLevel,
-                    isSelfTrigger = { _ ->
-                        ttsAudioOutputActive.get() && "$previousSpokenText $currentlySpokenText".lowercase().let {
-                            it.contains("aegin") || it.contains("reveila") || it.contains("aegis")
+                    isSelfTrigger = { keyword ->
+                        // Narrow self-trigger guard: suppress if the specific spotted wake-word family is in
+                        // the currently playing sentence OR the immediately preceding sentence within 2.5 s
+                        // (Sherpa KWS / OS-STT can emit 0.5-1.5 s after a sentence boundary).
+                        if (!ttsAudioOutputActive.get() || isWiredHeadsetOutput(ctx)) {
+                            false
+                        } else {
+                            val includePrev = android.os.SystemClock.elapsedRealtime() - previousSpokenUpdatedMs <= 2_500L
+                            val spokenWindow = (if (includePrev) "$previousSpokenText $currentlySpokenText" else currentlySpokenText).lowercase()
+                            val kw = keyword.lowercase()
+                            when {
+                                // Explicit barge-in command phrases ("Aegis listen", "Aegis stop") are never self-triggers
+                                // unless Aegis literally spoke the exact command phrase itself.
+                                kw.endsWith("_stop") || kw.endsWith("_listen") -> {
+                                    val phrase = kw.replace('_', ' ')
+                                    spokenWindow.contains(phrase) ||
+                                        spokenWindow.contains(phrase.replace("aegis", "ayjis"))
+                                }
+                                kw.contains("aegis") ->
+                                    spokenWindow.contains("aegis") || spokenWindow.contains("ayjis") ||
+                                        spokenWindow.contains("ee-jis") || spokenWindow.contains("ay-jis")
+                                kw.contains("aegin") ->
+                                    spokenWindow.contains("aegin") || spokenWindow.contains("ayjin") ||
+                                        spokenWindow.contains("ay-jin")
+                                kw.contains("reveila") ->
+                                    spokenWindow.contains("reveila") || spokenWindow.contains("revayla") ||
+                                        spokenWindow.contains("reh-vay") || spokenWindow.contains("revela")
+                                else -> false
+                            }
                         }
                     }
                 )
             ) == true
             if (started) {
-                Log.i("AeginVoice", "Barge-in monitor active on persistent stream (wake word)")
+                Log.i("AeginVoice", "Barge-in monitor active on persistent stream (wake word, softAec=${useSoftwareAec(ctx)})")
+                return
+            }
+        } else if (!requireWakeWord) {
+            val engine = continuousCapture
+            val isHeadset = isHeadsetAudioOutput(ctx)
+            val started = engine?.startBargeIn(
+                ContinuousVoiceCapture.BargeInCallbacks(
+                    requireWakeWord = false,
+                    isHeadset = isHeadset,
+                    isTtsOutputActive = { ttsAudioOutputActive.get() },
+                    onDetected = { _ ->
+                        stopSpeaking()
+                        onBargeInDetected()
+                    },
+                    onRmsLevel = onRmsLevel
+                )
+            ) == true
+            if (started) {
+                Log.i("AeginVoice", "Barge-in monitor active on persistent stream (open-mic, headset=$isHeadset)")
                 return
             }
         }
@@ -1320,9 +1462,10 @@ actual object PlatformVoiceController {
                 }
                 // Software AEC needs a linear (unprocessed) microphone signal; platform voice processing would fight it.
                 val softAec = requireWakeWord && useSoftwareAec(ctx)
-                // Wake-word barge-in listens on VOICE_RECOGNITION: on tested devices its built-in processing removes
-                // Aegin's loudspeaker echo far better than VOICE_COMMUNICATION outside a real call (~0.002 vs ~0.2).
-                val sources = if (softAec || requireWakeWord) {
+                // VOICE_RECOGNITION removes loudspeaker TTS echo far better than VOICE_COMMUNICATION outside a real
+                // phone call (~0.002 vs ~0.28), so prefer it for both wake-word and loudspeaker open-mic barge-in.
+                val isHeadset = isHeadsetAudioOutput(ctx)
+                val sources = if (softAec || requireWakeWord || !isHeadset) {
                     intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
                 } else {
                     intArrayOf(
@@ -1355,14 +1498,6 @@ actual object PlatformVoiceController {
                     return@thread
                 }
                 activeBargeInRecord = initializedRecord
-                val isHeadset = isHeadsetAudioOutput(ctx)
-                if (!requireWakeWord && !isHeadset) {
-                    // Loudspeaker echo of Aegin's own TTS exceeds any safe RMS threshold (observed echo ~0.28-0.30),
-                    // so open-mic RMS barge-in self-triggers every turn. Only allow it on headsets.
-                    Log.i("AeginVoice", "Open-mic barge-in disabled on loudspeaker (self-echo); use wake word or Interrupt button")
-                    bargeInActive.set(false)
-                    return@thread
-                }
                 Log.i("AeginVoice", "Barge-in monitor active: requireWakeWord=$requireWakeWord audioSource=$chosenSource headset=$isHeadset softwareAec=$softAec")
 
                 if (!softAec && !requireWakeWord) runCatching {
@@ -1392,7 +1527,16 @@ actual object PlatformVoiceController {
                 val rawFrame = ShortArray(shortBuf.size)
                 val refFrame = ShortArray(shortBuf.size)
                 var rawLevelSum = 0.0
-                val detector = if (!requireWakeWord) BargeInDetector(isHeadsetMode = isHeadset) else null
+                val detector = if (!requireWakeWord) {
+                    BargeInDetector(
+                        isHeadsetMode = isHeadset,
+                        startupGraceMs = if (isHeadset) 180L else 400L,
+                        speechThreshold = if (isHeadset) 0.032f else 0.035f,
+                        echoBaselineMultiplier = 1.6f,
+                        echoBaselineMargin = if (isHeadset) 0.015f else 0.018f,
+                        requiredSustainedSpeechMs = if (isHeadset) 140L else 160L
+                    )
+                } else null
                 // Last ~1.5 s of audio, handed to the continuous listener as pre-roll when the wake word fires,
                 // so "Aegin, what's ..." spoken over TTS keeps every syllable after the wake word.
                 val handoffFrames = ArrayDeque<FloatArray>()
@@ -1553,7 +1697,7 @@ actual object PlatformVoiceController {
         }
     }
 
-    private fun isHeadsetAudioOutput(ctx: Context): Boolean {
+    private fun isWiredHeadsetOutput(ctx: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
         return runCatching {
@@ -1561,12 +1705,26 @@ actual object PlatformVoiceController {
             outputs.any { dev ->
                 dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                     dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    dev.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun isBluetoothAudioOutput(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            outputs.any { dev ->
+                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
                     dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
             }
         }.getOrDefault(false)
     }
+
+    private fun isHeadsetAudioOutput(ctx: Context): Boolean =
+        isWiredHeadsetOutput(ctx) || isBluetoothAudioOutput(ctx)
 
     private fun enqueueSpeech(engine: TextToSpeech, cleaned: String, flush: Boolean, sessionGen: Long) {
         if (ttsSessionSeq.get() != sessionGen) return
@@ -1611,5 +1769,125 @@ actual object PlatformVoiceController {
 
     private fun sanitizeForSpeech(raw: String): String {
         return SpeechTextSanitizer.sanitize(raw)
+    }
+
+    actual fun warmUpPersonalWakeWords() {
+        val ctx = appCtx ?: return
+        thread(name = "aegin-kws-personal-load", isDaemon = true) {
+            SherpaWakeWordSpotter.warmUpPersonalProfile(ctx)
+        }
+    }
+
+    actual fun resetPersonalWakeWords() {
+        val ctx = appCtx
+        if (ctx != null) SherpaWakeWordSpotter.clearPersonalProfile(ctx)
+        else com.reveila.voice.PersonalWakeWordAdapter.clearAll()
+    }
+
+    @SuppressLint("MissingPermission")
+    actual fun trainWakeWordPronunciation(
+        targetLabel: String,
+        onProgress: (String) -> Unit,
+        onDone: (com.reveila.voice.WakeAdaptationOutcome) -> Unit
+    ) {
+        val ctx = appCtx ?: run {
+            onDone(com.reveila.voice.WakeAdaptationOutcome(false, false, "", "", "Android audio context unavailable.", 0))
+            return
+        }
+        val hasPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            requestPermissionFn?.invoke()
+            onDone(
+                com.reveila.voice.WakeAdaptationOutcome(
+                    false, false, "", "",
+                    "Microphone permission is required — grant permission and tap Train again.",
+                    com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
+                )
+            )
+            return
+        }
+        val wasRunning = continuousCapture?.isRunning == true
+        if (wasRunning) continuousCapture?.pauseListening()
+        stopBargeInMonitor(waitForRelease = true)
+        stopSpeaking()
+        thread(name = "aegin-kws-enroll", isDaemon = true) {
+            val sampleRate = 16_000
+            val totalSamples = (sampleRate * 2.4f).toInt()
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                .coerceAtLeast(4096)
+            var rec: AudioRecord? = null
+            try {
+                for (src in intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)) {
+                    val c = AudioRecord(src, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+                    if (c.state == AudioRecord.STATE_INITIALIZED) {
+                        rec = c
+                        break
+                    }
+                    runCatching { c.release() }
+                }
+                val activeRec = rec ?: run {
+                    uiHandler.post {
+                        onDone(
+                            com.reveila.voice.WakeAdaptationOutcome(
+                                false, false, "", "",
+                                "Could not open microphone for voice training.",
+                                com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
+                            )
+                        )
+                    }
+                    return@thread
+                }
+                uiHandler.post { onProgress("Listening… say \"${targetLabel.replace('_', ' ')}\" naturally") }
+                activeRec.startRecording()
+                val shortBuf = ShortArray(640)
+                val floats = FloatArray(totalSamples)
+                var written = 0
+                var peak = 0f
+                while (written < totalSamples) {
+                    val toRead = minOf(shortBuf.size, totalSamples - written)
+                    val n = activeRec.read(shortBuf, 0, toRead)
+                    if (n <= 0) break
+                    for (i in 0 until n) {
+                        val v = shortBuf[i] / 32768f
+                        floats[written + i] = v
+                        val a = kotlin.math.abs(v)
+                        if (a > peak) peak = a
+                    }
+                    written += n
+                }
+                runCatching { activeRec.stop() }
+                runCatching { activeRec.release() }
+                rec = null
+                if (peak < 0.008f || written < sampleRate / 2) {
+                    uiHandler.post {
+                        onDone(
+                            com.reveila.voice.WakeAdaptationOutcome(
+                                false, false, "", "",
+                                "No speech detected — speak closer to the mic and try again.",
+                                com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
+                            )
+                        )
+                    }
+                    return@thread
+                }
+                uiHandler.post { onProgress("Learning your pronunciation on-device…") }
+                val outcome = SherpaWakeWordSpotter.enrollWakeWordAudio(ctx, floats.copyOf(written), targetLabel)
+                uiHandler.post { onDone(outcome) }
+            } catch (t: Throwable) {
+                Log.w("AeginVoice", "Wake-word training failed", t)
+                uiHandler.post {
+                    onDone(
+                        com.reveila.voice.WakeAdaptationOutcome(
+                            false, false, "", "",
+                            "Voice training failed: ${t.message}",
+                            com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
+                        )
+                    )
+                }
+            } finally {
+                runCatching { rec?.stop() }
+                runCatching { rec?.release() }
+            }
+        }
     }
 }

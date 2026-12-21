@@ -136,17 +136,17 @@ class AeginMascotController {
                 "Your sovereign workspace is ready."
             }
             if (!isMainSpace) {
-                return "Space: $spaceLabel — $privacyNote What shall we work on?"
+                return "Space: $spaceLabel — I'm Aegis, your assistant in the Aegin app. $privacyNote What shall we work on?"
             }
             return when (species) {
                 AeginCompanionSpecies.CLASSIC_DOG ->
-                    "Hi! $privacyNote How can I help you today?"
+                    "Hi! I'm Aegis, your assistant in the Aegin app. $privacyNote How can I help you today?"
                 AeginCompanionSpecies.CYBER_FOX ->
-                    "Hey there! Lumi here — ready to forge plugins or automate tasks. $privacyNote"
+                    "Hey there! I'm Aegis, your assistant in the Aegin app — ready to forge plugins or automate tasks. $privacyNote"
                 AeginCompanionSpecies.NIGHT_OWL ->
-                    "Nyx on watch. $privacyNote Ask me anything or schedule a 24/7 task."
+                    "I'm Aegis, your assistant in the Aegin app — on watch and ready. $privacyNote Ask me anything or schedule a 24/7 task."
                 AeginCompanionSpecies.SOVEREIGN_KEY ->
-                    "Aegin ready. $privacyNote How can I help you today?"
+                    "I'm Aegis, your assistant in the Aegin app. $privacyNote How can I help you today?"
             }
         }
     }

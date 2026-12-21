@@ -120,4 +120,44 @@ class LicenseManagerTest {
         val expiredRes = manager.verifyToken(token, expectedTenantId = "tenant-acme")
         assertFalse(expiredRes.valid)
     }
+
+    @Test
+    fun perpetualPurchasedSkillsSurviveSupportSubscriptionExpiration() {
+        val kp = LicenseSigner.generateEcdsaP256KeyPair()
+        var fakeNow = 1_800_000_000L
+        val manager = LicenseManager(
+            publicKeyBase64 = kp.publicKeyX509Base64,
+            enforceLicenseGating = true,
+            clockSec = { fakeNow }
+        )
+
+        val claims = LicenseClaims(
+            licenseId = "lic-sub-and-skill",
+            tier = LicenseTier.PRO,
+            features = setOf(
+                LicenseManager.FEATURE_SUPPORT_PRIORITY,
+                LicenseManager.skillFeature("job_hunter")
+            ),
+            perpetualSkills = setOf("job_hunter"),
+            issuedAtSec = fakeNow - 10,
+            expiresAtSec = fakeNow + 1000,
+            graceSec = 200
+        )
+        val token = LicenseSigner.signLicense(claims, kp.privateKeyPkcs8Base64)
+        manager.installLicenseKey(token)
+
+        assertTrue(manager.hasSupportPriority())
+        assertTrue(manager.hasSkill("job_hunter"))
+        assertFalse(manager.hasSkill("finance_digest"))
+
+        // Advance past subscription expiration + grace: Support Plan expires,
+        // but perpetual one-time purchased skill 'job_hunter' remains unlocked!
+        fakeNow = 1_800_000_000L + 1500L
+        val expiredInstall = manager.installLicenseKey(token)
+        assertFalse(expiredInstall.valid)
+        assertTrue(expiredInstall.signatureVerified)
+        assertFalse(manager.hasSupportPriority())
+        assertTrue(manager.hasSkill("job_hunter"))
+        assertEquals(setOf("job_hunter"), manager.ownedSkillIds())
+    }
 }

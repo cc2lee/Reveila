@@ -286,6 +286,11 @@ object SpeechTextSanitizer {
     /** Model self-assessment such as "Confidence: 0.98." or "**Confidence score:** 95%" is for the UI, not speech. */
     private val confidenceRegex =
         Regex("(?i)\\**\\s*confidence(?:[- ]score)?\\s*\\**\\s*[:=]\\s*\\**\\s*\\d+(?:\\.\\d+)?\\s*%?\\s*\\**\\.?")
+    /** TTS-only phonetic spellings so OS synthesizers pronounce brand names accurately (never shown in UI). */
+    private val ttsAegisRegex = Regex("\\bAegis\\b", RegexOption.IGNORE_CASE)
+    private val ttsReveilaRegex = Regex("\\bReveila\\b", RegexOption.IGNORE_CASE)
+    private val ttsAeginRegex = Regex("\\bAegin\\b", RegexOption.IGNORE_CASE)
+    private val ttsReveilaLuhRegex = Regex("\\b(?:reh|ruh)[- ]?vay[- ]?luh\\b", RegexOption.IGNORE_CASE)
 
     fun sanitize(raw: String): String {
         if (raw.isBlank()) return ""
@@ -308,6 +313,12 @@ object SpeechTextSanitizer {
         text = text.replace(bulletPrefixRegex, "")
         text = text.replace(markdownSymbolsRegex, " ")
         text = text.replace("|", " ")
+
+        // Normalize brand-name pronunciation for TTS engines (UI text remains unchanged)
+        text = text.replace(ttsReveilaLuhRegex, "reh-vay-la")
+        text = text.replace(ttsReveilaRegex, "Revayla")
+        text = text.replace(ttsAegisRegex, "Ayjis")
+        text = text.replace(ttsAeginRegex, "Ayjin")
 
         return text.replace(multiSpaceRegex, " ").trim()
     }
@@ -506,19 +517,19 @@ sealed class WakeWordMatch {
 
 private val wakeWordLeadingRegex = Regex(
     pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen)[,\\s]+)?(?:" +
-        // "Aegis" real-English AI avatar wake word (EE-jis / AY-jis / AY-jees) & Windows System.Speech variants
-        "aegis|a\\s+aegis|egis|eejis|ejis|ayjis|ajis|ayjees|aeg\\s+is|ag's|" +
+        // "Aegis" real-English AI avatar wake word (EE-jis / AY-jis / AY-jees) & STT variants
+        "aegis|a\\s+aegis|egis|eejis|ejis|ayjis|ajis|ayjees|egys|eaches|eachus|aeg\\s+is|ag's|" +
         // "Reveila" platform wake word phonetic renderings (reh-VAY-luh, ruh-VAY-luh, ruh-VEE-luh)
-        "reveila|revayla|reveela|revela|revila|ravila|raveela|revella|revilla|revelia|reveala|revel\\s+a|" +
+        "reveila|revayla|reveela|revela|revila|ravila|rovila|ruvila|ravela|raveela|revella|revilla|revelia|reveala|revealer|revel\\s+a|" +
         "rebel\\s+at|prevail\\s+at|bridle\\s+at|" +
         // "Aegin" app wake word phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
         // Includes empirically observed Android SODA ("vegan", "bacon", "Aiken") and Windows System.Speech
         // ("AEG and", "Agee and", "Age and", "Page in", "Page and", "The gent", "Pagenet", "A E.G.") spellings.
-        "aegin|agen|agin|aigen|aegyn|egin|egan|eagan|eagen|again|aiden|aidan|eden|eugene|" +
+        "aegin|agen|agin|aigen|aegyn|egin|egan|eagan|eagen|again|aiden|aidan|eden|eugene|agon|igan|heygan|" +
         "bacon|vegan|began|megan|meagan|keegan|teagan|taken|pagan|pagenet|reagan|hagen|hagan|sagan|fagin|cajun|" +
         "aiken|akin|aken|aikin|ayken|eiken|eyken|haken|aching|" +
         "aygin|ayjen|aejen|aegen|aejin|ajen|aijen|aygen|ajin|ajan|igen|edging|" +
-        "aeg\\s+and|agee\\s+and|age\\s+and|page\\s+in|page\\s+and|the\\s+gent|" +
+        "aeg\\s+and|agee\\s+and|age\\s+and|egy\\s+and|page\\s+in|page\\s+and|the\\s+gent|" +
         "age\\s+in|a\\s+gin|a\\s+gen|a\\s+jin|a\\s+jen|e\\s+gin|e\\s+gen|edge\\s+in|egg\\s+in|" +
         "hey\\s+gen|hey\\s+jen|hey\\s+gin|" +
         "aeg|a\\.e\\.g\\.?|a\\s+e\\.?\\s*g\\.?|ag|a\\.g\\.|a\\s+g|e\\.g\\." +
@@ -531,10 +542,10 @@ private val wakeWordLeadingRegex = Regex(
  * contextual replacement right after a leading call word ("hey", "ok", "okay", "listen"), never on their own,
  * so ordinary sentences that merely start with "agent …" or "Asian …" never activate Aegin.
  */
-val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "aegean", "asian", "ages")
+val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "agents", "aegean", "asian", "ages", "edges", "atheist", "easiest", "egypt")
 
 private val wakeWordContextualRegex = Regex(
-    pattern = "^\\s*(?:hey|ok|okay|listen)[,\\s]+(?:aging|agent|aegean|asian|ages)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
+    pattern = "^\\s*(?:hey|hi|ok|okay|listen)[,\\s]+(?:aging|agent|agents|aegean|asian|ages|edges|atheist|easiest|egypt)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
     option = RegexOption.IGNORE_CASE
 )
 
@@ -546,13 +557,36 @@ private val wakeWordContextualRegex = Regex(
 fun matchHandsFreeWakeWord(transcript: String): WakeWordMatch {
     val trimmed = transcript.trim().trimStart('"', '\'', '(', '[')
     if (trimmed.isEmpty()) return WakeWordMatch.NoMatch
-    val match = wakeWordLeadingRegex.find(trimmed) ?: wakeWordContextualRegex.find(trimmed) ?: return WakeWordMatch.NoMatch
-    val remainder = match.groupValues.getOrElse(1) { "" }
-        .trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—')
-        .trim()
-    if (remainder.isEmpty()) return WakeWordMatch.WakeWordOnly
-    val polished = remainder.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-    return WakeWordMatch.MatchedWithPrompt(polished)
+    val match = wakeWordLeadingRegex.find(trimmed) ?: wakeWordContextualRegex.find(trimmed)
+    if (match != null) {
+        val remainder = match.groupValues.getOrElse(1) { "" }
+            .trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—')
+            .trim()
+        if (remainder.isEmpty()) return WakeWordMatch.WakeWordOnly
+        val polished = remainder.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        return WakeWordMatch.MatchedWithPrompt(polished)
+    }
+    // Check user-learned personal wake-word aliases (from on-device accent training / passive adaptation)
+    val learned = PersonalWakeWordAdapter.learnedSttAliases()
+    if (learned.isNotEmpty()) {
+        val words = trimmed.split(Regex("\\s+"))
+        val w0 = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+        if (words.size >= 2) {
+            val w1 = words[1].lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+            val firstTwo = "$w0 $w1"
+            if (firstTwo in learned || (w0 in setOf("hey", "hi", "ok", "okay", "yo", "hello", "listen") && w1 in learned)) {
+                val rest = words.drop(2).joinToString(" ").trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—').trim()
+                return if (rest.isEmpty()) WakeWordMatch.WakeWordOnly
+                else WakeWordMatch.MatchedWithPrompt(rest.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() })
+            }
+        }
+        if (w0 in learned) {
+            val rest = words.drop(1).joinToString(" ").trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—').trim()
+            return if (rest.isEmpty()) WakeWordMatch.WakeWordOnly
+            else WakeWordMatch.MatchedWithPrompt(rest.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() })
+        }
+    }
+    return WakeWordMatch.NoMatch
 }
 
 /**

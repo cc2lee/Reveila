@@ -496,4 +496,55 @@ class PromptAndTemplateStrategyTest {
             if (fs.exists(emptyHome)) fs.delete(emptyHome, recursive = true)
         }
     }
+
+    @Test
+    fun testAiMemoryContextRendersAlongsideVaultAcrossAgenticAndLocalTemplates() {
+        val stdHome = resolveStandardSystemHome()
+        val memorySnippet = "Saved AI Memory files (1): personal-info.md\n\n[AI Memory: personal-info.md]\nPreferred airline: Delta"
+
+        // 1. Agentic cloud prompt with BOTH vaultContext and aiMemoryContext
+        val combinedAgentic = Prompt.buildSystemPrompt(
+            role = "Aegis",
+            spaceName = "Assistant",
+            vaultContext = "[Doc 1]: [policy.md] Travel budget is 1500 USD.",
+            aiMemoryContext = memorySnippet,
+            modelName = "gpt-4o",
+            systemHome = stdHome,
+            mode = PromptMode.AGENTIC_JSON
+        )
+        assertTrue(combinedAgentic.systemPrompt.contains("<vault_context>"))
+        assertTrue(combinedAgentic.systemPrompt.contains("Travel budget is 1500 USD."))
+        assertTrue(combinedAgentic.systemPrompt.contains("<ai_memory>"))
+        assertTrue(combinedAgentic.systemPrompt.contains("Preferred airline: Delta"))
+        assertTrue(combinedAgentic.systemPrompt.contains("<vault_context> and persistent AI Memory inside <ai_memory>"))
+
+        // 2. Agentic prompt with ONLY aiMemoryContext (no empty <vault_context> wrapper)
+        val memoryOnly = Prompt.buildSystemPrompt(
+            role = "Aegis",
+            spaceName = "Assistant",
+            vaultContext = "No relevant internal documents found.",
+            aiMemoryContext = memorySnippet,
+            modelName = "gpt-4o",
+            systemHome = stdHome,
+            mode = PromptMode.AGENTIC_JSON
+        )
+        assertFalse(memoryOnly.systemPrompt.contains("<vault_context>"))
+        assertTrue(memoryOnly.systemPrompt.contains("<ai_memory>"))
+        assertTrue(memoryOnly.systemPrompt.contains("Preferred airline: Delta"))
+
+        // 3. On-device small conversational template uses [AI Memory] plain section
+        val localStreaming = Prompt.buildSystemPrompt(
+            role = "Aegis",
+            spaceName = "Assistant",
+            vaultContext = "No relevant internal documents found.",
+            aiMemoryContext = memorySnippet,
+            modelName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            systemHome = stdHome,
+            mode = PromptMode.CONVERSATIONAL
+        )
+        assertFalse(localStreaming.systemPrompt.contains("[Reference Documents]"))
+        assertTrue(localStreaming.systemPrompt.contains("[AI Memory]"))
+        assertTrue(localStreaming.systemPrompt.contains("Preferred airline: Delta"))
+        assertTrue(localStreaming.systemPrompt.contains("[/AI Memory]"))
+    }
 }

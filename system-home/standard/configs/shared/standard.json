@@ -284,5 +284,25 @@
             "description": "Self-healing runtime log watcher that tracks plugin/task failures, verifies AI-proposed patches, and applies 1-tap approved hot-patches.",
             "thread-safe": true
         }
+    },
+    {
+        "component": {
+            "name": "LicenseManager",
+            "class": "com.reveila.safety.LicenseManager",
+            "description": "Offline-verifiable ECDSA P-256 license and entitlement manager for subscriptions, support plans, and perpetual skills.",
+            "thread-safe": true
+        }
+    },
+    {
+        "component": {
+            "name": "SkillRegistryService",
+            "class": "com.reveila.skills.SkillRegistryService",
+            "description": "Signed declarative .rskill package registry that verifies signatures and entitlements and hot-loads skill tools and templates.",
+            "thread-safe": true,
+            "dependencies": [
+                "LicenseManager",
+                "AgenticFabric"
+            ]
+        }
     }
 ]

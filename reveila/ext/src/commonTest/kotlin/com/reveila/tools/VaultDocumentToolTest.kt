@@ -197,4 +197,57 @@ class VaultDocumentToolTest {
             fs.delete(outsideRoot, recursive = true)
         }
     }
+
+    @Test
+    fun buildPromptContextLiveScansManifestKeywordHitsAndMemoryIntent() {
+        val fs = PlatformFileSystem()
+        val aiDocsRoot = createTempRoot("ai-memory-prompt")
+        try {
+            // Empty directory returns blank context
+            assertEquals("", VaultDocumentTool.buildPromptContext(aiDocsRoot, "hello", fs = fs))
+
+            fs.writeText(
+                fs.resolve(aiDocsRoot, "personal-info.md"),
+                "Name: Jane Doe\nPreferred Airline: Delta\nHome Airport: ORD\n"
+            )
+            fs.writeText(
+                fs.resolve(aiDocsRoot, "project-notes.md"),
+                "Project Helios launches on May 14 with budget 250000 USD."
+            )
+            // Hidden file and binary file should not be read as text excerpts
+            fs.writeText(fs.resolve(aiDocsRoot, ".hidden-secret.md"), "should be ignored")
+            fs.writeBytes(fs.resolve(aiDocsRoot, "diagram.png"), byteArrayOf(1, 2, 3, 4))
+
+            // 1. Unrelated query still gets a compact manifest without dumping irrelevant file bodies
+            val unrelated = VaultDocumentTool.buildPromptContext(aiDocsRoot, "What is the capital of France?", fs = fs)
+            assertTrue(unrelated.contains("Saved AI Memory files"))
+            assertTrue(unrelated.contains("personal-info.md"))
+            assertTrue(unrelated.contains("project-notes.md"))
+            assertFalse(unrelated.contains(".hidden-secret.md"))
+            assertFalse(unrelated.contains("Project Helios launches"))
+
+            // 2. Keyword query injects matched snippet live
+            val matched = VaultDocumentTool.buildPromptContext(aiDocsRoot, "When does Helios launch?", fs = fs)
+            assertTrue(matched.contains("[AI Memory: project-notes.md]"))
+            assertTrue(matched.contains("May 14"))
+            assertFalse(matched.contains("[AI Memory: diagram.png]"))
+
+            // 3. Explicit memory-intent query surfaces priority profile/personal files even without literal term hits
+            val memoryIntent = VaultDocumentTool.buildPromptContext(aiDocsRoot, "What do you remember about me?", fs = fs)
+            assertTrue(memoryIntent.contains("[AI Memory: personal-info.md]"))
+            assertTrue(memoryIntent.contains("Jane Doe"))
+
+            // 4. Small local budget stays compact
+            val smallBudget = VaultDocumentTool.buildPromptContext(
+                aiDocsRoot = aiDocsRoot,
+                query = "What do you remember about me?",
+                isSmallLocal = true,
+                fs = fs
+            )
+            assertTrue(smallBudget.length <= 1400)
+            assertTrue(smallBudget.contains("personal-info.md"))
+        } finally {
+            fs.delete(aiDocsRoot, recursive = true)
+        }
+    }
 }

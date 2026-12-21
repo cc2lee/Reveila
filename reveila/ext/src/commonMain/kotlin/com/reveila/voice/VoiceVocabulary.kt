@@ -6,8 +6,12 @@ package com.reveila.voice
  */
 object VoiceVocabulary {
     /** Terms in priority order; "Aegis" (AI avatar), "Reveila" (platform), and "Aegin" (app) are wake words. */
-    val biasingTerms: List<String> = listOf("Hey Aegis", "Aegis", "Reveila", "Hey Reveila", "Aegin", "Hey Aegin")
+    val biasingTerms: List<String> = listOf(
+        "Hey Aegis", "Aegis listen", "Aegis stop", "Aegis",
+        "Reveila", "Hey Reveila", "Aegin", "Hey Aegin"
+    )
 
     /** Whisper `initial_prompt`: text that reads like a transcript containing the terms (a bare list works poorly). */
-    const val WHISPER_INITIAL_PROMPT: String = "Hey Aegis, hey Reveila, hey Aegin, this is Aegis in Aegin powered by Reveila."
+    const val WHISPER_INITIAL_PROMPT: String =
+        "Hey Aegis, Aegis listen, Aegis stop, hey Reveila, hey Aegin, this is Aegis in Aegin powered by Reveila."
 }

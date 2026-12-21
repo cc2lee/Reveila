@@ -64,4 +64,15 @@ expect object PlatformVoiceController {
     fun setNeuralVadEnabled(enabled: Boolean)
     fun finishCurrentUtterance()
     fun playVoiceCue(cue: com.reveila.voice.VoiceCue)
+
+    /** Records a short spoken sample and adapts KWS + STT to the user's own accent/pronunciation on-device. */
+    fun trainWakeWordPronunciation(
+        targetLabel: String,
+        onProgress: (String) -> Unit,
+        onDone: (com.reveila.voice.WakeAdaptationOutcome) -> Unit
+    )
+    /** Clears all learned personal wake-word pronunciations and reverts to built-in defaults. */
+    fun resetPersonalWakeWords()
+    /** Loads any persisted personal wake-word pronunciations into [com.reveila.voice.PersonalWakeWordAdapter]. */
+    fun warmUpPersonalWakeWords()
 }

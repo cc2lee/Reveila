@@ -44,6 +44,8 @@ reveilaApp {
             "ClusterService",
             "PluginForgeService",
             "SelfHealingService",
+            "LicenseManager",
+            "SkillRegistryService",
             "remote.reveila"
         )
     )
@@ -62,16 +64,24 @@ val stageAndroidSlimAssets by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/assets/androidMain/reveila"))
 }
 
-// Shared, platform-neutral voice models (Sherpa KWS + Silero VAD) live at repo root assets/kws and assets/vad
-// and are bundled offline into every target (Android assets + Desktop resources; zero runtime downloads).
+// Shared, platform-neutral voice models (Sherpa KWS + Silero VAD + openWakeWord ONNX) live at repo root
+// assets/kws, assets/vad, and assets/oww and are bundled offline into every target (Android + Desktop).
 val sharedKwsDir = rootProject.file("assets/kws")
 val sharedVadDir = rootProject.file("assets/vad")
+val sharedOwwDir = rootProject.file("assets/oww")
 
 val stageAndroidKwsAssets by tasks.registering(Sync::class) {
     group = "reveila-packaging"
     description = "Stages shared Sherpa keyword-spotter models into Android assets/kws."
     from(sharedKwsDir)
     into(layout.buildDirectory.dir("generated/assets/androidMain/kws"))
+}
+
+val stageAndroidOwwAssets by tasks.registering(Sync::class) {
+    group = "reveila-packaging"
+    description = "Stages shared openWakeWord ONNX wake-word models into Android assets/oww."
+    from(sharedOwwDir)
+    into(layout.buildDirectory.dir("generated/assets/androidMain/oww"))
 }
 
 val stageAndroidVadAssets by tasks.registering(Sync::class) {
@@ -88,6 +98,13 @@ val stageDesktopKwsAssets by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/resources/desktopMain/kws"))
 }
 
+val stageDesktopOwwAssets by tasks.registering(Sync::class) {
+    group = "reveila-packaging"
+    description = "Stages shared openWakeWord ONNX wake-word models into Desktop resources/oww."
+    from(sharedOwwDir)
+    into(layout.buildDirectory.dir("generated/resources/desktopMain/oww"))
+}
+
 val stageDesktopVadAssets by tasks.registering(Sync::class) {
     group = "reveila-packaging"
     description = "Stages shared Silero neural VAD model into Desktop resources/vad."
@@ -96,7 +113,7 @@ val stageDesktopVadAssets by tasks.registering(Sync::class) {
 }
 
 tasks.matching { it.name == "desktopProcessResources" || it.name == "assembleDesktopMainResources" }.configureEach {
-    dependsOn(stageDesktopKwsAssets, stageDesktopVadAssets)
+    dependsOn(stageDesktopKwsAssets, stageDesktopOwwAssets, stageDesktopVadAssets)
 }
 
 val stageDesktopSlimResources by tasks.registering(Sync::class) {
@@ -179,6 +196,8 @@ kotlin {
             dependsOn(commonMain.get())
             dependencies {
                 implementation(libs.ktor.client.okhttp)
+                // Shared ONNX Runtime Java API (provided at runtime by onnxruntime on Desktop and onnxruntime-android on Android)
+                compileOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")
             }
         }
 
@@ -190,6 +209,8 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.swing)
                 // On-device keyword spotter + Silero VAD (official sherpa-onnx 1.13.8 JVM API and Windows x64 natives)
                 implementation(files("libs/sherpa-onnx-jvm-1.13.8.jar", "libs/sherpa-onnx-native-lib-win-x64-1.13.8.jar"))
+                // Cross-platform ONNX Runtime for custom-trained openWakeWord wake-word models
+                implementation("com.microsoft.onnxruntime:onnxruntime:1.32.0")
                 // Consumes the bytecode-sliced Reveila Core JAR instead of the full capability suite
                 implementation(files(tasks.named("sliceCapabilityJars")))
             }
@@ -209,8 +230,12 @@ kotlin {
                 implementation(libs.androidx.activity.compose)
                 implementation(libs.androidx.work.runtime.ktx)
                 implementation(libs.androidx.webkit)
+                implementation(libs.play.billing.ktx)
+                implementation(libs.play.feature.delivery.ktx)
+                implementation(files("libs/sherpa-onnx-1.13.8.aar", "libs/webrtc-aec3-android-1.0.4.aar"))
+                // Cross-platform ONNX Runtime for custom-trained openWakeWord wake-word models (16 KB page-size aligned)
+                implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
                 implementation(libs.kotlinx.coroutines.android)
-                implementation(files("libs/sherpa-onnx-1.13.8.aar"))
                 // Consumes the bytecode-sliced Reveila Core JAR instead of the full capability suite
                 implementation(files(tasks.named("sliceCapabilityJars")))
             }
@@ -318,6 +343,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            // abiFilters only packages arm64-v8a and x86_64; exclude unused 32-bit libonnxruntime.so duplicates before merge
+            excludes += listOf("lib/x86/libonnxruntime.so", "lib/armeabi-v7a/libonnxruntime.so")
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -384,7 +411,7 @@ compose.desktop {
 
 // Ensure generated assets, sliced JARs, and ProGuard rules are ready before compilation/packaging
 tasks.named("preBuild") {
-    dependsOn(stageAndroidSlimAssets, stageAndroidKwsAssets, stageAndroidVadAssets, "sliceCapabilityJars", "generateReveilaKeepRules")
+    dependsOn(stageAndroidSlimAssets, stageAndroidKwsAssets, stageAndroidOwwAssets, stageAndroidVadAssets, "sliceCapabilityJars", "generateReveilaKeepRules")
 }
 
 tasks.matching {

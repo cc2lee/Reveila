@@ -103,6 +103,7 @@ fun TasksScreen(
 
     val tasks = remember { mutableStateListOf<TaskItem>() }
     val auditLogs = remember { mutableStateListOf<AuditLogItem>() }
+    var showTechnicalActivity by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var busyTaskId by remember { mutableStateOf<String?>(null) }
     var activeSection by remember { mutableStateOf(TasksTabSection.TASKS) }
@@ -984,25 +985,53 @@ fun TasksScreen(
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
-                            Text(
-                                text = "Refresh ↻",
-                                color = theme.cyan,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    scope.launch { refreshDashboard(silent = false) }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                val hiddenTechnicalCount = (auditLogs.size - AeginDisplayMapper.filterAuditLogs(auditLogs, includeTechnical = false).size).coerceAtLeast(0)
+                                if (hiddenTechnicalCount > 0) {
+                                    Text(
+                                        text = if (showTechnicalActivity) "Hide technical" else "Technical ($hiddenTechnicalCount)",
+                                        color = if (showTechnicalActivity) theme.cyan else theme.subText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(theme.inputBg)
+                                            .border(
+                                                1.dp,
+                                                if (showTechnicalActivity) theme.cyan.copy(alpha = 0.5f) else theme.glassBorder,
+                                                CircleShape
+                                            )
+                                            .clickable { showTechnicalActivity = !showTechnicalActivity }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
                                 }
-                            )
+                                Text(
+                                    text = "Refresh ↻",
+                                    color = theme.cyan,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable {
+                                        scope.launch { refreshDashboard(silent = false) }
+                                    }
+                                )
+                            }
                         }
 
-                        if (auditLogs.isEmpty()) {
+                        val visibleActivityLogs = AeginDisplayMapper.filterAuditLogs(
+                            auditLogs,
+                            includeTechnical = showTechnicalActivity
+                        )
+                        if (visibleActivityLogs.isEmpty()) {
                             Text(
                                 text = "No activity recorded yet.",
                                 color = theme.subText,
                                 fontSize = 12.sp
                             )
                         } else {
-                            auditLogs.forEach { log ->
+                            visibleActivityLogs.forEach { log ->
                                 AuditLogRow(log)
                             }
                         }
@@ -1563,31 +1592,81 @@ private fun TaskControlCard(
         }
 
         if (task.lastResult.isNotBlank() || task.lastRunAt > 0L) {
+            val friendlyLastResult = remember(task.lastResult) {
+                AeginDisplayMapper.taskResult(task.lastResult)
+            }
+            var lastResultExpanded by remember(task.taskId, task.lastRunAt) { mutableStateOf(false) }
+            val hasRawDiff = task.lastResult.isNotBlank() &&
+                task.lastResult.trim() != friendlyLastResult.trim()
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(theme.inputBg)
+                    .clickable(enabled = friendlyLastResult.isNotBlank()) {
+                        lastResultExpanded = !lastResultExpanded
+                    }
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (task.lastRunAt > 0L) {
-                    Text(
-                        text = "Last run • ${formatEpochMs(task.lastRunAt)}",
-                        color = theme.subText,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Last run • ${formatEpochMs(task.lastRunAt)}",
+                            color = theme.subText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (hasRawDiff || friendlyLastResult.length > 140) {
+                            Text(
+                                text = if (lastResultExpanded) "Less" else "Details",
+                                color = theme.cyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
-                if (task.lastResult.isNotBlank()) {
+                if (friendlyLastResult.isNotBlank()) {
                     Text(
-                        text = task.lastResult,
+                        text = friendlyLastResult,
                         color = theme.text,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
-                        maxLines = 3,
+                        maxLines = if (lastResultExpanded) Int.MAX_VALUE else 3,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (lastResultExpanded && hasRawDiff) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Technical details",
+                            color = theme.subText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = task.lastResult.trim(),
+                            color = theme.subText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
                 }
             }
         }
@@ -1726,61 +1805,100 @@ private fun AuditLogRow(log: AuditLogItem) {
     val theme = LocalAeginColors.current
     val actUpper = log.action.uppercase()
     val dotColor = when {
-        actUpper.contains("KILL") || actUpper.contains("BREACH") || actUpper.contains("FAIL") || actUpper.contains("DENIED") -> theme.danger
+        AeginDisplayMapper.isAuditEntryBlockedOrError(log.action, log.details) -> theme.danger
         actUpper.contains("APPROVAL") || actUpper.contains("HITL") || actUpper.contains("ESCALAT") || actUpper.contains("PAUSE") -> theme.warning
-        actUpper.contains("COMPLETE") || actUpper.contains("CREATED") || actUpper.contains("APPROVED") || actUpper.contains("RESUMED") -> theme.success
+        AeginDisplayMapper.isAuditEntrySuccess(log.action, log.details) -> theme.success
         else -> theme.cyan
     }
 
-    val friendlyTitle = AeginDisplayMapper.auditAction(log.action)
+    val friendlyTitle = AeginDisplayMapper.auditEntryTitle(log.action, log.details)
     val friendlyDetails = AeginDisplayMapper.auditDetails(log.details)
+    var expanded by remember(log.timestamp, log.action, log.details) { mutableStateOf(false) }
+    val hasTechnicalDetails = log.details.isNotBlank() && (
+        log.details.trim() != friendlyDetails.trim() ||
+            !log.action.trim().equals(friendlyTitle, ignoreCase = true)
+        )
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(theme.inputBg)
+            .clickable { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
         ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 5.dp)
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = friendlyTitle,
-                    color = dotColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 5.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
                 )
-                if (friendlyDetails.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = friendlyDetails,
-                        color = theme.text,
+                        text = friendlyTitle,
+                        color = dotColor,
                         fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        fontWeight = FontWeight.Bold
                     )
+                    if (friendlyDetails.isNotBlank()) {
+                        Text(
+                            text = friendlyDetails,
+                            color = theme.text,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
+            if (log.timestamp > 0L) {
+                Text(
+                    text = formatEpochMs(log.timestamp),
+                    color = theme.subText,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            }
         }
-        if (log.timestamp > 0L) {
-            Text(
-                text = formatEpochMs(log.timestamp),
-                color = theme.subText,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp
-            )
+
+        if (expanded && hasTechnicalDetails) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(theme.card)
+                    .border(1.dp, theme.glassBorder, RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "Technical details • ${log.action}",
+                    color = theme.subText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = log.details.trim(),
+                    color = theme.subText,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp
+                )
+            }
         }
     }
 }
@@ -1806,12 +1924,13 @@ fun SecurityPortalModal(
 ) {
     val theme = LocalAeginColors.current
     val auditLogs = remember { mutableStateListOf<AuditLogItem>() }
+    var showTechnicalLogs by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         try {
             val dashboard = AeginBridge.getTasksDashboard()
             auditLogs.clear()
-            auditLogs.addAll(dashboard.auditLogs.take(8))
+            auditLogs.addAll(dashboard.auditLogs)
         } catch (_: Exception) {
         }
     }
@@ -1961,20 +2080,50 @@ fun SecurityPortalModal(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Recent Safety Activity",
-                    color = theme.text,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.ExtraBold
+                val filteredAuditLogs = AeginDisplayMapper.filterAuditLogs(
+                    auditLogs,
+                    includeTechnical = showTechnicalLogs
                 )
-                if (auditLogs.isEmpty()) {
+                val hiddenTechnicalCount = (auditLogs.size - AeginDisplayMapper.filterAuditLogs(auditLogs, includeTechnical = false).size).coerceAtLeast(0)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent Safety Activity",
+                        color = theme.text,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    if (hiddenTechnicalCount > 0) {
+                        Text(
+                            text = if (showTechnicalLogs) "Hide technical" else "Technical ($hiddenTechnicalCount)",
+                            color = if (showTechnicalLogs) theme.cyan else theme.subText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(theme.inputBg)
+                                .border(
+                                    1.dp,
+                                    if (showTechnicalLogs) theme.cyan.copy(alpha = 0.5f) else theme.glassBorder,
+                                    CircleShape
+                                )
+                                .clickable { showTechnicalLogs = !showTechnicalLogs }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (filteredAuditLogs.isEmpty()) {
                     Text(
                         text = "No safety alerts or approvals recorded.",
                         color = theme.subText,
                         fontSize = 12.sp
                     )
                 } else {
-                    auditLogs.forEach { log ->
+                    filteredAuditLogs.take(12).forEach { log ->
                         AuditLogRow(log)
                     }
                 }

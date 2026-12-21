@@ -53,6 +53,7 @@ class AeginCompanionPersonalityTest {
             spaceLabel = "Assistant",
             isMainSpace = true
         )
+        assertTrue(dogLocal.contains("I'm Aegis, your assistant in the Aegin app"))
         assertTrue(dogLocal.contains("locally and privately"))
 
         val foxSpace = AeginMascotController.buildWarmGreeting(
@@ -62,5 +63,6 @@ class AeginCompanionPersonalityTest {
             isMainSpace = false
         )
         assertTrue(foxSpace.contains("Space: Tax Prep"))
+        assertTrue(foxSpace.contains("I'm Aegis, your assistant in the Aegin app"))
     }
 }

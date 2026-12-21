@@ -195,6 +195,18 @@ class UtteranceEndpointer(
 }
 
 private val WAKE_GREETINGS = setOf("hey", "hi", "ok", "okay", "hello", "yo", "listen")
+private val POST_WAKE_COMMAND_WORDS = setOf("listen", "stop")
+
+private fun stripLeadingWakeCommand(text: String): String {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return ""
+    val parts = trimmed.split(Regex("\\s+"))
+    val first = parts.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+    if (first !in POST_WAKE_COMMAND_WORDS) return trimmed
+    if (parts.size == 1) return ""
+    return parts.drop(1).joinToString(" ").trimStart(',', '.', '!', '?', ':', ';', '-', ' ')
+        .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+}
 
 private val COMMON_UTTERANCE_STARTERS = setOf(
     "what", "whats", "what's", "how", "who", "whos", "when", "where", "why", "which", "can", "could", "would",
@@ -205,10 +217,11 @@ private val COMMON_UTTERANCE_STARTERS = setOf(
 )
 
 private val WAKE_CONFIRMED_TWO_WORD_PREFIXES = setOf(
-    "e.g. and", "each and", "h and", "the aegean", "the gent", "the june", "the two",
+    "e.g. and", "each and", "egy and", "h and", "the aegean", "the gent", "the june", "the two",
     "haji and", "bj and", "dj and", "teenage and",
     "rebel at", "prevail at", "bridle at", "they revel", "a rebel",
-    "aeg is", "each s", "the gist", "t g's", "ge just"
+    "aeg is", "each s", "the gist", "t g's", "ge just",
+    "the ages", "the agent", "the agents", "the edges", "a atheist", "an atheist"
 )
 
 /**
@@ -229,11 +242,15 @@ fun resolveWakeConfirmedPrompt(transcript: String): String {
         }
     }
     when (val m = matchHandsFreeWakeWord(cleaned)) {
-        is WakeWordMatch.MatchedWithPrompt -> return m.strippedPrompt
+        is WakeWordMatch.MatchedWithPrompt -> return stripLeadingWakeCommand(m.strippedPrompt)
         WakeWordMatch.WakeWordOnly -> return ""
         WakeWordMatch.NoMatch -> {}
     }
     val firstWord = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+    if (firstWord in POST_WAKE_COMMAND_WORDS) {
+        // Post-barge-in audio began right after "Aegis" and captured only "listen ..." or "stop ...".
+        return stripLeadingWakeCommand(cleaned)
+    }
     if (firstWord in WAKE_GREETINGS && words.size >= 2) {
         // "Hey <misheard wake word> ..." (e.g. "hey 80", "hi Hagen what's the weather"): drop the greeting and
         // resolve the rest the same way, so the misheard wake word is never sent as the request.
@@ -243,7 +260,7 @@ fun resolveWakeConfirmedPrompt(transcript: String): String {
     if (firstWord in AEGIN_CONTEXTUAL_ALIASES && words.size >= 2) {
         // The keyword spotter already confirmed the wake word, so a leading "agent"/"asian"/... is just how the
         // recognizer spelled "Aegin" (the greeting before it was dropped above or fell outside the audio).
-        return words.drop(1).joinToString(" ").trimStart(',', '.', ':', ';', '-', ' ')
+        return stripLeadingWakeCommand(words.drop(1).joinToString(" ").trimStart(',', '.', ':', ';', '-', ' '))
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
     if (words.size == 1) {

@@ -445,6 +445,12 @@ open class AgenticFabric : SystemComponent() {
         val healHint = resolveSelfHealHint()
         val parallelTasksHint = resolveParallelTasksHint()
         val capabilityGapHint = resolveCapabilityGapHint()
+        val installedSkillGuidance = runCatching {
+            val p = context?.getProxy(com.reveila.skills.SkillRegistryService.COMPONENT_NAME)
+            val svc = (p?.getInstance() as? com.reveila.skills.SkillRegistryService)
+                ?: p as? com.reveila.skills.SkillRegistryService
+            svc?.collectActiveSkillGuidance()?.takeIf { it.isNotBlank() }
+        }.getOrNull()
         val parts = listOfNotNull(
             baseConstraint?.trim()?.takeIf { it.isNotEmpty() },
             platformStyle,
@@ -452,6 +458,7 @@ open class AgenticFabric : SystemComponent() {
             healHint,
             parallelTasksHint,
             capabilityGapHint,
+            installedSkillGuidance,
             standing?.trim()?.takeIf { it.isNotEmpty() }
         )
         return if (parts.isEmpty()) null else parts.joinToString("\n\n")
@@ -810,18 +817,21 @@ open class AgenticFabric : SystemComponent() {
             ?.takeIf { it.isNotBlank() }
             ?: context?.properties?.getProperty("ai.llm.model.name")?.takeIf { it.isNotBlank() }
             ?: LocalLlamaProvider.nativeDelegate?.getLoadedModelPath()
+        val isSmallLocal = PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome)
+        val aiMemorySnippets = searchAiMemoryContext(cleanIntent, isSmallLocal = isSmallLocal)
 
         val streamingConstraints = buildEffectiveConstraints(
             baseConstraint = null,
             session = session,
-            isSmallLocal = PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome),
+            isSmallLocal = isSmallLocal,
             isOnDevice = true
         )
         val rendered = Prompt.buildSystemPrompt(
-            role = "Aegis (pronounced EE-jis or AY-jis), the AI companion inside the Aegin app (pronounced AY-jin or AY-gin), powered by Reveila (pronounced reh-VAY-luh, ruh-VAY-luh, or ruh-VEE-luh) in the '$activeSpaceName' Space",
+            role = "Aegis (pronounced AY-jis; also responds to EE-jis), your AI assistant in the Aegin app (pronounced AY-jin), powered by Reveila (pronounced reh-VAY-la) in the '$activeSpaceName' Space. When introducing yourself, say \"I'm Aegis, your assistant in the Aegin app\", and clearly note that advanced capabilities (such as image generation, web browsing, document analysis, or automated tasks) are subject to the configured LLM and enabled tools. Never argue about pronunciation; if asked, state that Aegis is pronounced AY-jis, Aegin is AY-jin, and Reveila is reh-VAY-la",
             spaceName = activeSpaceName,
             tools = emptyList(),
             vaultContext = ragSnippets,
+            aiMemoryContext = aiMemorySnippets,
             constraints = streamingConstraints,
             modelName = activeModel,
             systemHome = systemHome,
@@ -2601,7 +2611,7 @@ open class AgenticFabric : SystemComponent() {
                     !clean.startsWith("{") &&
                     !clean.startsWith("```")
                 ) {
-                    val prefix = if (msg.role == LlmRole.USER) "**User:**" else "**Aegin:**"
+                    val prefix = if (msg.role == LlmRole.USER) "**User:**" else "**Aegis:**"
                     val clipped = clean.replace(Regex("\\s+"), " ").trim().take(160)
                     recentBullets.add("- $prefix $clipped")
                 }
@@ -3068,17 +3078,19 @@ open class AgenticFabric : SystemComponent() {
             systemHome = systemHome
         )
 
+        val isSmallLocal = isOnDevice && PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome)
         val effectiveConstraints = buildEffectiveConstraints(
             baseConstraint = "Always follow governance policy boundaries and preserve confidentiality.",
             session = session,
-            isSmallLocal = isOnDevice && PromptTemplateRegistry.isSmallLocalModel(activeModel, systemHome),
+            isSmallLocal = isSmallLocal,
             isOnDevice = isOnDevice
         )
         val renderedPrompt = Prompt.buildSystemPrompt(
-            role = "Aegis (pronounced EE-jis or AY-jis), the Sovereign AI companion inside the Aegin app (pronounced AY-jin or AY-gin), powered by Reveila (pronounced reh-VAY-luh, ruh-VAY-luh, or ruh-VEE-luh) (Space: ${session.spaceName})",
+            role = "Aegis (pronounced AY-jis; also responds to EE-jis), your Sovereign AI assistant in the Aegin app (pronounced AY-jin), powered by Reveila (pronounced reh-VAY-la) (Space: ${session.spaceName}). When introducing yourself, say \"I'm Aegis, your assistant in the Aegin app\", and clearly note that advanced capabilities (such as image generation, web browsing, document analysis, or automated tasks) are subject to the configured LLM and enabled tools. Never argue about pronunciation; if asked, state that Aegis is pronounced AY-jis, Aegin is AY-jin, and Reveila is reh-VAY-la",
             spaceName = session.spaceName,
             tools = if (promptMode == PromptMode.AGENTIC_JSON) tools else emptyList(),
             vaultContext = searchKnowledgeVault(userPrompt),
+            aiMemoryContext = searchAiMemoryContext(userPrompt, isSmallLocal = isSmallLocal),
             constraints = effectiveConstraints,
             modelName = activeModel,
             systemHome = systemHome,
@@ -3168,6 +3180,24 @@ open class AgenticFabric : SystemComponent() {
         }
 
         return response ?: "No response received from LLM."
+    }
+
+    private fun searchAiMemoryContext(query: String, isSmallLocal: Boolean = false): String {
+        return try {
+            val aiDocsRoot = getAiDocsRoot()
+            val memoryContext = com.reveila.tools.vault.VaultDocumentTool.buildPromptContext(
+                aiDocsRoot = aiDocsRoot,
+                query = query,
+                isSmallLocal = isSmallLocal
+            )
+            if (isDebug && memoryContext.isNotBlank()) {
+                logger.info("AI Memory live context for [$query]: ${memoryContext.take(300)}")
+            }
+            memoryContext
+        } catch (e: Exception) {
+            logger.warning("AI Memory context lookup failed: ${e.message}")
+            ""
+        }
     }
 
     private fun searchKnowledgeVault(query: String): String {
