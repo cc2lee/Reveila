@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import com.reveila.voice.BargeInDetector
 import com.reveila.voice.ContinuousListenMode
 import com.reveila.voice.ContinuousListeningListener
+import com.reveila.voice.OpenWakeWordStream
 import com.reveila.voice.UtteranceEndpointer
 import com.reveila.voice.WakeWordMatch
 import com.reveila.voice.matchHandsFreeWakeWord
@@ -144,6 +145,7 @@ internal class ContinuousVoiceCapture(
     private val running = AtomicBoolean(false)
     private val sessionSeq = AtomicLong(0L)
     private val forceFinishRequested = AtomicBoolean(false)
+    private val forceCancelRequested = AtomicBoolean(false)
     @Volatile private var thread: Thread? = null
     @Volatile private var activeRecord: AudioRecord? = null
     @Volatile private var listener: ContinuousListeningListener? = null
@@ -154,6 +156,11 @@ internal class ContinuousVoiceCapture(
     /** Immediately ends an active utterance capture (cuts remaining silence wait to 0 ms). */
     fun finishCurrentUtterance() {
         forceFinishRequested.set(true)
+    }
+
+    /** Discards any in-progress utterance without transcribing/submitting and returns cleanly to listening. */
+    fun cancelCurrentUtterance() {
+        forceCancelRequested.set(true)
     }
 
     fun isSupported(mode: ContinuousListenMode): Boolean {
@@ -1066,7 +1073,11 @@ internal class ContinuousVoiceCapture(
                     State.CAPTURING -> {
                         val cap = utterance
                         cap?.feed(floats)
-                        if (forceFinishRequested.getAndSet(false)) {
+                        if (forceCancelRequested.getAndSet(false)) {
+                            awaitingPostWakeSpeech = false
+                            endpointer.resetUtterance()
+                            finishUtterance(discard = true)
+                        } else if (forceFinishRequested.getAndSet(false)) {
                             awaitingPostWakeSpeech = false
                             endpointer.resetUtterance()
                             finishUtterance(discard = false)

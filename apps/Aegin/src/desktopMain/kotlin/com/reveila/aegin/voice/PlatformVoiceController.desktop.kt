@@ -292,11 +292,28 @@ actual object PlatformVoiceController {
         continuous?.finishCurrentUtterance()
     }
 
+    actual fun cancelCurrentUtterance() {
+        continuous?.cancelCurrentUtterance()
+    }
+
+    actual val isHeadsetConnected: Boolean
+        get() = runCatching {
+            javax.sound.sampled.AudioSystem.getMixerInfo().any { info ->
+                val n = info.name.lowercase()
+                (n.contains("headset") || n.contains("headphone") || n.contains("earbud") || n.contains("airpod") || n.contains("buds")) &&
+                    !n.contains("capture") && !n.contains("microphone")
+            }
+        }.getOrDefault(false)
+
+    actual fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) {
+        // Desktop mixer polling is queried on start/resume; no OS callback needed.
+    }
+
     actual fun playVoiceCue(cue: VoiceCue) {
         thread(isDaemon = true, name = "aegin-desktop-cue") {
             runCatching {
                 val sampleRate = 48_000
-                val pcm = synthesizeCueBytes(cue, sampleRate)
+                val pcm = VoiceCueSynthesizer.synthesizePcm16LeBytes(cue, sampleRate = sampleRate, leadMs = 10)
                 val fmt = javax.sound.sampled.AudioFormat(sampleRate.toFloat(), 16, 1, true, false)
                 val info = javax.sound.sampled.DataLine.Info(javax.sound.sampled.SourceDataLine::class.java, fmt)
                 if (!javax.sound.sampled.AudioSystem.isLineSupported(info)) return@runCatching
@@ -312,79 +329,6 @@ actual object PlatformVoiceController {
                 }
             }
         }
-    }
-
-    private fun synthesizeCueBytes(cue: VoiceCue, sampleRate: Int): ByteArray {
-        fun mixSpaceBellNote(buf: DoubleArray, startMs: Int, durationMs: Int, freqHz: Double, amp: Double, decayMs: Double) {
-            val startIdx = (sampleRate * startMs) / 1000
-            val count = (sampleRate * durationMs) / 1000
-            val attackSamples = maxOf(1, (sampleRate * 5) / 1000)
-            val releaseSamples = maxOf(1, (sampleRate * 45) / 1000)
-            val twoPi = 2.0 * kotlin.math.PI
-            for (i in 0 until count) {
-                val idx = startIdx + i
-                if (idx >= buf.size) break
-                val tSec = i.toDouble() / sampleRate
-                val tMs = tSec * 1000.0
-                val attack = if (i < attackSamples) 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / attackSamples) else 1.0
-                val tailFade = if (i >= count - releaseSamples) {
-                    0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (count - 1 - i) / releaseSamples)
-                } else 1.0
-                val w = freqHz * twoPi * tSec
-                val fund = (kotlin.math.sin(w * 0.9986) + kotlin.math.sin(w * 1.0016)) * 0.5
-                val oct = (kotlin.math.sin(w * 1.9990) + kotlin.math.sin(w * 2.0022)) * 0.5
-                val sample = (
-                    fund * 0.54 * kotlin.math.exp(-tMs / decayMs) +
-                        oct * 0.28 * kotlin.math.exp(-tMs / (decayMs * 0.72)) +
-                        kotlin.math.sin(w * 3.0012) * 0.12 * kotlin.math.exp(-tMs / (decayMs * 0.52)) +
-                        kotlin.math.sin(w * 4.0055) * 0.06 * kotlin.math.exp(-tMs / (decayMs * 0.30))
-                    ) * amp * attack * tailFade
-                buf[idx] += sample
-            }
-        }
-        val totalMs = when (cue) {
-            VoiceCue.READY -> 740
-            VoiceCue.CAPTURED -> 520
-            VoiceCue.BUSY -> 460
-        }
-        val dry = DoubleArray((sampleRate * totalMs) / 1000)
-        when (cue) {
-            VoiceCue.READY -> {
-                mixSpaceBellNote(dry, 10, 460, 1046.50, 0.22, 155.0)
-                mixSpaceBellNote(dry, 72, 480, 1318.51, 0.21, 175.0)
-                mixSpaceBellNote(dry, 134, 540, 1567.98, 0.24, 220.0)
-            }
-            VoiceCue.CAPTURED -> {
-                mixSpaceBellNote(dry, 10, 300, 1567.98, 0.19, 110.0)
-                mixSpaceBellNote(dry, 74, 360, 1174.66, 0.20, 145.0)
-            }
-            VoiceCue.BUSY -> {
-                mixSpaceBellNote(dry, 10, 240, 880.00, 0.17, 95.0)
-                mixSpaceBellNote(dry, 90, 280, 659.25, 0.16, 115.0)
-            }
-        }
-        val wet = dry.copyOf()
-        val taps = arrayOf(37 to 0.34, 67 to 0.28, 103 to 0.22, 149 to 0.16, 203 to 0.11, 269 to 0.07)
-        for ((delayMs, gain) in taps) {
-            val d = (sampleRate * delayMs) / 1000
-            var lp = 0.0
-            for (i in d until wet.size) {
-                lp += 0.22 * (dry[i - d] - lp)
-                wet[i] += lp * gain
-            }
-        }
-        val endFade = maxOf(1, (sampleRate * 30) / 1000)
-        for (i in 0 until minOf(endFade, wet.size)) {
-            val idx = wet.size - 1 - i
-            wet[idx] *= 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / endFade)
-        }
-        val bytes = ByteArray(wet.size * 2)
-        for (i in wet.indices) {
-            val v = (wet[i].coerceIn(-0.85, 0.85) * Short.MAX_VALUE).toInt().coerceIn(-32768, 32767)
-            bytes[2 * i] = (v and 0xFF).toByte()
-            bytes[2 * i + 1] = ((v shr 8) and 0xFF).toByte()
-        }
-        return bytes
     }
 
     actual fun warmUpPersonalWakeWords() {

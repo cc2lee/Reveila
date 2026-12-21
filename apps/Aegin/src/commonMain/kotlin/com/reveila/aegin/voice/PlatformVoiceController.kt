@@ -63,6 +63,9 @@ expect object PlatformVoiceController {
     fun prepareNeuralVad(onStatus: (String) -> Unit, onDone: (Boolean, String?) -> Unit)
     fun setNeuralVadEnabled(enabled: Boolean)
     fun finishCurrentUtterance()
+    fun cancelCurrentUtterance()
+    val isHeadsetConnected: Boolean
+    fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?)
     fun playVoiceCue(cue: com.reveila.voice.VoiceCue)
 
     /** Records a short spoken sample and adapts KWS + STT to the user's own accent/pronunciation on-device. */

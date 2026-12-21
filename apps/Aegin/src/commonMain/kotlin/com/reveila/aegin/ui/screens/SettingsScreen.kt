@@ -2530,21 +2530,21 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Aegin is the app name (powered by Reveila), and Aegis is your AI avatar. With Wake: Off, speak prompts directly while listening. With Wake: On, say a wake word first to activate listening (great for busy rooms—side conversations are ignored). While Aegis is speaking, wake-word interrupt is always active:",
+                        text = "Aegin is the app name (powered by Reveila), and Aegis is your AI avatar. Tap the Mic button to start or end voice chat right inside the composer (you can attach files and edit spoken text before sending). On loudspeaker, speak directly and tap \"Speak\" anytime while Aegis is reading to ask something new. When a headset is connected, wake words enable automatically:",
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
                     Text(
                         text = "• Hey Aegis / Aegis listen / Aegis stop — pronounced AY-jis (/ˈeɪ.dʒɪs/, also accepts EE-jis).\n" +
-                            "• Reveila (platform name — highest catch rate during speech) — pronounced reh-VAY-la.\n" +
+                            "• Reveila (platform name — highest catch rate) — pronounced reh-VAY-la.\n" +
                             "• Aegin (app name) — pronounced AY-jin (/ˈeɪ.dʒɪn/).",
                         color = theme.text,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
                     Text(
-                        text = "Tips: Speak at a steady pace—brief mid-sentence pauses (~1.5s) are supported, and you can tap \"Send Now\" to skip the trailing pause. While the card shows amber \"Transcribing\" or \"Thinking\", wait for green before starting your next question. Say \"stop hands-free\" or \"goodbye Aegis\" anytime to exit.",
+                        text = "Tips: While speaking, use Pause (keeps text so you can edit), Clear (starts over), or Send (sends immediately). Incoming calls automatically pause voice chat—tap Resume to continue.",
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp

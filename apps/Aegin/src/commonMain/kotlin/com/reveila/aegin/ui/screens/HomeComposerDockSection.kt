@@ -230,14 +230,11 @@ internal fun HomeComposerDockSection(
             onDispatchShortcut = { key, shortcutPrompt -> dispatchKnowledgeShortcut(key, shortcutPrompt) }
         )
 
-        // Floating Pill Composer Bar (extracted to keep HomeScreen DEX register count well below ART limits)
-        if (isHandsFreeActive) {
-            HandsFreePanel(
-                controller = handsFree,
-                platform = AeginVoicePlatform,
-                theme = theme,
-                onPersistWakeWord = { v -> persistHandsFreeSetting("hands_free_wake_word", v) }
-            )
+        // Bind editable chat composer draft to voice chat so spoken transcripts appear directly in the input field.
+        handsFree.draftTextProvider = { prompt }
+        handsFree.onDraftTextChanged = { spokenText ->
+            prompt = spokenText
+            promptSelection = TextRange(spokenText.length)
         }
 
         if (!voiceStatusBanner.isNullOrBlank()) {
@@ -292,8 +289,13 @@ internal fun HomeComposerDockSection(
                 attachedDraftFiles.removeAll { it.second == pathToRemove }
             },
             onPromptFieldChange = { newText, newSelection ->
+                val textChanged = newText != prompt
                 prompt = newText
                 promptSelection = newSelection
+                if (textChanged && isHandsFreeActive && handsFree.state.value.isCapturingSpeech) {
+                    // User started typing/editing while speaking: pause STT so live partials don't overwrite edits.
+                    handsFree.pauseForEditing()
+                }
                 if (newText.isNotBlank() && !isVoiceListening && !isVoiceTranscribing) {
                     voiceStatusBanner = null
                 }
@@ -314,6 +316,7 @@ internal fun HomeComposerDockSection(
             isVoiceListening = isVoiceListening,
             isVoiceTranscribing = isVoiceTranscribing,
             isHandsFreeActive = isHandsFreeActive,
+            handsFreeController = handsFree,
             onToggleVoice = { toggleVoiceInput { commitAndSendDraft(it) } },
             onToggleHandsFree = {
                 if (isHandsFreeActive) handsFree.stop() else startHandsFreeSession()
@@ -344,6 +347,13 @@ internal fun HomeComposerDockSection(
                     isVoiceTranscribing = true
                     voiceStatusBanner = "Transcribing & sending..."
                     PlatformVoiceController.stopListening()
+                } else if (isHandsFreeActive) {
+                    val hfPhase = handsFree.state.value.phase
+                    if (hfPhase == HandsFreePhase.LISTENING && handsFree.state.value.isCapturingSpeech) {
+                        handsFree.sendCurrentUtteranceNow()
+                    } else if (prompt.isNotBlank() || attachedDraftFiles.isNotEmpty()) {
+                        handsFree.submitDraftPrompt(prompt)
+                    }
                 } else {
                     commitAndSendDraft(prompt)
                 }

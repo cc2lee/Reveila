@@ -47,6 +47,9 @@ actual object PlatformVoiceController {
     }
     actual fun setNeuralVadEnabled(enabled: Boolean) {}
     actual fun finishCurrentUtterance() {}
+    actual fun cancelCurrentUtterance() {}
+    actual val isHeadsetConnected: Boolean = false
+    actual fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) {}
     actual fun playVoiceCue(cue: com.reveila.voice.VoiceCue) {}
     actual fun trainWakeWordPronunciation(
         targetLabel: String,

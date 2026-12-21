@@ -66,6 +66,10 @@ object AeginVoicePlatform : VoicePlatform {
     override fun setNeuralVadEnabled(enabled: Boolean) = PlatformVoiceController.setNeuralVadEnabled(enabled)
 
     override fun finishCurrentUtterance() = PlatformVoiceController.finishCurrentUtterance()
+    override fun cancelCurrentUtterance() = PlatformVoiceController.cancelCurrentUtterance()
+    override val isHeadsetConnected: Boolean get() = PlatformVoiceController.isHeadsetConnected
+    override fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) =
+        PlatformVoiceController.setHeadsetConnectionListener(listener)
 
     override fun playVoiceCue(cue: com.reveila.voice.VoiceCue) = PlatformVoiceController.playVoiceCue(cue)
 }

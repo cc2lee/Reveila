@@ -1,4 +1,4 @@
-package com.reveila.aegin.voice
+package com.reveila.voice
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -9,13 +9,13 @@ import kotlin.math.max
 /**
  * Cross-platform (Android + Desktop JVM) offline wake-word engine built on the Apache-2.0
  * `openWakeWord` v0.5.1 backbone (`melspectrogram.onnx` + `embedding_model.onnx`) paired with
- * Aegin's custom multi-label ONNX classifier (`aegin_wakeword.onnx`).
+ * a custom multi-label ONNX classifier (e.g., `aegin_wakeword.onnx`).
  *
- * Unlike generic ASR keyword spotters, this classifier is trained specifically on Aegin's wake
- * phrases (`Hey_Aegis`, `Reveila`, `Aegis_Stop`, `Aegis_Listen`, `Aegin`) across diverse accents
- * and simulated loudspeaker double-talk, running in ~2 ms per 80 ms hop on CPU.
+ * Unlike generic ASR keyword spotters, this classifier is trained specifically on custom wake
+ * phrases across diverse accents and simulated loudspeaker double-talk, running in ~2 ms per
+ * 80 ms hop on CPU.
  */
-internal class OpenWakeWordModel private constructor(
+class OpenWakeWordModel private constructor(
     private val env: OrtEnvironment,
     private val melSession: OrtSession,
     private val embSession: OrtSession,
@@ -169,9 +169,9 @@ internal class OpenWakeWordModel private constructor(
  *
  * Accepts arbitrary-length 16 kHz mono float PCM frames in `[-1.0f, 1.0f]`, steps internally
  * every 1280 samples (80 ms) with exact 352-sample STFT overlap, and returns the matched
- * wake-word label (`Hey_Aegis`, `Reveila`, `Aegis_Stop`, `Aegis_Listen`, `Aegin`) on trigger.
+ * wake-word label on trigger.
  */
-internal class OpenWakeWordStream(
+class OpenWakeWordStream(
     private val model: OpenWakeWordModel,
     var threshold: Float = 0.60f,
     var instantThreshold: Float = 0.84f,

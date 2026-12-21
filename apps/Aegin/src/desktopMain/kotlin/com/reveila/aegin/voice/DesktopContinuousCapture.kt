@@ -2,6 +2,7 @@ package com.reveila.aegin.voice
 
 import com.reveila.voice.ContinuousListenMode
 import com.reveila.voice.ContinuousListeningListener
+import com.reveila.voice.OpenWakeWordStream
 import com.reveila.voice.UtteranceEndpointer
 import com.reveila.voice.stripNonSpeechTranscriptArtifacts
 import java.io.ByteArrayInputStream
@@ -146,6 +147,7 @@ internal class DesktopContinuousCapture(
     private val running = AtomicBoolean(false)
     private val session = AtomicLong(0)
     private val forceFinishRequested = AtomicBoolean(false)
+    private val forceCancelRequested = AtomicBoolean(false)
     @Volatile private var listener: ContinuousListeningListener? = null
     @Volatile private var mode = ContinuousListenMode.OPEN_MIC
     @Volatile private var modeToken = 0L
@@ -155,6 +157,11 @@ internal class DesktopContinuousCapture(
     /** Immediately finalizes an active utterance capture (skips remaining trailing silence wait). */
     fun finishCurrentUtterance() {
         forceFinishRequested.set(true)
+    }
+
+    /** Discards any in-progress utterance capture without transcribing/submitting. */
+    fun cancelCurrentUtterance() {
+        forceCancelRequested.set(true)
     }
 
     fun start(newMode: ContinuousListenMode, newListener: ContinuousListeningListener) {
@@ -395,7 +402,14 @@ internal class DesktopContinuousCapture(
                 val cap = capturing
                 if (cap != null) {
                     cap.add(FloatArray(n) { ring[((frameStart + it) % ringCap).toInt()] })
-                    if (forceFinishRequested.getAndSet(false)) {
+                    if (forceCancelRequested.getAndSet(false)) {
+                        awaitingPostWakeSpeech = false
+                        endpointer.resetUtterance()
+                        capturing = null
+                        emitSilenceProgress(0f)
+                        post(s) { it.onUtteranceDiscarded() }
+                        enterIdle()
+                    } else if (forceFinishRequested.getAndSet(false)) {
                         awaitingPostWakeSpeech = false
                         endpointer.resetUtterance()
                         finishCapture(tooShort = false)

@@ -35,6 +35,26 @@ data class HandsFreeUiState(
     val thinkingDetail: String = ""
 ) {
     val isActive: Boolean get() = phase != HandsFreePhase.INACTIVE
+    val isUserSpeaking: Boolean get() = phase == HandsFreePhase.LISTENING && isCapturingSpeech
+    val isWakeGated: Boolean get() = phase == HandsFreePhase.LISTENING && wakeWordEnabled && !awaitingFollowUp && !isCapturingSpeech
+    val canTapSpeak: Boolean get() = phase == HandsFreePhase.SPEAKING || phase == HandsFreePhase.THINKING || phase == HandsFreePhase.TRANSCRIBING
+
+    /**
+     * Single alternating status string for unified voice-composer headers.
+     * Reserves "Speaking…" for user speech and "<assistantName> is reading…" for TTS output.
+     */
+    fun statusLabel(assistantName: String = "Aegis"): String = when (phase) {
+        HandsFreePhase.LISTENING -> when {
+            isUserSpeaking -> "Speaking…"
+            isWakeGated -> "Listening for wake word…"
+            else -> "Listening…"
+        }
+        HandsFreePhase.TRANSCRIBING -> "Transcribing…"
+        HandsFreePhase.THINKING -> thinkingDetail.ifBlank { "Thinking…" }
+        HandsFreePhase.SPEAKING -> "$assistantName is reading…"
+        HandsFreePhase.PAUSED -> "Paused"
+        HandsFreePhase.INACTIVE -> ""
+    }
 }
 
 /**
@@ -118,7 +138,7 @@ class HandsFreeConversationController(
     init {
         observers = scope.launch {
             launch {
-                _state.map { it.phase }
+                _state.map { it.phase to it.wakeWordEnabled }
                     .distinctUntilChanged()
                     .collect { syncBargeInMonitor() }
             }
@@ -153,11 +173,100 @@ class HandsFreeConversationController(
         onAudioCuesSettingChanged?.invoke(enabled)
     }
 
+    /** Invoked when voice transcription updates or clears the shared editable composer input field. */
+    var onDraftTextChanged: ((String) -> Unit)? = null
+    /** Supplies the current text inside the editable composer input field (including manual edits). */
+    var draftTextProvider: (() -> String)? = null
+
+    /** Snapshot of any existing draft text in the input field when a new spoken utterance begins. */
+    private var utteranceBaseDraft: String = ""
+
+    private fun joinVoiceDraft(base: String, addition: String): String {
+        val b = base.trim()
+        val a = addition.trim()
+        return when {
+            b.isEmpty() -> a
+            a.isEmpty() -> b
+            else -> "$b $a"
+        }
+    }
+
+    /** Automatically syncs wake-word mode with headset connection (headset = on, loudspeaker = off). */
+    private fun syncHeadsetWakeWord(connected: Boolean) {
+        val autoWake = connected && platform.isWakeWordKwsAvailable
+        if (_state.value.wakeWordEnabled != autoWake) {
+            setWakeWordEnabled(autoWake)
+        }
+    }
+
     /** Immediately locks in and transcribes the utterance currently being spoken (skips remaining silence wait). */
     fun sendCurrentUtteranceNow() {
         if (phase == HandsFreePhase.LISTENING && _state.value.isCapturingSpeech) {
             platform.finishCurrentUtterance()
         }
+    }
+
+    /**
+     * Stops active voice capture/transcription immediately while keeping any already-transcribed text
+     * inside the editable chat input field so the user can edit, attach files, Clear, Send, or Resume.
+     */
+    fun pauseForEditing() {
+        if (phase == HandsFreePhase.INACTIVE || phase == HandsFreePhase.PAUSED) return
+        platform.cancelCurrentUtterance()
+        pause("Paused — edit text, tap Send, or tap Resume")
+    }
+
+    /**
+     * Erases the current spoken text from the input field and discards any in-progress utterance,
+     * immediately restarting fresh listening if the session is active and not paused.
+     */
+    fun clearCurrentSpeech() {
+        if (phase == HandsFreePhase.INACTIVE) return
+        utteranceBaseDraft = ""
+        setTranscript("")
+        onDraftTextChanged?.invoke("")
+        _silenceProgress.value = 0f
+        if (phase == HandsFreePhase.LISTENING || phase == HandsFreePhase.TRANSCRIBING) {
+            if (continuousActive) {
+                platform.cancelCurrentUtterance()
+                update {
+                    it.copy(
+                        phase = HandsFreePhase.LISTENING,
+                        isCapturingSpeech = false,
+                        userTranscript = "",
+                        spokenCaption = if (wakeWordEnabled && !awaitingFollowUp) wakeListeningCaption() else "Listening…"
+                    )
+                }
+            } else {
+                platform.cancelListening()
+                startListeningCycle(clearTranscript = true, announceReadyCue = false)
+            }
+        }
+    }
+
+    /**
+     * Submits manually typed/edited text (and any attached files via host) directly through the active
+     * voice session so Aegis processes the prompt and reads the response aloud, then returns to listening.
+     */
+    fun submitDraftPrompt(text: String) {
+        if (phase == HandsFreePhase.INACTIVE) return
+        val clean = text.trim()
+        cancelPendingTransition()
+        clearBusySpeechWarning()
+        platform.cancelCurrentUtterance()
+        platform.stopBargeInMonitor()
+        platform.stopSpeaking()
+        utteranceBaseDraft = ""
+        onDraftTextChanged?.invoke("")
+        if (phase == HandsFreePhase.PAUSED) {
+            // Re-acquire audio focus/hands-free hooks if user tapped Send after Pause.
+            platform.setHandsFreeActive(true) {
+                pause("Paused for audio interruption — tap Resume")
+            }
+            platform.setHeadsetConnectionListener { connected -> syncHeadsetWakeWord(connected) }
+            syncHeadsetWakeWord(platform.isHeadsetConnected)
+        }
+        submitRecognizedPrompt(clean)
     }
 
     private fun playCue(cue: VoiceCue) {
@@ -256,14 +365,26 @@ class HandsFreeConversationController(
         activeTurnId = null
         lastSeenTurnCount = latestTurns.size
         setTranscript("")
+        utteranceBaseDraft = draftTextProvider?.invoke().orEmpty().trim()
         _silenceProgress.value = 0f
         clearBusySpeechWarning()
-        update { it.copy(phase = HandsFreePhase.LISTENING, isCapturingSpeech = false, completedTurns = 0, thinkingDetail = "") }
+        val autoWake = platform.isHeadsetConnected && platform.isWakeWordKwsAvailable
+        update {
+            it.copy(
+                phase = HandsFreePhase.LISTENING,
+                wakeWordEnabled = autoWake,
+                awaitingFollowUp = false,
+                isCapturingSpeech = false,
+                completedTurns = 0,
+                thinkingDetail = ""
+            )
+        }
         platform.setHandsFreeActive(true) {
             pause("Paused for audio interruption — tap Resume")
         }
+        platform.setHeadsetConnectionListener { connected -> syncHeadsetWakeWord(connected) }
         prepareNeuralVadSilently()
-        startListeningCycle(announceReadyCue = !wakeWordEnabled)
+        startListeningCycle(announceReadyCue = !autoWake)
         return null
     }
 
@@ -294,6 +415,7 @@ class HandsFreeConversationController(
             )
         }
         stopContinuous()
+        platform.setHeadsetConnectionListener(null)
         platform.stopBargeInMonitor()
         platform.cancelListening()
         platform.stopSpeaking()
@@ -308,6 +430,7 @@ class HandsFreeConversationController(
         busyWarningJob = null
         observers?.cancel()
         stopContinuous()
+        platform.setHeadsetConnectionListener(null)
         platform.stopBargeInMonitor()
         platform.cancelListening()
         platform.stopSpeaking()
@@ -339,17 +462,21 @@ class HandsFreeConversationController(
         platform.setHandsFreeActive(false)
     }
 
-    /** Resume from [HandsFreePhase.PAUSED]. */
+    /** Resume from [HandsFreePhase.PAUSED]. Keeps any existing text in the editable input field. */
     fun resume() {
         setTimeouts(0)
         silenceTracker.reset()
         forceLocalWhisper = false
         osErrorStreak = 0
+        utteranceBaseDraft = draftTextProvider?.invoke().orEmpty().trim()
+        val autoWake = platform.isHeadsetConnected && platform.isWakeWordKwsAvailable
+        update { it.copy(wakeWordEnabled = autoWake, awaitingFollowUp = utteranceBaseDraft.isNotEmpty() && autoWake) }
         platform.setHandsFreeActive(true) {
             pause("Paused for audio interruption — tap Resume")
         }
+        platform.setHeadsetConnectionListener { connected -> syncHeadsetWakeWord(connected) }
         prepareNeuralVadSilently()
-        startListeningCycle(announceReadyCue = !wakeWordEnabled)
+        startListeningCycle(announceReadyCue = !autoWake || utteranceBaseDraft.isNotEmpty())
     }
 
     /** The app needs on-screen confirmation (e.g. model switch) while a turn is being submitted. */
@@ -384,7 +511,7 @@ class HandsFreeConversationController(
         // Enter wake-free listening immediately (WAKE_CONFIRMED if wake word is on, OPEN_MIC if off).
         update { it.copy(awaitingFollowUp = wakeWordEnabled || triggeredByWakeWord, consecutiveTimeouts = 0) }
         listeningAfterBargeIn = triggeredByWakeWord
-        setCaption(if (!customCaption.isNullOrBlank()) customCaption else "Interrupted — go ahead, I'm listening…")
+        setCaption(if (!customCaption.isNullOrBlank()) customCaption else "Listening…")
         startListeningCycle(preserveCaption = true, clearTranscript = true, announceReadyCue = true)
     }
 
@@ -458,9 +585,9 @@ class HandsFreeConversationController(
         if (!preserveCaption) {
             setCaption(
                 when {
-                    wakeWordEnabled && awaitingFollowUp -> "Your turn — listening for your request…"
+                    wakeWordEnabled && awaitingFollowUp -> "Listening…"
                     wakeWordEnabled -> wakeListeningCaption()
-                    else -> "Your turn — speak at a steady pace"
+                    else -> "Listening…"
                 }
             )
         }
@@ -485,7 +612,14 @@ class HandsFreeConversationController(
             autoStopOnSilence = true,
             preferWakeWordCandidate = wakeWordEnabled && !awaitingFollowUp,
             onPartial = { partial ->
-                if (phase == HandsFreePhase.LISTENING) setTranscript(partial)
+                if (phase == HandsFreePhase.LISTENING) {
+                    val cleaned = stripNonSpeechTranscriptArtifacts(partial)
+                    if (cleaned.isNotBlank()) {
+                        val merged = joinVoiceDraft(utteranceBaseDraft, cleaned)
+                        update { it.copy(isCapturingSpeech = true, userTranscript = merged, spokenCaption = "Speaking…") }
+                        onDraftTextChanged?.invoke(merged)
+                    }
+                }
             },
             onFinal = { finalText -> handleFinal(finalText) },
             onNoSpeechTimeout = { handleNoSpeechTimeout() },
@@ -556,7 +690,10 @@ class HandsFreeConversationController(
             if (followUpDeadlineMs == 0L) setAwaitingFollowUp(false)
             effectivePrompt = cleaned
         }
-        submitRecognizedPrompt(effectivePrompt)
+        val combinedPrompt = joinVoiceDraft(utteranceBaseDraft, effectivePrompt)
+        utteranceBaseDraft = ""
+        onDraftTextChanged?.invoke("")
+        submitRecognizedPrompt(combinedPrompt)
     }
 
     /** Common tail for an accepted spoken request: exit command check, then submit to the chat engine. */
@@ -658,13 +795,14 @@ class HandsFreeConversationController(
 
         override fun onSpeechStarted() {
             speechStartedSinceWakeOnly = true
+            utteranceBaseDraft = draftTextProvider?.invoke().orEmpty().trim()
             clearBusySpeechWarning()
             _silenceProgress.value = 0f
             if (phase == HandsFreePhase.LISTENING) {
                 update {
                     it.copy(
                         isCapturingSpeech = true,
-                        spokenCaption = "Hearing you — pause a beat when finished"
+                        spokenCaption = "Speaking…"
                     )
                 }
             }
@@ -702,7 +840,11 @@ class HandsFreeConversationController(
             if (!isListeningOrTranscribing()) return
             val cleaned = stripNonSpeechTranscriptArtifacts(text)
             val display = if (awaitingFollowUp) resolveWakeConfirmedPrompt(cleaned) else cleaned
-            if (display.isNotBlank()) setTranscript(display)
+            if (display.isNotBlank()) {
+                val merged = joinVoiceDraft(utteranceBaseDraft, display)
+                setTranscript(merged)
+                onDraftTextChanged?.invoke(merged)
+            }
         }
 
         override fun onUtterance(transcript: String, wakeWordConfirmed: Boolean) {
@@ -772,7 +914,10 @@ class HandsFreeConversationController(
             }
             setAwaitingFollowUp(false)
             listeningAfterBargeIn = false
-            submitRecognizedPrompt(prompt)
+            val combined = joinVoiceDraft(utteranceBaseDraft, prompt)
+            utteranceBaseDraft = ""
+            onDraftTextChanged?.invoke("")
+            submitRecognizedPrompt(combined)
         }
 
         override fun onUtteranceDiscarded() {
@@ -822,13 +967,12 @@ class HandsFreeConversationController(
 
     // ------------------------------------------------------------------ barge-in
 
-    // Full-duplex wake-word barge-in while the assistant is speaking (always on regardless of Wake Word toggle):
-    // - Always uses on-device KWS wake words (never open-mic energy barge-in), preventing loudspeaker self-interrupts
-    //   while letting the user interrupt anytime with "Reveila", "Hey Aegis", "Aegis stop", or "Aegis listen".
+    // Full-duplex wake-word barge-in while Aegis is reading: enabled automatically when a headset is
+    // connected (wakeWordEnabled == true -> zero acoustic echo); disabled on loudspeaker where users tap "Speak".
     private fun syncBargeInMonitor() {
         val s = _state.value
         val speaking = s.phase == HandsFreePhase.SPEAKING
-        val useKws = speaking && platform.isWakeWordInterruptSupported
+        val useKws = speaking && platform.isWakeWordInterruptSupported && s.wakeWordEnabled
         if (useKws) {
             var lastSpottedKeyword = ""
             platform.startBargeInMonitor(

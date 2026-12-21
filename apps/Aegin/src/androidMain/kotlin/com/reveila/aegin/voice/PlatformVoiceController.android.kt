@@ -153,13 +153,53 @@ actual object PlatformVoiceController {
         continuousCapture?.finishCurrentUtterance()
     }
 
+    actual fun cancelCurrentUtterance() {
+        continuousCapture?.cancelCurrentUtterance()
+    }
+
+    actual val isHeadsetConnected: Boolean
+        get() = appCtx?.let { isHeadsetAudioOutput(it) } ?: false
+
+    @Volatile private var headsetListener: ((Boolean) -> Unit)? = null
+    @Volatile private var audioDeviceCallbackObj: Any? = null
+
+    actual fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) {
+        headsetListener = listener
+        val ctx = appCtx ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        uiHandler.post {
+            (audioDeviceCallbackObj as? android.media.AudioDeviceCallback)?.let {
+                runCatching { am.unregisterAudioDeviceCallback(it) }
+                audioDeviceCallbackObj = null
+            }
+            if (listener != null) {
+                var lastConnected = isHeadsetAudioOutput(ctx)
+                val cb = object : android.media.AudioDeviceCallback() {
+                    private fun notifyIfChanged() {
+                        val nowConnected = isHeadsetAudioOutput(ctx)
+                        if (nowConnected != lastConnected) {
+                            lastConnected = nowConnected
+                            Log.i("AeginVoice", "Audio route changed: headsetConnected=$nowConnected")
+                            headsetListener?.invoke(nowConnected)
+                        }
+                    }
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = notifyIfChanged()
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = notifyIfChanged()
+                }
+                audioDeviceCallbackObj = cb
+                runCatching { am.registerAudioDeviceCallback(cb, uiHandler) }
+            }
+        }
+    }
+
     actual fun playVoiceCue(cue: VoiceCue) {
         thread(name = "aegin-voice-cue", isDaemon = true) {
             runCatching {
                 // Use 48 kHz (Android native mixer rate) + MODE_STREAM + USAGE_MEDIA so the chime
                 // follows Media volume like TTS and never gets cut off by MODE_STATIC buffer padding.
                 val sampleRate = 48_000
-                val pcm = synthesizeVoiceCuePcm16(cue, sampleRate)
+                val pcm = VoiceCueSynthesizer.synthesizePcm16(cue, sampleRate = sampleRate, leadMs = 25)
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -201,110 +241,6 @@ actual object PlatformVoiceController {
                     runCatching { track.release() }
                 }
             }.onFailure { Log.w("AeginVoice", "playVoiceCue failed: ${it.message}") }
-        }
-    }
-
-    private fun synthesizeVoiceCuePcm16(cue: VoiceCue, sampleRate: Int): ShortArray {
-        // Ethereal "space / Christmas celesta" bell synthesis:
-        // - Gentle soft attack (5 ms) with detuned twin chorus shimmer (0.9985x & 1.0018x)
-        // - Warm crystalline harmonics (1x fundamental, 2x octave, 3x airy twelfth, 4.006x sparkle)
-        // - Multi-tap low-passed hall reverb tail so the chime spreads smoothly into space at a soft volume.
-        fun mixSpaceBellNote(
-            buf: DoubleArray,
-            startMs: Int,
-            durationMs: Int,
-            freqHz: Double,
-            amp: Double,
-            decayMs: Double
-        ) {
-            val startIdx = (sampleRate * startMs) / 1000
-            val count = (sampleRate * durationMs) / 1000
-            val attackSamples = maxOf(1, (sampleRate * 5) / 1000)
-            val releaseSamples = maxOf(1, (sampleRate * 45) / 1000)
-            val twoPi = 2.0 * kotlin.math.PI
-            for (i in 0 until count) {
-                val idx = startIdx + i
-                if (idx >= buf.size) break
-                val tSec = i.toDouble() / sampleRate
-                val tMs = tSec * 1000.0
-                val attack = if (i < attackSamples) 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / attackSamples) else 1.0
-                val tailFade = if (i >= count - releaseSamples) {
-                    0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * (count - 1 - i) / releaseSamples)
-                } else 1.0
-                val env1 = kotlin.math.exp(-tMs / decayMs)
-                val env2 = kotlin.math.exp(-tMs / (decayMs * 0.72))
-                val env3 = kotlin.math.exp(-tMs / (decayMs * 0.52))
-                val envSparkle = kotlin.math.exp(-tMs / (decayMs * 0.30))
-                val w = freqHz * twoPi * tSec
-                // Twin gently detuned voices give the warm spreading "Christmas / space bell" bloom
-                val fund = (kotlin.math.sin(w * 0.9986) + kotlin.math.sin(w * 1.0016)) * 0.5
-                val oct = (kotlin.math.sin(w * 1.9990) + kotlin.math.sin(w * 2.0022)) * 0.5
-                val twelfth = kotlin.math.sin(w * 3.0012)
-                val sparkle = kotlin.math.sin(w * 4.0055)
-                val sample = (
-                    fund * 0.54 * env1 +
-                        oct * 0.28 * env2 +
-                        twelfth * 0.12 * env3 +
-                        sparkle * 0.06 * envSparkle
-                    ) * amp * attack * tailFade
-                buf[idx] += sample
-            }
-        }
-
-        val totalMs = when (cue) {
-            VoiceCue.READY -> 740
-            VoiceCue.CAPTURED -> 520
-            VoiceCue.BUSY -> 460
-        }
-        val dry = DoubleArray((sampleRate * totalMs) / 1000)
-        val leadMs = 25 // 25 ms DAC wake-up lead
-        when (cue) {
-            VoiceCue.READY -> {
-                // Soft shimmering ascending celesta triad bloom: C6 -> E6 -> G6
-                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 460, freqHz = 1046.50, amp = 0.22, decayMs = 155.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 62, durationMs = 480, freqHz = 1318.51, amp = 0.21, decayMs = 175.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 124, durationMs = 540, freqHz = 1567.98, amp = 0.24, decayMs = 220.0)
-            }
-            VoiceCue.CAPTURED -> {
-                // Gentle descending shimmer: G6 -> D6
-                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 300, freqHz = 1567.98, amp = 0.19, decayMs = 110.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 64, durationMs = 360, freqHz = 1174.66, amp = 0.20, decayMs = 145.0)
-            }
-            VoiceCue.BUSY -> {
-                // Soft airy space double-bell: A5 -> E5
-                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 240, freqHz = 880.00, amp = 0.17, decayMs = 95.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 80, durationMs = 280, freqHz = 659.25, amp = 0.16, decayMs = 115.0)
-            }
-        }
-
-        // Apply lush multi-tap spreading reverb tail with gentle warm damping
-        val wet = dry.copyOf()
-        val taps = arrayOf(
-            37 to 0.34,
-            67 to 0.28,
-            103 to 0.22,
-            149 to 0.16,
-            203 to 0.11,
-            269 to 0.07
-        )
-        for ((delayMs, gain) in taps) {
-            val d = (sampleRate * delayMs) / 1000
-            var lp = 0.0
-            val lpAlpha = 0.22 // soft high-frequency damping makes the tail spread warmly instead of sounding metallic
-            for (i in d until wet.size) {
-                lp += lpAlpha * (dry[i - d] - lp)
-                wet[i] += lp * gain
-            }
-        }
-        // Smooth 30 ms end fade so the reverb tail disappears cleanly with zero click
-        val endFade = maxOf(1, (sampleRate * 30) / 1000)
-        for (i in 0 until minOf(endFade, wet.size)) {
-            val idx = wet.size - 1 - i
-            wet[idx] *= 0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * i / endFade)
-        }
-        return ShortArray(wet.size) { i ->
-            val v = wet[i].coerceIn(-0.85, 0.85)
-            (v * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
     }
 
@@ -1062,12 +998,12 @@ actual object PlatformVoiceController {
     @Volatile private var echoCanceller: SpeexEchoCanceller? = null
 
     /**
-     * Full-duplex software AEC (WebRTC AEC3 + AudioSource.UNPROCESSED + AudioTimestamp delay alignment)
-     * is active on loudspeaker AND Bluetooth/car audio (only wired headsets/headphones have zero acoustic echo).
-     * On Bluetooth earbuds with no echo, AEC3 sees zero correlation and passes audio transparently.
+     * Full-duplex software AEC3 is only needed on Bluetooth/car audio (when headset wake-word barge-in is active
+     * and Bluetooth speaker/car audio may echo). Wired headsets have zero echo, and built-in loudspeaker uses the
+     * explicit "Speak" button to interrupt so Android's native TextToSpeech plays at full clarity with zero overhead.
      */
     private fun useSoftwareAec(ctx: Context): Boolean =
-        USE_SOFTWARE_AEC && handsFreeSessionActive && !isWiredHeadsetOutput(ctx)
+        USE_SOFTWARE_AEC && handsFreeSessionActive && isBluetoothAudioOutput(ctx)
 
     /**
      * Enables full-duplex WebRTC AEC3 (with SpeexDSP MDF fallback) inline on the persistent

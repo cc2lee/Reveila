@@ -1,5 +1,6 @@
 package com.reveila.aegin.voice
 
+import com.reveila.voice.OpenWakeWordModel
 import java.io.File
 import java.io.RandomAccessFile
 import kotlin.random.Random

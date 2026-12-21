@@ -194,6 +194,7 @@ kotlin {
 
         val jvmSharedMain by creating {
             dependsOn(commonMain.get())
+            kotlin.srcDir(rootProject.file("reveila/ext/src/jvmMain/kotlin/com/reveila/voice"))
             dependencies {
                 implementation(libs.ktor.client.okhttp)
                 // Shared ONNX Runtime Java API (provided at runtime by onnxruntime on Desktop and onnxruntime-android on Android)

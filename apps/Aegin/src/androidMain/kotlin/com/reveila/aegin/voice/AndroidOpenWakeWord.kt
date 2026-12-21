@@ -2,6 +2,8 @@ package com.reveila.aegin.voice
 
 import android.content.Context
 import android.util.Log
+import com.reveila.voice.OpenWakeWordModel
+import com.reveila.voice.OpenWakeWordStream
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject

@@ -99,10 +99,17 @@ kotlin {
         }
 
         jvmMain.dependencies {
+            // Optional ONNX Runtime Java API for OpenWakeWordModel / OpenWakeWordStream
+            // (consumers provide onnxruntime on Desktop/Server or onnxruntime-android on Android).
+            compileOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")
         }
 
-        androidMain.dependencies {
-            implementation(libs.androidx.core.ktx)
+        androidMain {
+            kotlin.srcDir("src/jvmMain/kotlin/com/reveila/voice")
+            dependencies {
+                implementation(libs.androidx.core.ktx)
+                compileOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")
+            }
         }
     }
 }

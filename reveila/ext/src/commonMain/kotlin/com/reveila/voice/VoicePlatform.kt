@@ -104,6 +104,15 @@ interface VoicePlatform {
     /** Immediately finalizes an in-progress utterance (cuts trailing silence wait to 0 ms). */
     fun finishCurrentUtterance() {}
 
+    /** Discards any in-progress captured utterance without transcribing/submitting and keeps listening fresh. */
+    fun cancelCurrentUtterance() {}
+
+    /** True when a wired, USB, or Bluetooth headset/headphones output device is currently connected. */
+    val isHeadsetConnected: Boolean get() = false
+
+    /** Registers (or clears when null) a live callback notified on the UI thread when headset connection changes. */
+    fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) {}
+
     /** Plays a subtle, short non-verbal audio cue (earcon) for hands-free pacing. */
     fun playVoiceCue(cue: VoiceCue) {}
 }
