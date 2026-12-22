@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -40,6 +42,7 @@ import kotlinx.coroutines.launch
  * Support Plan subscription card, Priority Support Ticket composer (with opt-in sanitized diagnostics),
  * Cross-Device Account Sync, RVL1 License Key entry, and Skills Store launcher shown in Settings → Help.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SupportPlanAndSkillsSection(
     buildVersion: String,
@@ -125,12 +128,18 @@ fun SupportPlanAndSkillsSection(
                 )
             }
         }
-        AeginPillButton(
-            text = "Browse Skills & Plugins",
-            onClick = onOpenSkillsStore,
-            variant = AeginPillButtonVariant.PRIMARY,
-            fontSize = 12.sp
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AeginPillButton(
+                text = "Browse Skills & Plugins",
+                onClick = onOpenSkillsStore,
+                variant = AeginPillButtonVariant.PRIMARY,
+                fontSize = 11.sp
+            )
+        }
     }
 
     // 2. Aegin Support Plan Card
@@ -202,9 +211,10 @@ fun SupportPlanAndSkillsSection(
         }
 
         if (!snapshot.hasSupportPriority) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 plans.take(2).forEachIndexed { idx, plan ->
                     val shortLabel = if (plan.id.contains("annual", ignoreCase = true)) {
@@ -232,16 +242,16 @@ fun SupportPlanAndSkillsSection(
                             }
                         },
                         variant = if (idx == 1) AeginPillButtonVariant.PRIMARY else AeginPillButtonVariant.SURFACE,
-                        fontSize = 11.sp,
-                        modifier = Modifier.weight(1f)
+                        fontSize = 11.sp
                     )
                 }
             }
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AeginPillButton(
                 text = "Restore / Sync",
@@ -336,23 +346,12 @@ fun SupportPlanAndSkillsSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Attach sanitized diagnostic logs (no Vault/Memory/keys)",
-                                color = theme.subText,
-                                fontSize = 11.sp
-                            )
-                            Text(
-                                text = "Preview sanitized logs →",
-                                color = theme.cyan,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable { showTicketLogsPreview = true }
-                            )
-                        }
+                        Text(
+                            text = "Attach sanitized diagnostic logs (no Vault/Memory/keys)",
+                            color = theme.subText,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
                         Switch(
                             checked = includeDiagnostics,
                             onCheckedChange = { includeDiagnostics = it }
@@ -364,35 +363,48 @@ fun SupportPlanAndSkillsSection(
                             onDismiss = { showTicketLogsPreview = false }
                         )
                     }
-                    AeginPillButton(
-                        text = if (busy) "Submitting..." else "Send Priority Ticket",
-                        enabled = !busy && ticketSubject.isNotBlank() && ticketMessage.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                try {
-                                    val res = AeginMarketplaceClient.submitPrioritySupportTicket(
-                                        subject = ticketSubject,
-                                        message = ticketMessage,
-                                        category = "priority_support",
-                                        contactEmail = ticketEmail,
-                                        includeSanitizedDiagnostics = includeDiagnostics,
-                                        buildVersion = buildVersion
-                                    )
-                                    feedback = res.message
-                                    if (res.ok) {
-                                        ticketSubject = ""
-                                        ticketMessage = ""
-                                        showTicketForm = false
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AeginPillButton(
+                            text = "Preview Logs",
+                            enabled = !busy,
+                            onClick = { showTicketLogsPreview = true },
+                            variant = AeginPillButtonVariant.SURFACE,
+                            fontSize = 11.sp
+                        )
+                        AeginPillButton(
+                            text = if (busy) "Submitting..." else "Send Priority Ticket",
+                            enabled = !busy && ticketSubject.isNotBlank() && ticketMessage.isNotBlank(),
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    try {
+                                        val res = AeginMarketplaceClient.submitPrioritySupportTicket(
+                                            subject = ticketSubject,
+                                            message = ticketMessage,
+                                            category = "priority_support",
+                                            contactEmail = ticketEmail,
+                                            includeSanitizedDiagnostics = includeDiagnostics,
+                                            buildVersion = buildVersion
+                                        )
+                                        feedback = res.message
+                                        if (res.ok) {
+                                            ticketSubject = ""
+                                            ticketMessage = ""
+                                            showTicketForm = false
+                                        }
+                                    } finally {
+                                        busy = false
                                     }
-                                } finally {
-                                    busy = false
                                 }
-                            }
-                        },
-                        variant = AeginPillButtonVariant.PRIMARY,
-                        fontSize = 11.sp
-                    )
+                            },
+                            variant = AeginPillButtonVariant.PRIMARY,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }
@@ -421,24 +433,30 @@ fun SupportPlanAndSkillsSection(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                AeginPillButton(
-                    text = "Link Device to Email",
-                    enabled = !busy && linkEmail.contains("@"),
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                val res = AeginMarketplaceClient.linkAccount(linkEmail)
-                                feedback = res.message
-                                snapshot = AeginMarketplaceClient.getLocalEntitlementSnapshot()
-                            } finally {
-                                busy = false
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AeginPillButton(
+                        text = "Link Device to Email",
+                        enabled = !busy && linkEmail.contains("@"),
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    val res = AeginMarketplaceClient.linkAccount(linkEmail)
+                                    feedback = res.message
+                                    snapshot = AeginMarketplaceClient.getLocalEntitlementSnapshot()
+                                } finally {
+                                    busy = false
+                                }
                             }
-                        }
-                    },
-                    variant = AeginPillButtonVariant.SURFACE,
-                    fontSize = 11.sp
-                )
+                        },
+                        variant = AeginPillButtonVariant.SURFACE,
+                        fontSize = 11.sp
+                    )
+                }
 
                 Text(
                     text = "Activate Offline License Key (RVL1)",
@@ -454,25 +472,31 @@ fun SupportPlanAndSkillsSection(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                AeginPillButton(
-                    text = "Activate Key",
-                    enabled = !busy && manualLicenseKey.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                val res = AeginMarketplaceClient.installLicenseKeyManually(manualLicenseKey)
-                                feedback = res.message
-                                if (res.ok) manualLicenseKey = ""
-                                snapshot = AeginMarketplaceClient.getLocalEntitlementSnapshot()
-                            } finally {
-                                busy = false
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AeginPillButton(
+                        text = "Activate Key",
+                        enabled = !busy && manualLicenseKey.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    val res = AeginMarketplaceClient.installLicenseKeyManually(manualLicenseKey)
+                                    feedback = res.message
+                                    if (res.ok) manualLicenseKey = ""
+                                    snapshot = AeginMarketplaceClient.getLocalEntitlementSnapshot()
+                                } finally {
+                                    busy = false
+                                }
                             }
-                        }
-                    },
-                    variant = AeginPillButtonVariant.SURFACE,
-                    fontSize = 11.sp
-                )
+                        },
+                        variant = AeginPillButtonVariant.PRIMARY,
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
     }

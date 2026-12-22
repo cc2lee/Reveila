@@ -64,11 +64,10 @@ class AeginUiRegressionTest {
         onNodeWithText("Help").performClick()
         mainClock.advanceTimeBy(200L)
 
-        onNodeWithText("Help & Support").assertExists()
+        onNodeWithText("Contact Support").assertExists()
         onNodeWithText("support@reveila.com").assertExists()
-        onNodeWithText("Copy").assertExists()
-        onNodeWithText("Email Support").assertExists()
         onNodeWithText("Preview Logs").assertExists()
+        onNodeWithText("Email Support").assertExists()
     }
 
     @Test

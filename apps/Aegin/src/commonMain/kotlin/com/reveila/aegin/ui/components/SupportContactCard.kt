@@ -2,6 +2,7 @@ package com.reveila.aegin.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,30 +106,30 @@ fun SupportContactCard(
         )
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(theme.inputBg)
-                .border(1.dp, theme.border, RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    clipboard.setText(AnnotatedString(SupportDiagnosticsCollector.SUPPORT_EMAIL))
+                    copiedEmail = true
+                }
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = SupportDiagnosticsCollector.SUPPORT_EMAIL,
                 color = theme.primary,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace
             )
-            AeginPillButton(
-                text = if (copiedEmail) strings.copied else strings.copy,
-                onClick = {
-                    clipboard.setText(AnnotatedString(SupportDiagnosticsCollector.SUPPORT_EMAIL))
-                    copiedEmail = true
-                },
-                variant = AeginPillButtonVariant.SURFACE,
-                fontSize = 11.sp
-            )
+            if (copiedEmail) {
+                Text(
+                    text = "${strings.copied} ✓",
+                    color = theme.cyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         Row(
@@ -166,9 +167,16 @@ fun SupportContactCard(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            AeginPillButton(
+                text = strings.helpPreviewLogs,
+                enabled = !busy,
+                onClick = { showPreviewDialog = true },
+                variant = AeginPillButtonVariant.SURFACE,
+                fontSize = 11.sp
+            )
             AeginPillButton(
                 text = if (busy) strings.helpPreparingLogs else strings.helpEmailSupport,
                 enabled = !busy,
@@ -210,14 +218,6 @@ fun SupportContactCard(
                     }
                 },
                 variant = AeginPillButtonVariant.PRIMARY,
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f)
-            )
-            AeginPillButton(
-                text = strings.helpPreviewLogs,
-                enabled = !busy,
-                onClick = { showPreviewDialog = true },
-                variant = AeginPillButtonVariant.SURFACE,
                 fontSize = 11.sp
             )
         }

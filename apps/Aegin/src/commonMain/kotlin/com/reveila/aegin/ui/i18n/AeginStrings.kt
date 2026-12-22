@@ -337,7 +337,7 @@ val EnglishStrings = AeginStrings(
         "• Clear / Send: Clear discards spoken draft text to start over; Send submits immediately without waiting for silence.\n" +
         "• Message Listen: tap Listen on any reply bubble for Pause / Resume + Stop read-aloud.\n" +
         "• Incoming Calls: phone & VoIP calls automatically pause both voice chat and message read-aloud — tap Resume afterward to continue where Aegis left off.",
-    helpSupportTitle = "Help & Support",
+    helpSupportTitle = "Contact Support",
     helpSupportSubtitle = "Need assistance or have feedback? Contact our support team:",
     helpAttachLogsLabel = "Attach sanitized diagnostic logs",
     helpAttachLogsHint = "Includes recent app/voice logs & device info. API keys, chat messages, Knowledge Vault, and AI Memory are never included.",
@@ -482,7 +482,7 @@ val SimplifiedChineseStrings = AeginStrings(
         "• 清空 / 发送：「清空」丢弃当前语音草稿重新开始；「发送」立即提交无需等待静音倒计时。\n" +
         "• 单条消息朗读：点击任意回复底部的「朗读」，同样支持「暂停 / 继续」与「停止」。\n" +
         "• 来电中断保护：普通电话或网络通话来电时会自动暂停语音聊天与消息朗读，挂断后点击「继续」即可接着听。",
-    helpSupportTitle = "帮助与支持",
+    helpSupportTitle = "联系支持",
     helpSupportSubtitle = "需要协助或有反馈建议？请联系我们的支持团队：",
     helpAttachLogsLabel = "附带脱敏诊断日志",
     helpAttachLogsHint = "包含近期应用/语音日志与设备环境信息，绝不包含 API 密钥、聊天记录、知识库或 AI 记忆。",

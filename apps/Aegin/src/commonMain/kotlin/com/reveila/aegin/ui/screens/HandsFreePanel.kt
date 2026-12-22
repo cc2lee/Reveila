@@ -596,9 +596,31 @@ internal fun AdaptiveWakeWordTrainerSection(theme: AeginColors) {
                 }
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (learnedVariants.isNotEmpty() && !isTraining) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.danger.copy(alpha = 0.14f))
+                            .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
+                            .clickable {
+                                com.reveila.aegin.voice.PlatformVoiceController.resetPersonalWakeWords()
+                                statusSuccess = true
+                                statusMessage = "Cleared personal wake-word patterns."
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Reset",
+                            color = theme.danger,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -626,27 +648,6 @@ internal fun AdaptiveWakeWordTrainerSection(theme: AeginColors) {
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
-                }
-                if (learnedVariants.isNotEmpty() && !isTraining) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(theme.danger.copy(alpha = 0.14f))
-                            .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
-                            .clickable {
-                                com.reveila.aegin.voice.PlatformVoiceController.resetPersonalWakeWords()
-                                statusSuccess = true
-                                statusMessage = "Cleared personal wake-word patterns."
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "Reset",
-                            color = theme.danger,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 }
             }
             if (statusMessage.isNotBlank()) {

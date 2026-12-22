@@ -2604,8 +2604,6 @@ fun SettingsScreen(
                         lineHeight = 17.sp
                     )
                 }
-                SupportContactCard(buildVersion = buildVersion)
-
                 // Aegin Support Plan, Priority Tickets & Skills Store
                 SupportPlanAndSkillsSection(
                     buildVersion = buildVersion,
@@ -2623,24 +2621,12 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Open-Source Software Notices",
-                            color = theme.text,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        AeginPillButton(
-                            text = if (showMitLicenseText) "Hide MIT Text" else "View MIT License",
-                            onClick = { showMitLicenseText = !showMitLicenseText },
-                            variant = AeginPillButtonVariant.SURFACE,
-                            fontSize = 11.sp
-                        )
-                    }
+                    Text(
+                        text = "Open-Source Software Notices",
+                        color = theme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                     Text(
                         text = "Aegin includes the following open-source libraries and on-device model weights:",
                         color = theme.subText,
@@ -2695,7 +2681,21 @@ fun SettingsScreen(
                                 .padding(10.dp)
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AeginPillButton(
+                            text = if (showMitLicenseText) "Hide MIT Text" else "View MIT License",
+                            onClick = { showMitLicenseText = !showMitLicenseText },
+                            variant = AeginPillButtonVariant.SURFACE,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
+
+                SupportContactCard(buildVersion = buildVersion)
             }
         }
             }
