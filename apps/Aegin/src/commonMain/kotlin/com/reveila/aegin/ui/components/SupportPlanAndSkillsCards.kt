@@ -75,6 +75,7 @@ fun SupportPlanAndSkillsSection(
     var ticketMessage by remember { mutableStateOf("") }
     var ticketEmail by remember { mutableStateOf("") }
     var includeDiagnostics by remember { mutableStateOf(true) }
+    var showTicketLogsPreview by remember { mutableStateOf(false) }
 
     var showSyncTools by remember { mutableStateOf(false) }
     var linkEmail by remember { mutableStateOf("") }
@@ -335,15 +336,32 @@ fun SupportPlanAndSkillsSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Attach sanitized device diagnostics (no Vault/Memory)",
-                            color = theme.subText,
-                            fontSize = 11.sp,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Attach sanitized diagnostic logs (no Vault/Memory/keys)",
+                                color = theme.subText,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = "Preview sanitized logs →",
+                                color = theme.cyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { showTicketLogsPreview = true }
+                            )
+                        }
                         Switch(
                             checked = includeDiagnostics,
                             onCheckedChange = { includeDiagnostics = it }
+                        )
+                    }
+                    if (showTicketLogsPreview) {
+                        DiagnosticLogsPreviewDialog(
+                            buildVersion = buildVersion,
+                            onDismiss = { showTicketLogsPreview = false }
                         )
                     }
                     AeginPillButton(

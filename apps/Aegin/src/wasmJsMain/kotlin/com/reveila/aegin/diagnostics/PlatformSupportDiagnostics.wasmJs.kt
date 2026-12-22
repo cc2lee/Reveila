@@ -1,0 +1,18 @@
+package com.reveila.aegin.diagnostics
+
+actual object PlatformSupportDiagnostics {
+    actual fun collectDeviceSummary(buildVersion: String): Map<String, String> = mapOf(
+        "Platform" to "Web (WasmJS)",
+        "App Build" to buildVersion.ifBlank { "unknown" }
+    )
+
+    actual fun collectRecentAppLogs(maxLines: Int): String = ""
+
+    actual fun composeSupportEmailWithLogs(
+        toEmail: String,
+        subject: String,
+        body: String,
+        attachmentText: String?,
+        attachmentFileName: String
+    ): Pair<Boolean, String> = false to "Please email $toEmail directly."
+}

@@ -74,6 +74,7 @@ import com.reveila.aegin.bridge.LocalModelManifestEntry
 import androidx.compose.foundation.layout.windowInsetsPadding
 import com.reveila.aegin.ui.PlatformBackHandler
 import com.reveila.aegin.ui.components.SkillsStoreModal
+import com.reveila.aegin.ui.components.SupportContactCard
 import com.reveila.aegin.ui.components.SupportPlanAndSkillsSection
 import com.reveila.aegin.ui.components.VaultFolderPickerDialog
 import com.reveila.aegin.ui.theme.AeginBrandPreset
@@ -2502,8 +2503,6 @@ fun SettingsScreen(
             }
 
             if (currentTab == "Help") {
-                val clipboard = LocalClipboardManager.current
-                var copiedEmail by remember { mutableStateOf(false) }
                 var buildVersion by remember { mutableStateOf("") }
                 LaunchedEffect(Unit) {
                     buildVersion = AeginBridge.getBuildVersion()
@@ -2605,78 +2604,7 @@ fun SettingsScreen(
                         lineHeight = 17.sp
                     )
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(theme.card)
-                        .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Help & Support",
-                            color = theme.text,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (buildVersion.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(theme.cardAlt)
-                                    .border(1.dp, theme.border, CircleShape)
-                                    .padding(horizontal = 9.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = "Build v$buildVersion",
-                                    color = theme.subText,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = "Need assistance or have feedback? Contact our support team:",
-                        color = theme.subText,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(theme.inputBg)
-                            .border(1.dp, theme.border, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "support@reveila.com",
-                            color = theme.primary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        AeginPillButton(
-                            text = if (copiedEmail) "Copied" else "Copy",
-                            onClick = {
-                                clipboard.setText(androidx.compose.ui.text.AnnotatedString("support@reveila.com"))
-                                copiedEmail = true
-                            },
-                            variant = AeginPillButtonVariant.SURFACE,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
+                SupportContactCard(buildVersion = buildVersion)
 
                 // Aegin Support Plan, Priority Tickets & Skills Store
                 SupportPlanAndSkillsSection(

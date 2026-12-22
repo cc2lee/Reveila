@@ -67,6 +67,8 @@ class AeginUiRegressionTest {
         onNodeWithText("Help & Support").assertExists()
         onNodeWithText("support@reveila.com").assertExists()
         onNodeWithText("Copy").assertExists()
+        onNodeWithText("Email Support").assertExists()
+        onNodeWithText("Preview Logs").assertExists()
     }
 
     @Test

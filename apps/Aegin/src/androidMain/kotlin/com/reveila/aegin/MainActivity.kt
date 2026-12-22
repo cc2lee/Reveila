@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import com.reveila.aegin.bridge.LlamaJniBridge
 import com.reveila.aegin.bridge.PlatformEngineBridge
+import com.reveila.aegin.diagnostics.PlatformSupportDiagnostics
 import com.reveila.aegin.marketplace.PlatformMarketplaceBridge
 import com.reveila.aegin.ui.AeginApp
 import com.reveila.aegin.voice.PlatformVoiceController
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
         PlatformEngineBridge.attachContext(applicationContext)
         PlatformMarketplaceBridge.attachActivity(this)
+        PlatformSupportDiagnostics.attachAndroidHost(this)
 
         folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
             PlatformEngineBridge.onSystemFolderPicked(uri)

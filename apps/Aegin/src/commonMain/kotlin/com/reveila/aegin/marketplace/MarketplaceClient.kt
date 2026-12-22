@@ -1,6 +1,9 @@
 package com.reveila.aegin.marketplace
 
 import com.reveila.aegin.bridge.AeginBridge
+import com.reveila.aegin.diagnostics.SupportDiagnosticsCollector
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -484,11 +487,20 @@ object AeginMarketplaceClient {
         val snapshot = getLocalEntitlementSnapshot()
         val cleanBase = baseUrl.trimEnd('/')
         val diagnosticsObj = if (includeSanitizedDiagnostics) {
+            val (deviceSummary, recentLogs) = withContext(Dispatchers.Default) {
+                SupportDiagnosticsCollector.buildTicketDiagnostics(buildVersion)
+            }
             buildJsonObject {
                 put("appVersion", buildVersion.ifBlank { "1.0.0" })
                 put("tier", snapshot.tier)
                 put("installedSkillCount", snapshot.installedSkills.size)
                 put("platform", if (PlatformMarketplaceBridge.isGooglePlayBillingSupported()) "android" else "desktop")
+                put("device", buildJsonObject {
+                    deviceSummary.forEach { (k, v) -> put(k, v) }
+                })
+                if (recentLogs.isNotBlank()) {
+                    put("recentLogs", recentLogs)
+                }
                 put("privacyNote", "No Knowledge Vault files, AI Memory contents, chat messages, or secrets included.")
             }
         } else {
