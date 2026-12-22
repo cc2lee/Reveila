@@ -390,6 +390,17 @@ class StreamingSentenceChunker(
                 break
             }
         }
+        if (resumeAt < 0 && containsCjk(consumedText)) {
+            val trimmedConsumed = consumedText.trim()
+            for (len in minOf(12, trimmedConsumed.length) downTo 4) {
+                val suffix = trimmedConsumed.takeLast(len)
+                val idx = text.lastIndexOf(suffix)
+                if (idx >= 0) {
+                    resumeAt = idx + suffix.length
+                    break
+                }
+            }
+        }
         consumedLength = if (resumeAt >= 0) resumeAt else text.length
         consumedText = text.substring(0, consumedLength)
     }
@@ -577,7 +588,7 @@ private val wakeWordLeadingRegex = Regex(
 val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "aegean", "asian", "ages", "edges", "atheist", "easiest", "egypt")
 
 private val wakeWordContextualRegex = Regex(
-    pattern = "^\\s*(?:hey|hi|ok|okay|listen)[,\\s]+(?:aging|agent|aegean|asian|ages|edges|atheist|easiest|egypt)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
+    pattern = "^\\s*(?:hey|hi|ok|okay|listen)[,，\\s]+(?:aging|agent|aegean|asian|ages|edges|atheist|easiest|egypt)(?:\\b|[\\s,，.。:：;；!！?？-]|$)(.*)$",
     option = RegexOption.IGNORE_CASE
 )
 

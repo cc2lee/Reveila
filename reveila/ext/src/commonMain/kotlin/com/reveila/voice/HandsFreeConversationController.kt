@@ -833,12 +833,13 @@ class HandsFreeConversationController(
                     return
                 }
                 WakeWordMatch.WakeWordOnly -> {
+                    val isZh = _state.value.voiceLanguage == VoiceLanguage.MANDARIN
                     stopContinuous()
                     setAwaitingFollowUp(true)
                     setTranscript(cleaned)
                     setPhase(HandsFreePhase.SPEAKING)
-                    setCaption("Yes? Go ahead…")
-                    platform.speak("Yes?") {
+                    setCaption(if (isZh) "请说…" else "Yes? Go ahead…")
+                    platform.speak(if (isZh) "请说？" else "Yes?") {
                         scheduleTransition(180L) {
                             if (phase == HandsFreePhase.SPEAKING) startListeningCycle()
                         }
@@ -1029,6 +1030,7 @@ class HandsFreeConversationController(
             if (cleaned.isBlank()) {
                 // Nothing intelligible after confirmed wake word (e.g. short pause or OS-STT no-match):
                 // stay cleanly in active Listening mode (WAKE_CONFIRMED) instead of falling back to Standby.
+                val isZh = _state.value.voiceLanguage == VoiceLanguage.MANDARIN
                 followUpDeadlineMs = 0L
                 update {
                     it.copy(
@@ -1036,7 +1038,7 @@ class HandsFreeConversationController(
                         awaitingFollowUp = true,
                         isCapturingSpeech = false,
                         userTranscript = "",
-                        spokenCaption = "Your turn — listening for your request…"
+                        spokenCaption = if (isZh) "请说，正在聆听您的请求…" else "Your turn — listening for your request…"
                     )
                 }
                 platform.startContinuousListening(ContinuousListenMode.WAKE_CONFIRMED, this)
@@ -1047,13 +1049,14 @@ class HandsFreeConversationController(
                 // Only the wake word so far ("Hey Aegin… what's…"): keep the same stream open and capture the request
                 // without needing the wake word again. Speak "Yes?" only if the user does not continue on their own,
                 // so the acknowledgement never talks over the question.
+                val isZh = _state.value.voiceLanguage == VoiceLanguage.MANDARIN
                 update {
                     it.copy(
                         phase = HandsFreePhase.LISTENING,
                         awaitingFollowUp = true,
                         isCapturingSpeech = false,
                         userTranscript = "",
-                        spokenCaption = "Yes? Go ahead…"
+                        spokenCaption = if (isZh) "请说…" else "Yes? Go ahead…"
                     )
                 }
                 speechStartedSinceWakeOnly = false
@@ -1062,14 +1065,14 @@ class HandsFreeConversationController(
                     // Already acknowledged by stopping speech or by the READY chime + green Listening state;
                     // stay continuously listening without interrupting the mic to speak "Yes?".
                     listeningAfterBargeIn = false
-                    setCaption("Your turn — listening for your request…")
+                    setCaption(if (isZh) "请说，正在聆听您的请求…" else "Your turn — listening for your request…")
                     return
                 }
                 scheduleTransition(WAKE_ONLY_ACK_DELAY_MS) {
                     if (phase != HandsFreePhase.LISTENING || speechStartedSinceWakeOnly || !awaitingFollowUp) return@scheduleTransition
                     stopContinuous()
                     setPhase(HandsFreePhase.SPEAKING)
-                    platform.speak("Yes?") {
+                    platform.speak(if (isZh) "请说？" else "Yes?") {
                         scheduleTransition(180L) {
                             if (phase == HandsFreePhase.SPEAKING) startListeningCycle(preserveCaption = true)
                         }

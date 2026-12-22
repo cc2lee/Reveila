@@ -32,6 +32,7 @@ class HandsFreeConversationControllerTest {
         var listeningStarts = 0
         var activeLanguage: VoiceLanguage = VoiceLanguage.ENGLISH
         val continuousModesStarted = mutableListOf<ContinuousListenMode>()
+        var continuousListener: ContinuousListeningListener? = null
 
         override fun setVoiceLanguage(language: VoiceLanguage) {
             activeLanguage = language
@@ -41,6 +42,7 @@ class HandsFreeConversationControllerTest {
 
         override fun startContinuousListening(mode: ContinuousListenMode, listener: ContinuousListeningListener) {
             continuousModesStarted.add(mode)
+            continuousListener = listener
         }
 
         override fun startListening(
@@ -103,9 +105,11 @@ class HandsFreeConversationControllerTest {
 
     private class FakeHost : HandsFreeHost {
         var nextTurnId = "turn-1"
+        val submittedPrompts = mutableListOf<String>()
         val cancelledTurnIds = mutableListOf<String?>()
 
         override fun submitPrompt(prompt: String, onTurnEnqueued: (turnId: String) -> Unit) {
+            submittedPrompts.add(prompt)
             onTurnEnqueued(nextTurnId)
         }
 
@@ -520,6 +524,36 @@ class HandsFreeConversationControllerTest {
 
             controller.pauseReading()
             assertEquals("朗读已暂停", controller.state.value.statusLabel("Aegis"))
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun wakeConfirmedMandarinUtteranceShowsPartialsAndSubmitsInsteadOfSayingYes() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = true,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope)
+        try {
+            controller.setVoiceLanguage(VoiceLanguage.MANDARIN)
+            controller.start()
+            // Switch into WAKE_CONFIRMED follow-up mode (same state after tapping Speak or after wake-word)
+            controller.interruptAndListen()
+            val listener = platform.continuousListener!!
+
+            listener.onPartialTranscript("你听得懂中文")
+            assertEquals("你听得懂中文", controller.state.value.userTranscript)
+
+            listener.onUtterance("你听得懂中文吗", wakeWordConfirmed = true)
+            assertEquals(listOf("你听得懂中文吗"), host.submittedPrompts)
+            assertEquals(HandsFreePhase.THINKING, controller.state.value.phase)
+            assertTrue(platform.spokenSentences.isEmpty())
         } finally {
             controller.dispose()
             scope.cancel()

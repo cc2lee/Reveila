@@ -729,5 +729,14 @@ class HandsFreeVoiceEngineTest {
         assertTrue(isHandsFreeExitCommand("退出语音模式。"))
         assertTrue(isHandsFreeExitCommand("再见！"))
         assertFalse(isHandsFreeExitCommand("帮我查一下如何停止后台任务"))
+
+        // Wake-confirmed Mandarin prompts have no spaces and must NEVER be discarded as single-word wake words
+        assertEquals("小米手机是如何下载软件的", resolveWakeConfirmedPrompt("小米手机是如何下载软件的"))
+        assertEquals("你听得懂中文吗", resolveWakeConfirmedPrompt("你听得懂中文吗"))
+        assertEquals("月亮和地球有多远", resolveWakeConfirmedPrompt("月亮和地球有多远"))
+        assertEquals("今天天气怎么样？", resolveWakeConfirmedPrompt("你好 Aegis，今天天气怎么样？"))
+        assertEquals("今天天气怎么样", resolveWakeConfirmedPrompt("艾吉斯今天天气怎么样"))
+        assertEquals("", resolveWakeConfirmedPrompt("艾吉斯"))
+        assertEquals("", resolveWakeConfirmedPrompt("你好小盾"))
     }
 }

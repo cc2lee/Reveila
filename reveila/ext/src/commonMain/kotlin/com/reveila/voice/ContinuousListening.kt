@@ -246,6 +246,12 @@ fun resolveWakeConfirmedPrompt(transcript: String): String {
         WakeWordMatch.WakeWordOnly -> return ""
         WakeWordMatch.NoMatch -> {}
     }
+    // CJK scripts (e.g. Mandarin Chinese) do not separate words with spaces, so never apply
+    // English single-word or Latin-prefix misheard-wake-word heuristics that would discard valid
+    // Chinese sentences (e.g. "你听得懂中文吗" has words.size == 1 when split on whitespace).
+    if (containsCjk(cleaned)) {
+        return cleaned
+    }
     val firstWord = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
     if (firstWord in POST_WAKE_COMMAND_WORDS) {
         // Post-barge-in audio began right after "Aegis" and captured only "listen ..." or "stop ...".
