@@ -150,6 +150,7 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginColors
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -224,7 +225,7 @@ internal fun HomeComposerDockSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         HomeQuickActionPillsBar(
-            pillsEnabled = !isThinking && !hasNoActiveModel,
+            pillsEnabled = !isThinking && !hasNoActiveModel && !isHandsFreeActive && !isVoiceListening && !isVoiceTranscribing,
             pinnedFolderCount = pinnedVaultScopePaths.size,
             onOpenFolderPin = { openVaultScopeSelector("PIN") },
             onDispatchShortcut = { key, shortcutPrompt -> dispatchKnowledgeShortcut(key, shortcutPrompt) }
@@ -361,8 +362,9 @@ internal fun HomeComposerDockSection(
             onStop = { cancelActivePrompt() }
         )
 
+        val strings = LocalAeginStrings.current
         Text(
-            text = "Tip: Tap + to attach files • Type @ to pick Vault docs • Type /help for commands",
+            text = strings.composerTip,
             color = theme.subText.copy(alpha = 0.78f),
             fontSize = 10.sp,
             maxLines = 1,

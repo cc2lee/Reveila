@@ -82,6 +82,9 @@ import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginPillButton
 import com.reveila.aegin.ui.theme.AeginPillButtonVariant
 import com.reveila.aegin.ui.theme.AeginVectorIcon
+import com.reveila.aegin.ui.i18n.AppLanguage
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.VoiceLanguagePreference
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.aegin.ui.theme.LocalAeginTheme
 import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
@@ -102,10 +105,15 @@ fun SettingsScreen(
     selectedThemePresetId: String = "",
     isDarkMode: Boolean = true,
     onSelectThemePreset: (String) -> Unit = {},
-    onToggleDarkMode: (Boolean) -> Unit = {}
+    onToggleDarkMode: (Boolean) -> Unit = {},
+    appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    onSelectAppLanguage: (AppLanguage) -> Unit = {},
+    voiceLanguagePref: VoiceLanguagePreference = VoiceLanguagePreference.MATCH_APP,
+    onSelectVoiceLanguagePref: (VoiceLanguagePreference) -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
     val resolvedTheme = LocalAeginTheme.current
+    val strings = LocalAeginStrings.current
     val scope = rememberCoroutineScope()
 
     val tabs = listOf("General", "Security", "Advanced", "Help")
@@ -1022,7 +1030,7 @@ fun SettingsScreen(
                         }
                         Column {
                             Text(
-                                text = "Design Your AI Studio",
+                                text = strings.settingsHeaderTitle,
                                 color = theme.text,
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.Black
@@ -1056,10 +1064,10 @@ fun SettingsScreen(
                     tabs.forEach { tab ->
                         val isSelected = currentTab == tab
                         val tabLabel = when (tab) {
-                            "General" -> "Settings"
-                            "Security" -> "Privacy"
-                            "Help" -> "Help"
-                            else -> "Diagnostics"
+                            "General" -> strings.settingsTabGeneral
+                            "Security" -> strings.settingsTabPrivacy
+                            "Help" -> strings.settingsTabHelp
+                            else -> strings.settingsTabDiagnostics
                         }
                         Box(
                             modifier = Modifier
@@ -1111,6 +1119,14 @@ fun SettingsScreen(
         ) {
             if (currentTab == "General") {
                 val eligibleModels = providersList.filter { it.name != "Disable" && it.name != "Custom" }
+
+                // 0. LANGUAGE & VOICE LANGUAGE SELECTOR
+                LanguageAndVoiceSettingsCard(
+                    appLanguage = appLanguage,
+                    onSelectAppLanguage = onSelectAppLanguage,
+                    voiceLanguagePref = voiceLanguagePref,
+                    onSelectVoiceLanguagePref = onSelectVoiceLanguagePref
+                )
 
                 // 1. UNIFIED AI SETUP (Model Catalog + Worker & Governance Assignments)
                 AiSetupCard(
@@ -2524,27 +2540,31 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Hands-Free Voice & Wake Words",
+                        text = strings.helpVoiceTitle,
                         color = theme.text,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Aegin is the app name (powered by Reveila), and Aegis is your AI avatar. Tap the Mic button to start or end voice chat right inside the composer (you can attach files and edit spoken text before sending). On loudspeaker, speak directly and tap \"Speak\" anytime while Aegis is reading to ask something new. When a headset is connected, wake words enable automatically:",
+                        text = strings.helpVoiceIntro,
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
                     Text(
-                        text = "• Hey Aegis / Aegis listen / Aegis stop — pronounced AY-jis (/ˈeɪ.dʒɪs/, also accepts EE-jis).\n" +
-                            "• Reveila (platform name — highest catch rate) — pronounced reh-VAY-la.\n" +
-                            "• Aegin (app name) — pronounced AY-jin (/ˈeɪ.dʒɪn/).",
+                        text = strings.helpVoiceAudioModes,
+                        color = theme.subText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Text(
+                        text = strings.helpVoiceWakeWords,
                         color = theme.text,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
                     Text(
-                        text = "Tips: While speaking, use Pause (keeps text so you can edit), Clear (starts over), or Send (sends immediately). Incoming calls automatically pause voice chat—tap Resume to continue.",
+                        text = strings.helpVoiceControls,
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -5232,6 +5252,117 @@ private fun EditProviderDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LanguageAndVoiceSettingsCard(
+    appLanguage: AppLanguage,
+    onSelectAppLanguage: (AppLanguage) -> Unit,
+    voiceLanguagePref: VoiceLanguagePreference,
+    onSelectVoiceLanguagePref: (VoiceLanguagePreference) -> Unit
+) {
+    val theme = LocalAeginColors.current
+    val strings = LocalAeginStrings.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(theme.card)
+            .border(1.dp, theme.glassBorder, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AeginVectorIcon(type = AeginIconType.GLOBE, tint = theme.cyan, size = 16.dp)
+            Text(
+                text = strings.languageCardTitle,
+                color = theme.text,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = strings.languageCardSubtitle,
+            color = theme.subText,
+            fontSize = 11.sp,
+            lineHeight = 16.sp
+        )
+
+        Text(
+            text = strings.appLanguageLabel,
+            color = theme.subText,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AppLanguage.entries.forEach { lang ->
+                val selected = appLanguage == lang
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (selected) theme.primary.copy(alpha = 0.20f) else theme.inputBg)
+                        .border(1.dp, if (selected) theme.primary else theme.glassBorder, CircleShape)
+                        .clickable { onSelectAppLanguage(lang) }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = lang.nativeLabel,
+                        color = if (selected) theme.primary else theme.text,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = strings.voiceLanguageLabel,
+            color = theme.subText,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val options = listOf(
+                VoiceLanguagePreference.MATCH_APP to strings.voiceLangMatchApp,
+                VoiceLanguagePreference.ENGLISH to strings.voiceLangEnglish,
+                VoiceLanguagePreference.MANDARIN to strings.voiceLangMandarin,
+                VoiceLanguagePreference.AUTO to strings.voiceLangAuto
+            )
+            options.forEach { (pref, label) ->
+                val selected = voiceLanguagePref == pref
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (selected) theme.cyan.copy(alpha = 0.18f) else theme.inputBg)
+                        .border(1.dp, if (selected) theme.cyan else theme.glassBorder, CircleShape)
+                        .clickable { onSelectVoiceLanguagePref(pref) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) theme.cyan else theme.text,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+        Text(
+            text = strings.voiceLanguageHint,
+            color = theme.subText,
+            fontSize = 10.sp,
+            lineHeight = 15.sp
+        )
     }
 }
 

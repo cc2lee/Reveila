@@ -61,6 +61,13 @@ interface VoicePlatform {
     fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit = {})
 
     /**
+     * Enables/disables lightweight playback-only audio focus (for per-message read-aloud outside hands-free,
+     * without mic/wake-word or keep-screen-on). Invokes [onAudioFocusLost] on the UI thread when an incoming
+     * phone call or external media app takes audio focus.
+     */
+    fun setPlaybackAudioFocusActive(active: Boolean, onAudioFocusLost: () -> Unit = {}) {}
+
+    /**
      * Starts a low-overhead full-duplex barge-in monitor while TTS is speaking. Invokes [onBargeInDetected]
      * once sustained user speech (or the wake word when [requireWakeWord]) is detected, after cleanly
      * releasing the monitor's audio capture handle.
@@ -115,6 +122,9 @@ interface VoicePlatform {
 
     /** Plays a subtle, short non-verbal audio cue (earcon) for hands-free pacing. */
     fun playVoiceCue(cue: VoiceCue) {}
+
+    /** Configures the active STT/TTS voice language (e.g. English, Mandarin, or Auto bilingual). */
+    fun setVoiceLanguage(language: VoiceLanguage) {}
 }
 
 enum class HandsFreeTurnStatus {

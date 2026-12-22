@@ -116,7 +116,8 @@ internal fun mergeHydratedMessagesPreservingEphemeral(
     if (hydrated.isEmpty()) return previous
 
     fun isEphemeral(m: ChatMessage): Boolean {
-        return m.promotedTaskId != null ||
+        return m.id.startsWith("local-notice-") ||
+            m.promotedTaskId != null ||
             m.isBackgroundTaskResult ||
             m.turnStatus == TurnStatus.QUEUED ||
             m.turnStatus == TurnStatus.PROMOTED_TO_TASK

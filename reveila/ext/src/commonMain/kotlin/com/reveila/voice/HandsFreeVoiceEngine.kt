@@ -292,18 +292,20 @@ object SpeechTextSanitizer {
     private val ttsAeginRegex = Regex("\\bAegin\\b", RegexOption.IGNORE_CASE)
     private val ttsReveilaLuhRegex = Regex("\\b(?:reh|ruh)[- ]?vay[- ]?luh\\b", RegexOption.IGNORE_CASE)
 
-    fun sanitize(raw: String): String {
+    fun sanitize(raw: String, language: VoiceLanguage = VoiceLanguage.ENGLISH): String {
         if (raw.isBlank()) return ""
         var text = raw.replace("\r\n", "\n")
+        val useMandarin = language == VoiceLanguage.MANDARIN || containsCjk(text)
 
         // Never read the model's internal confidence score aloud
         text = text.replace(confidenceRegex, " ")
 
         // Summarize fenced code blocks instead of reading raw syntax
-        text = text.replace(fencedCodeRegex, " I've included a code block on screen. ")
+        val codeSummary = if (useMandarin) " 屏幕上已附上代码块。 " else " I've included a code block on screen. "
+        text = text.replace(fencedCodeRegex, codeSummary)
 
         // Summarize markdown tables instead of reading pipe characters
-        text = replaceMarkdownTables(text)
+        text = replaceMarkdownTables(text, useMandarin)
 
         // Convert [label](url) to label, then drop bare URLs
         text = text.replace(markdownLinkRegex, "$1")
@@ -314,19 +316,22 @@ object SpeechTextSanitizer {
         text = text.replace(markdownSymbolsRegex, " ")
         text = text.replace("|", " ")
 
-        // Normalize brand-name pronunciation for TTS engines (UI text remains unchanged)
-        text = text.replace(ttsReveilaLuhRegex, "reh-vay-la")
-        text = text.replace(ttsReveilaRegex, "Revayla")
-        text = text.replace(ttsAegisRegex, "Ayjis")
-        text = text.replace(ttsAeginRegex, "Ayjin")
+        // Normalize brand-name pronunciation for English TTS engines (skip phonetic mangling inside Mandarin prose)
+        if (!useMandarin) {
+            text = text.replace(ttsReveilaLuhRegex, "reh-vay-la")
+            text = text.replace(ttsReveilaRegex, "Revayla")
+            text = text.replace(ttsAegisRegex, "Ayjis")
+            text = text.replace(ttsAeginRegex, "Ayjin")
+        }
 
         return text.replace(multiSpaceRegex, " ").trim()
     }
 
-    private fun replaceMarkdownTables(input: String): String {
+    private fun replaceMarkdownTables(input: String, useMandarin: Boolean = false): String {
         val lines = input.lines()
         val out = StringBuilder()
         var i = 0
+        val tableSummary = if (useMandarin) " 屏幕上已附上表格详情。 \n" else " I've included a table with the details on screen. \n"
         while (i < lines.size) {
             val line = lines[i].trim()
             val next = lines.getOrNull(i + 1)?.trim().orEmpty()
@@ -335,7 +340,7 @@ object SpeechTextSanitizer {
                 next.replace("|", "").replace("-", "").replace(":", "").replace(" ", "").isEmpty() &&
                 next.contains("---")
             if (isTableStart) {
-                out.append(" I've included a table with the details on screen. \n")
+                out.append(tableSummary)
                 i += 2
                 while (i < lines.size && lines[i].trim().contains('|')) {
                     i++
@@ -420,7 +425,10 @@ class StreamingSentenceChunker(
 
             val rawSlice = streamedText.substring(searchStart, boundary)
             val cleaned = SpeechTextSanitizer.sanitize(rawSlice)
-            if (cleaned.length >= minChunkChars || rawSlice.contains("\n\n")) {
+            val meetsMinChunk = cleaned.length >= minChunkChars ||
+                (containsCjk(cleaned) && cleaned.length >= 6) ||
+                rawSlice.contains("\n\n")
+            if (meetsMinChunk) {
                 ready.addAll(splitIfTooLong(cleaned))
                 searchStart = boundary
             } else {
@@ -460,7 +468,18 @@ class StreamingSentenceChunker(
         var i = start
         while (i < text.length) {
             val ch = text[i]
-            if (ch == '.' || ch == '?' || ch == '!') {
+            if (ch == '。' || ch == '！' || ch == '？') {
+                // CJK full-width sentence terminators do not require a trailing space
+                var end = i + 1
+                while (end < text.length && (text[end] == ' ' || text[end] == '\t' || text[end] == '”' || text[end] == '」')) {
+                    end++
+                }
+                return end
+            } else if (allowClauseSplit && (ch == '，' || ch == '；' || ch == '：')) {
+                if ((i - start) >= 14) {
+                    return i + 1
+                }
+            } else if (ch == '.' || ch == '?' || ch == '!') {
                 val next = text.getOrNull(i + 1)
                 if (next == ' ' || next == '\n' || next == '\r' || next == '\t') {
                     // Avoid splitting decimal numbers like "3.5"
@@ -485,17 +504,25 @@ class StreamingSentenceChunker(
     }
 
     private fun splitIfTooLong(sentence: String): List<String> {
-        if (sentence.length <= maxClauseChars) return listOf(sentence)
+        val effectiveLimit = if (containsCjk(sentence)) minOf(maxClauseChars, 110) else maxClauseChars
+        if (sentence.length <= effectiveLimit) return listOf(sentence)
         val parts = mutableListOf<String>()
         var remaining = sentence
-        while (remaining.length > maxClauseChars) {
-            val window = remaining.take(maxClauseChars)
-            val cut = maxOf(
+        while (remaining.length > effectiveLimit) {
+            val window = remaining.take(effectiveLimit)
+            val cut = listOf(
+                window.lastIndexOf('。'),
+                window.lastIndexOf('！'),
+                window.lastIndexOf('？'),
+                window.lastIndexOf('，'),
+                window.lastIndexOf('；'),
+                window.lastIndexOf('：'),
+                window.lastIndexOf('、'),
                 window.lastIndexOf(", "),
                 window.lastIndexOf("; "),
                 window.lastIndexOf(": "),
                 window.lastIndexOf(' ')
-            ).let { if (it >= maxClauseChars / 2) it + 1 else maxClauseChars }
+            ).max().let { if (it >= effectiveLimit / 2) it + 1 else effectiveLimit }
             parts.add(remaining.substring(0, cut).trim())
             remaining = remaining.substring(cut).trim()
         }
@@ -516,16 +543,20 @@ sealed class WakeWordMatch {
 }
 
 private val wakeWordLeadingRegex = Regex(
-    pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen)[,\\s]+)?(?:" +
+    pattern = "^\\s*(?:(?:hey|hi|ok|okay|yo|hello|listen|你好|您好|嗨|嘿|喂)[,，\\s]*)?(?:" +
+        // Mandarin phonetic aliases for Aegis / Reveila / Aegin (no ASCII \b needed; may be followed directly by CJK text or punctuation)
+        "(?:艾吉斯|小盾|瑞维拉|艾金)(?:[\\s,，.。:：;；!！?？-]|(?=[\\u4E00-\\u9FFF])|$)|" +
+        // English & STT phonetic variants
+        "(?:" +
         // "Aegis" real-English AI avatar wake word (EE-jis / AY-jis / AY-jees) & STT variants
-        "aegis|a\\s+aegis|egis|eejis|ejis|ayjis|ajis|ayjees|egys|eaches|eachus|aeg\\s+is|ag's|" +
+        "aegis|a\\s+aegis|egis|eejis|ejis|ayjis|ajis|ayjees|egys|eaches|eachus|aeg\\s+is|ag's|agents|" +
         // "Reveila" platform wake word phonetic renderings (reh-VAY-luh, ruh-VAY-luh, ruh-VEE-luh)
         "reveila|revayla|reveela|revela|revila|ravila|rovila|ruvila|ravela|raveela|revella|revilla|revelia|reveala|revealer|revel\\s+a|" +
         "rebel\\s+at|prevail\\s+at|bridle\\s+at|" +
         // "Aegin" app wake word phonetic renderings (AY-jin, AY-gin, EE-jin, EH-jin, AH-gin, AY-ken)
         // Includes empirically observed Android SODA ("vegan", "bacon", "Aiken") and Windows System.Speech
         // ("AEG and", "Agee and", "Age and", "Page in", "Page and", "The gent", "Pagenet", "A E.G.") spellings.
-        "aegin|agen|agin|aigen|aegyn|egin|egan|eagan|eagen|again|aiden|aidan|eden|eugene|agon|igan|heygan|" +
+        "aegin|agen|agin|aigen|aegyn|egin|egan|eagan|eagen|again|aiden|aidan|ayden|aydan|aden|eden|eugene|agon|igan|heygan|" +
         "bacon|vegan|began|megan|meagan|keegan|teagan|taken|pagan|pagenet|reagan|hagen|hagan|sagan|fagin|cajun|" +
         "aiken|akin|aken|aikin|ayken|eiken|eyken|haken|aching|" +
         "aygin|ayjen|aejen|aegen|aejin|ajen|aijen|aygen|ajin|ajan|igen|edging|" +
@@ -533,7 +564,8 @@ private val wakeWordLeadingRegex = Regex(
         "age\\s+in|a\\s+gin|a\\s+gen|a\\s+jin|a\\s+jen|e\\s+gin|e\\s+gen|edge\\s+in|egg\\s+in|" +
         "hey\\s+gen|hey\\s+jen|hey\\s+gin|" +
         "aeg|a\\.e\\.g\\.?|a\\s+e\\.?\\s*g\\.?|ag|a\\.g\\.|a\\s+g|e\\.g\\." +
-        ")(?:\\b|[\\s,.:;!?-]|$)(.*)$",
+        ")(?:\\b|[\\s,，.。:：;；!！?？-]|$)" +
+        ")(.*)$",
     option = RegexOption.IGNORE_CASE
 )
 
@@ -542,10 +574,10 @@ private val wakeWordLeadingRegex = Regex(
  * contextual replacement right after a leading call word ("hey", "ok", "okay", "listen"), never on their own,
  * so ordinary sentences that merely start with "agent …" or "Asian …" never activate Aegin.
  */
-val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "agents", "aegean", "asian", "ages", "edges", "atheist", "easiest", "egypt")
+val AEGIN_CONTEXTUAL_ALIASES: Set<String> = setOf("aging", "agent", "aegean", "asian", "ages", "edges", "atheist", "easiest", "egypt")
 
 private val wakeWordContextualRegex = Regex(
-    pattern = "^\\s*(?:hey|hi|ok|okay|listen)[,\\s]+(?:aging|agent|agents|aegean|asian|ages|edges|atheist|easiest|egypt)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
+    pattern = "^\\s*(?:hey|hi|ok|okay|listen)[,\\s]+(?:aging|agent|aegean|asian|ages|edges|atheist|easiest|egypt)(?:\\b|[\\s,.:;!?-]|$)(.*)$",
     option = RegexOption.IGNORE_CASE
 )
 
@@ -560,7 +592,7 @@ fun matchHandsFreeWakeWord(transcript: String): WakeWordMatch {
     val match = wakeWordLeadingRegex.find(trimmed) ?: wakeWordContextualRegex.find(trimmed)
     if (match != null) {
         val remainder = match.groupValues.getOrElse(1) { "" }
-            .trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—')
+            .trimStart(' ', '\t', ',', '，', '.', '。', ':', '：', ';', '；', '!', '！', '?', '？', '-', '—')
             .trim()
         if (remainder.isEmpty()) return WakeWordMatch.WakeWordOnly
         val polished = remainder.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
@@ -633,10 +665,32 @@ fun stripNonSpeechTranscriptArtifacts(raw: String): String {
  */
 fun isHandsFreeExitCommand(transcript: String): Boolean {
     val norm = transcript.trim().lowercase()
-        .replace(Regex("[^a-z0-9\\s'-]"), " ")
+        .replace(Regex("[^a-z0-9\\u4e00-\\u9fff\\s'-]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
     if (norm.isEmpty()) return false
+    val compactZh = norm.replace(" ", "")
+    val zhMatches = setOf(
+        "停止语音",
+        "退出语音",
+        "关闭语音",
+        "结束语音",
+        "停止语音模式",
+        "退出语音模式",
+        "关闭语音模式",
+        "结束语音模式",
+        "停止语音聊天",
+        "退出语音聊天",
+        "结束语音聊天",
+        "停止监听",
+        "今天就到这里",
+        "先这样吧",
+        "再见",
+        "拜拜",
+        "再见艾吉斯",
+        "再见aegis"
+    )
+    if (compactZh in zhMatches) return true
     val exactMatches = setOf(
         "stop hands free",
         "stop hands-free",

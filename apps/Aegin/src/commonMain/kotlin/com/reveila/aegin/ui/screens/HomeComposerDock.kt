@@ -150,6 +150,7 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginColors
 
 // Composer dock sections extracted from HomeScreen to keep its DEX method size below ART's JIT limit.
@@ -197,7 +198,7 @@ internal fun VoiceStatusBannerRow(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = "Dismiss",
+                    text = LocalAeginStrings.current.dismiss,
                     color = theme.text,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold

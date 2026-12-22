@@ -18,17 +18,25 @@ import java.util.concurrent.TimeUnit
  * Text crosses the process boundary as base64 so punctuation/newlines/Unicode survive.
  */
 internal object WindowsSpeechScripts {
-    val recognizer = """
+    fun recognizerForCulture(culture: String): String {
+        val safeCulture = culture.replace("'", "").ifBlank { "en-US" }
+        return """
 Add-Type -AssemblyName System.Speech
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-${'$'}rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine((New-Object System.Globalization.CultureInfo('en-US')))
+try {
+  ${'$'}rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine((New-Object System.Globalization.CultureInfo('$safeCulture')))
+} catch {
+  ${'$'}rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine((New-Object System.Globalization.CultureInfo('en-US')))
+}
 ${'$'}rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
 # Vocabulary bias: a low-weight grammar of the assistant's name so "Aegin" is preferred over look-alikes.
-${'$'}names = New-Object System.Speech.Recognition.Choices
-${'$'}names.Add(@('Aegin', 'Hey Aegin', 'Ok Aegin', 'Listen Aegin', 'Reveila'))
-${'$'}ng = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder(${'$'}names)))
-${'$'}ng.Weight = 0.6
-${'$'}rec.LoadGrammar(${'$'}ng)
+try {
+  ${'$'}names = New-Object System.Speech.Recognition.Choices
+  ${'$'}names.Add(@('Aegin', 'Hey Aegin', 'Ok Aegin', 'Listen Aegin', 'Reveila'))
+  ${'$'}ng = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder(${'$'}names)))
+  ${'$'}ng.Weight = 0.6
+  ${'$'}rec.LoadGrammar(${'$'}ng)
+} catch { }
 Write-Output 'READY'
 while ((${'$'}line = [Console]::In.ReadLine()) -ne ${'$'}null) {
   ${'$'}path = ${'$'}line.Trim()
@@ -46,17 +54,32 @@ while ((${'$'}line = [Console]::In.ReadLine()) -ne ${'$'}null) {
   Write-Output ('RESULT:' + ${'$'}b)
 }
 """.trimIndent()
+    }
 
     val synth = """
 Add-Type -AssemblyName System.Speech
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 ${'$'}s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+${'$'}lastLang = ''
 Write-Output 'READY'
 while ((${'$'}line = [Console]::In.ReadLine()) -ne ${'$'}null) {
-  ${'$'}i = ${'$'}line.IndexOf(':')
-  if (${'$'}i -lt 0) { continue }
-  ${'$'}id = ${'$'}line.Substring(0, ${'$'}i)
-  ${'$'}t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${'$'}line.Substring(${'$'}i + 1)))
+  ${'$'}parts = ${'$'}line.Split(':', 3)
+  if (${'$'}parts.Length -lt 2) { continue }
+  ${'$'}id = ${'$'}parts[0]
+  if (${'$'}parts.Length -eq 3) {
+    ${'$'}lang = ${'$'}parts[1]
+    ${'$'}b64 = ${'$'}parts[2]
+  } else {
+    ${'$'}lang = ''
+    ${'$'}b64 = ${'$'}parts[1]
+  }
+  if (${'$'}lang -and ${'$'}lang -ne ${'$'}lastLang) {
+    try {
+      ${'$'}s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::NotSet, [System.Speech.Synthesis.VoiceAge]::NotSet, 0, (New-Object System.Globalization.CultureInfo(${'$'}lang)))
+      ${'$'}lastLang = ${'$'}lang
+    } catch { }
+  }
+  ${'$'}t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${'$'}b64))
   try { ${'$'}s.Speak(${'$'}t) } catch { }
   Write-Output ('DONE:' + ${'$'}id)
 }
@@ -118,6 +141,18 @@ private class PowerShellProcess(script: File) {
 internal class WindowsSpeechRecognizerHelper {
     private var ps: PowerShellProcess? = null
     private val lock = Any()
+    @Volatile private var culture: String = "en-US"
+
+    fun setCulture(newCulture: String) {
+        val target = newCulture.ifBlank { "en-US" }
+        synchronized(lock) {
+            if (culture != target) {
+                culture = target
+                ps?.kill()
+                ps = null
+            }
+        }
+    }
 
     /** Starts the recognizer process in the background so the first utterance is not delayed by engine load. */
     fun warmUp() {
@@ -126,8 +161,9 @@ internal class WindowsSpeechRecognizerHelper {
 
     private fun ensure(): PowerShellProcess? {
         ps?.let { if (it.alive) return it }
+        val safeName = culture.replace(Regex("[^A-Za-z0-9_-]"), "_")
         return runCatching {
-            PowerShellProcess(WindowsSpeechScripts.scriptFile("stt", WindowsSpeechScripts.recognizer)).also { p ->
+            PowerShellProcess(WindowsSpeechScripts.scriptFile("stt_$safeName", WindowsSpeechScripts.recognizerForCulture(culture))).also { p ->
                 if (!p.awaitReady(20_000)) {
                     p.kill()
                     return null
@@ -181,9 +217,10 @@ internal class WindowsSpeechSynthHelper {
     }
 
     /** Blocking: speaks [text] and returns true when finished, false if interrupted by [stop] or unavailable. */
-    fun speak(id: Long, text: String): Boolean {
+    fun speak(id: Long, text: String, languageTag: String = ""): Boolean {
         val p = synchronized(lock) { ensure() } ?: return false
-        p.send("$id:" + Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)))
+        val safeLang = languageTag.replace(":", "")
+        p.send("$id:$safeLang:" + Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)))
         while (true) {
             val l = p.read(300)
             if (l == null) {

@@ -39,6 +39,14 @@ actual object PlatformVoiceController {
     private val recognizer = WindowsSpeechRecognizerHelper()
     private val synth = WindowsSpeechSynthHelper()
     private val ui: (() -> Unit) -> Unit = { SwingUtilities.invokeLater(it) }
+    @Volatile private var activeVoiceLanguage: VoiceLanguage = VoiceLanguage.ENGLISH
+
+    actual fun setVoiceLanguage(language: VoiceLanguage) {
+        activeVoiceLanguage = language
+        if (isWindows) {
+            recognizer.setCulture(language.bcp47Tag.ifBlank { "en-US" })
+        }
+    }
 
     // ------------------------------------------------------------------ text-to-speech (sentence queue)
 
@@ -71,7 +79,12 @@ actual object PlatformVoiceController {
     private fun speakBlocking(item: TtsItem) {
         runCatching {
             if (isWindows) {
-                synth.speak(ttsIds.incrementAndGet(), item.text)
+                val langHint = when {
+                    containsCjk(item.text) -> "zh-CN"
+                    activeVoiceLanguage == VoiceLanguage.MANDARIN -> "zh-CN"
+                    else -> "en-US"
+                }
+                synth.speak(ttsIds.incrementAndGet(), item.text, langHint)
             } else {
                 val cmd = if (isMac) listOf("say") else listOf("spd-say", "-w")
                 val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
@@ -89,7 +102,7 @@ actual object PlatformVoiceController {
 
     private fun enqueueSpeech(text: String, flush: Boolean, onAllDone: () -> Unit) {
         if (flush) stopSpeaking()
-        val spoken = SpeechTextSanitizer.sanitize(text).take(4000)
+        val spoken = SpeechTextSanitizer.sanitize(text, activeVoiceLanguage).take(4000)
         if (spoken.isBlank()) {
             if (ttsPending.get() <= 0) onAllDone() else ttsDoneCb = onAllDone
             return
@@ -212,8 +225,9 @@ actual object PlatformVoiceController {
     private fun formatSpoken(raw: String): String {
         val t = stripNonSpeechTranscriptArtifacts(raw).trim()
         if (t.isEmpty()) return t
+        if (containsCjk(t)) return t
         val cap = t.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-        return if (cap.last() in ".?!") cap else "$cap."
+        return if (cap.last() in ".?!。？！") cap else "$cap."
     }
 
     actual fun stopListening() {
@@ -240,6 +254,8 @@ actual object PlatformVoiceController {
         }
         if (!active) continuous?.stop()
     }
+
+    actual fun setPlaybackAudioFocusActive(active: Boolean, onAudioFocusLost: () -> Unit) {}
 
     actual fun startBargeInMonitor(
         requireWakeWord: Boolean,

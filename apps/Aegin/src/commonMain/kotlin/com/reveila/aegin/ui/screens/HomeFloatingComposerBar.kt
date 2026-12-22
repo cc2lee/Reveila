@@ -42,6 +42,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
@@ -86,6 +87,7 @@ internal fun HomeFloatingComposerBar(
 ) {
     val theme = LocalAeginColors.current
     val resolvedTheme = LocalAeginTheme.current
+    val strings = LocalAeginStrings.current
     var showAttachMenu by remember { mutableStateOf(false) }
 
     val hfState = handsFreeController?.state?.collectAsState()?.value
@@ -193,12 +195,12 @@ internal fun HomeFloatingComposerBar(
             placeholder = {
                 Text(
                     text = when {
-                        isHandsFreeActive -> "Speak or type your message…"
-                        isAutoMode -> "Ask Aegis (Auto)..."
-                        isLocalMode -> "Ask Aegis (On-Device)..."
-                        isClusterMode -> "Ask Aegis (Cluster)..."
+                        isHandsFreeActive -> strings.composerSpeakOrType
+                        isAutoMode -> strings.composerAskAuto
+                        isLocalMode -> strings.composerAskOnDevice
+                        isClusterMode -> strings.composerAskCluster
                         isCloudMode -> "Ask Aegis ($cloudProviderName)..."
-                        else -> "Configure AI Model in Studio..."
+                        else -> strings.composerConfigureModel
                     },
                     color = theme.subText,
                     fontSize = 14.sp,
@@ -293,13 +295,13 @@ internal fun HomeFloatingComposerBar(
                                     )
                                     Column {
                                         Text(
-                                            text = "Attach File from Device",
+                                            text = strings.attachDeviceFileTitle,
                                             color = theme.text,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "Image, PDF, Audio, CSV, Docs…",
+                                            text = strings.attachDeviceFileSubtitle,
                                             color = theme.subText,
                                             fontSize = 11.sp
                                         )
@@ -325,13 +327,13 @@ internal fun HomeFloatingComposerBar(
                                     )
                                     Column {
                                         Text(
-                                            text = "Reference from Knowledge Vault",
+                                            text = strings.attachVaultRefTitle,
                                             color = theme.text,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "Pick existing Vault files or folders",
+                                            text = strings.attachVaultRefSubtitle,
                                             color = theme.subText,
                                             fontSize = 11.sp
                                         )

@@ -53,8 +53,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.bridge.SpaceThreadSummary
+import com.reveila.aegin.ui.i18n.AppLanguage
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
+import com.reveila.aegin.ui.i18n.VoiceLanguagePreference
+import com.reveila.aegin.ui.i18n.stringsFor
 import com.reveila.aegin.ui.mascot.AeginMascotController
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
+import com.reveila.aegin.voice.PlatformVoiceController
 import com.reveila.aegin.ui.screens.FirstRunSetupWizardScreen
 import com.reveila.aegin.ui.screens.HomeScreen
 import com.reveila.aegin.ui.screens.SecurityPortalModal
@@ -104,6 +110,8 @@ fun AeginApp(
     }
     var userChangedMode by remember { mutableStateOf(false) }
     var userChangedPreset by remember { mutableStateOf(false) }
+    var appLanguage by remember { mutableStateOf(AppLanguage.ENGLISH) }
+    var voiceLanguagePref by remember { mutableStateOf(VoiceLanguagePreference.MATCH_APP) }
     var currentRoute by remember { mutableStateOf(AeginRoute.HOME) }
     var previousRoute by remember { mutableStateOf(AeginRoute.HOME) }
     var settingsOpenedFromWizard by remember { mutableStateOf(false) }
@@ -125,6 +133,13 @@ fun AeginApp(
                 isDark = loaded.defaultIsDark
             }
         }
+    }
+
+    val effectiveVoiceLanguage = remember(appLanguage, voiceLanguagePref) {
+        voiceLanguagePref.resolve(appLanguage)
+    }
+    LaunchedEffect(effectiveVoiceLanguage) {
+        PlatformVoiceController.setVoiceLanguage(effectiveVoiceLanguage)
     }
 
     LaunchedEffect(isDark) {
@@ -152,6 +167,17 @@ fun AeginApp(
                 if (unlocked) {
                     isBiometricLocked = false
                 }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val savedAppLang = AeginBridge.getStorageItem("app_language")
+            if (savedAppLang != null) {
+                appLanguage = AppLanguage.fromCode(savedAppLang)
+            }
+            val savedVoicePref = AeginBridge.getStorageItem("voice_language_pref")
+            if (savedVoicePref != null) {
+                voiceLanguagePref = VoiceLanguagePreference.fromCode(savedVoicePref)
             }
         } catch (_: Exception) {
         }
@@ -256,12 +282,23 @@ fun AeginApp(
             .background(colors.bg)
     ) {
         val windowSizeClass = AeginWindowSizeClass.fromWidth(maxWidth)
+        val strings = remember(appLanguage) { stringsFor(appLanguage) }
+        val setAppLanguage: (AppLanguage) -> Unit = { lang ->
+            appLanguage = lang
+            runCatching { AeginBridge.setStorageItem("app_language", lang.code) }
+        }
+        val setVoiceLanguagePref: (VoiceLanguagePreference) -> Unit = { pref ->
+            voiceLanguagePref = pref
+            runCatching { AeginBridge.setStorageItem("voice_language_pref", pref.code) }
+        }
 
         CompositionLocalProvider(
             LocalAeginColors provides colors,
             LocalAeginTheme provides resolvedTheme,
             LocalAeginMascotController provides mascotController,
-            LocalAeginWindowSizeClass provides windowSizeClass
+            LocalAeginWindowSizeClass provides windowSizeClass,
+            LocalAppLanguage provides appLanguage,
+            LocalAeginStrings provides strings
         ) {
             MaterialTheme(
                 colorScheme = materialScheme,
@@ -323,6 +360,8 @@ fun AeginApp(
                     ) {
                         when (currentRoute) {
                             AeginRoute.SETUP_WIZARD -> FirstRunSetupWizardScreen(
+                                appLanguage = appLanguage,
+                                onSelectAppLanguage = setAppLanguage,
                                 onComplete = {
                                     settingsOpenedFromWizard = false
                                     currentRoute = AeginRoute.HOME
@@ -351,6 +390,11 @@ fun AeginApp(
                                 onToggleTheme = {
                                     userChangedMode = true
                                     isDark = !isDark
+                                },
+                                effectiveVoiceLanguage = effectiveVoiceLanguage,
+                                onToggleAppLanguage = {
+                                    val next = if (appLanguage == AppLanguage.ENGLISH) AppLanguage.CHINESE_SIMPLIFIED else AppLanguage.ENGLISH
+                                    setAppLanguage(next)
                                 },
                                 activeSpaceId = activeSpaceId,
                                 activeSpaceName = activeSpaceName,
@@ -413,7 +457,11 @@ fun AeginApp(
                                 onToggleDarkMode = { dark ->
                                     userChangedMode = true
                                     isDark = dark
-                                }
+                                },
+                                appLanguage = appLanguage,
+                                onSelectAppLanguage = setAppLanguage,
+                                voiceLanguagePref = voiceLanguagePref,
+                                onSelectVoiceLanguagePref = setVoiceLanguagePref
                             )
                             AeginRoute.SECURITY_MODAL -> SecurityPortalModal(
                                 onDismiss = { currentRoute = previousRoute }
@@ -424,7 +472,7 @@ fun AeginApp(
                 startupVaultNotice?.let { noticeText ->
                     AlertDialog(
                         onDismissRequest = { startupVaultNotice = null },
-                        title = { Text("Knowledge Vault") },
+                        title = { Text(strings.vaultDialogTitle) },
                         text = { Text(noticeText, fontSize = 13.sp, lineHeight = 18.sp) },
                         confirmButton = {
                             TextButton(
@@ -433,12 +481,12 @@ fun AeginApp(
                                     currentRoute = AeginRoute.SETTINGS
                                 }
                             ) {
-                                Text("Open Settings")
+                                Text(strings.openSettings)
                             }
                         },
                         dismissButton = {
                             TextButton(onClick = { startupVaultNotice = null }) {
-                                Text("OK")
+                                Text(strings.ok)
                             }
                         }
                     )
@@ -462,13 +510,13 @@ fun AeginApp(
                                 size = 40.dp
                             )
                             Text(
-                                text = "Aegin is Locked",
+                                text = strings.lockTitle,
                                 color = colors.text,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Authenticate with biometrics to access your chats and Reference Library.",
+                                text = strings.lockSubtitle,
                                 color = colors.subText,
                                 fontSize = 13.sp
                             )
@@ -480,7 +528,7 @@ fun AeginApp(
                                     }
                                 }
                             ) {
-                                Text("Unlock")
+                                Text(strings.lockUnlock)
                             }
                         }
                     }
@@ -503,16 +551,17 @@ private fun AeginAdaptiveNavSidebar(
     onToggleTheme: () -> Unit
 ) {
     val theme = LocalAeginColors.current
+    val strings = LocalAeginStrings.current
     val isExpanded = sizeClass.isExpanded
     val sidebarWidth = if (isExpanded) 232.dp else 76.dp
     val normalizedActiveSpace = remember(activeSpaceId) { AeginBridge.normalizeSpaceId(activeSpaceId) }
 
-    val primaryDestinations = remember {
+    val primaryDestinations = remember(strings) {
         listOf(
-            Triple(AeginRoute.HOME, "Assistant", AeginIconType.CHAT),
-            Triple(AeginRoute.SPACES, "Spaces", AeginIconType.SPACES),
-            Triple(AeginRoute.TASKS, "Tasks", AeginIconType.BOLT),
-            Triple(AeginRoute.SETTINGS, "Settings", AeginIconType.SETTINGS)
+            Triple(AeginRoute.HOME, strings.navAssistant, AeginIconType.CHAT),
+            Triple(AeginRoute.SPACES, strings.navSpaces, AeginIconType.SPACES),
+            Triple(AeginRoute.TASKS, strings.navTasks, AeginIconType.BOLT),
+            Triple(AeginRoute.SETTINGS, strings.navSettings, AeginIconType.SETTINGS)
         )
     }
 
@@ -540,7 +589,7 @@ private fun AeginAdaptiveNavSidebar(
                     maxLines = 1
                 )
                 Text(
-                    text = "Sovereign AI",
+                    text = strings.navSovereignAi,
                     color = theme.subText,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
@@ -633,7 +682,7 @@ private fun AeginAdaptiveNavSidebar(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Spaces",
+                text = strings.navSpaces,
                 color = theme.subText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
@@ -649,7 +698,7 @@ private fun AeginAdaptiveNavSidebar(
             ) {
                 val mainSelected = currentRoute == AeginRoute.HOME && normalizedActiveSpace == "main-space"
                 SidebarSpaceItem(
-                    name = "Assistant",
+                    name = strings.navAssistant,
                     isSelected = mainSelected,
                     onClick = { onSelectSpace("main-space", "Assistant") }
                 )
@@ -699,7 +748,7 @@ private fun AeginAdaptiveNavSidebar(
                     size = 15.dp
                 )
                 Text(
-                    text = "Privacy & Safety",
+                    text = strings.navPrivacyAndSafety,
                     color = if (currentRoute == AeginRoute.SECURITY_MODAL) theme.text else theme.subText,
                     fontSize = 12.sp,
                     fontWeight = if (currentRoute == AeginRoute.SECURITY_MODAL) FontWeight.Bold else FontWeight.SemiBold,
@@ -722,7 +771,7 @@ private fun AeginAdaptiveNavSidebar(
                     size = 15.dp
                 )
                 Text(
-                    text = if (isDark) "Light Mode" else "Dark Mode",
+                    text = if (isDark) strings.navLightMode else strings.navDarkMode,
                     color = theme.subText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

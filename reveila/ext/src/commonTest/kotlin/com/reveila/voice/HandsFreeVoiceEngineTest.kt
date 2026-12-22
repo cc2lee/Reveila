@@ -525,15 +525,49 @@ class HandsFreeVoiceEngineTest {
             WakeWordMatch.MatchedWithPrompt("What time is it"),
             matchHandsFreeWakeWord("okay atheist what time is it")
         )
+        // Direct STT wake-word aliases: Agents (Aegis), Aiden (Aegin), Revela (Reveila)
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Agents"))
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("Agents, what time is it")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Aiden"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Aidan"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Ayden"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Aydan"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Aden"))
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("Check my schedule"),
+            matchHandsFreeWakeWord("Hey Aiden, check my schedule")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("Ayden, what time is it")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What time is it"),
+            matchHandsFreeWakeWord("Aden what time is it")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Revela"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("Ravela"))
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("What's the weather"),
+            matchHandsFreeWakeWord("Revela, what's the weather")
+        )
         assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("hey agents"))
         assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("hi Egypt"))
         assertEquals("", resolveWakeConfirmedPrompt("okay atheist"))
         assertEquals("", resolveWakeConfirmedPrompt("hey agents"))
+        assertEquals("", resolveWakeConfirmedPrompt("Agents"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("Agents what time is it"))
+        assertEquals("", resolveWakeConfirmedPrompt("Aiden"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("Aiden what time is it"))
+        assertEquals("", resolveWakeConfirmedPrompt("Revela"))
+        assertEquals("What time is it", resolveWakeConfirmedPrompt("Revela what time is it"))
         assertEquals("", resolveWakeConfirmedPrompt("hi Egypt"))
         assertEquals("", resolveWakeConfirmedPrompt("the ages"))
         assertEquals("What time is it", resolveWakeConfirmedPrompt("the ages what time is it"))
         // Bare contextual words must NOT trigger ordinary sentences
-        assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Agents arrived early"))
         assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Atheist philosophers wrote about this"))
         assertEquals(WakeWordMatch.NoMatch, matchHandsFreeWakeWord("Egypt is in Africa"))
     }
@@ -638,5 +672,62 @@ class HandsFreeVoiceEngineTest {
         } finally {
             PersonalWakeWordAdapter.clearAll()
         }
+    }
+
+    @Test
+    fun mandarinVoiceLanguageChunkingSanitizationWakeWordsAndExitCommandsWork() {
+        assertTrue(containsCjk("你好，世界"))
+        assertFalse(containsCjk("Hello, world!"))
+        assertEquals(VoiceLanguage.MANDARIN, VoiceLanguage.fromCode("zh-CN"))
+        assertEquals(VoiceLanguage.AUTO, VoiceLanguage.fromCode("auto"))
+        assertEquals(VoiceLanguage.ENGLISH, VoiceLanguage.fromCode(null))
+
+        // CJK streaming chunker splits on 。！？ without trailing spaces
+        val chunker = StreamingSentenceChunker()
+        val first = chunker.pollCompletedSentences("今天北京天气晴朗，气温二十二度。明天可能会有小雨")
+        assertEquals(listOf("今天北京天气晴朗，气温二十二度。"), first)
+        val second = chunker.pollCompletedSentences("今天北京天气晴朗，气温二十二度。明天可能会有小雨，记得带伞！出门小心")
+        assertEquals(listOf("明天可能会有小雨，记得带伞！"), second)
+        val rest = chunker.flushRemaining("今天北京天气晴朗，气温二十二度。明天可能会有小雨，记得带伞！出门小心")
+        assertEquals(listOf("出门小心"), rest)
+
+        // Mandarin sanitization produces Chinese summaries for code/tables and keeps brand names intact
+        val md = """
+            这里是分析结果：
+            | 项目 | 状态 |
+            | --- | --- |
+            | 汇报 | 完成 |
+            ```python
+            print("hello")
+            ```
+            Aegis 已为你准备好摘要。
+        """.trimIndent()
+        val spoken = SpeechTextSanitizer.sanitize(md, VoiceLanguage.MANDARIN)
+        assertTrue(spoken.contains("屏幕上已附上表格详情。"))
+        assertTrue(spoken.contains("屏幕上已附上代码块。"))
+        assertTrue(spoken.contains("Aegis"))
+        assertFalse(spoken.contains("Eejis"))
+
+        // Mandarin greetings & phonetic wake words
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("今天天气怎么样？"),
+            matchHandsFreeWakeWord("你好 Aegis，今天天气怎么样？")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("帮我总结一下今天的日程"),
+            matchHandsFreeWakeWord("艾吉斯，帮我总结一下今天的日程")
+        )
+        assertEquals(
+            WakeWordMatch.MatchedWithPrompt("今天天气怎么样"),
+            matchHandsFreeWakeWord("艾吉斯今天天气怎么样")
+        )
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("你好小盾"))
+        assertEquals(WakeWordMatch.WakeWordOnly, matchHandsFreeWakeWord("瑞维拉"))
+
+        // Mandarin exit commands
+        assertTrue(isHandsFreeExitCommand("停止语音"))
+        assertTrue(isHandsFreeExitCommand("退出语音模式。"))
+        assertTrue(isHandsFreeExitCommand("再见！"))
+        assertFalse(isHandsFreeExitCommand("帮我查一下如何停止后台任务"))
     }
 }

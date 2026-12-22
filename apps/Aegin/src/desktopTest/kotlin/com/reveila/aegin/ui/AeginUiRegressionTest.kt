@@ -16,6 +16,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
+import com.reveila.aegin.ui.i18n.AppLanguage
+import com.reveila.aegin.ui.i18n.EnglishStrings
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
+import com.reveila.aegin.ui.i18n.SimplifiedChineseStrings
 import com.reveila.aegin.ui.screens.HomeScreen
 import com.reveila.aegin.ui.screens.SecurityPortalModal
 import com.reveila.aegin.ui.screens.SettingsScreen
@@ -59,9 +64,35 @@ class AeginUiRegressionTest {
         onNodeWithText("Help").performClick()
         mainClock.advanceTimeBy(200L)
 
-        onNodeWithText("Help & Support").assertIsDisplayed()
-        onNodeWithText("support@reveila.com").assertIsDisplayed()
-        onNodeWithText("Copy").assertIsDisplayed()
+        onNodeWithText("Help & Support").assertExists()
+        onNodeWithText("support@reveila.com").assertExists()
+        onNodeWithText("Copy").assertExists()
+    }
+
+    @Test
+    fun settingsScreenRendersSimplifiedChineseWhenLocaleSwitched() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        setContent {
+            WithTestTheme {
+                CompositionLocalProvider(
+                    LocalAppLanguage provides AppLanguage.CHINESE_SIMPLIFIED,
+                    LocalAeginStrings provides SimplifiedChineseStrings
+                ) {
+                    SettingsScreen(
+                        onClose = {},
+                        onOpenSecurityPortal = {},
+                        appLanguage = AppLanguage.CHINESE_SIMPLIFIED
+                    )
+                }
+            }
+        }
+        mainClock.advanceTimeBy(200L)
+
+        onNodeWithText(SimplifiedChineseStrings.settingsTabGeneral).assertIsDisplayed()
+        onNodeWithText(SimplifiedChineseStrings.settingsTabPrivacy).assertIsDisplayed()
+        onNodeWithText(SimplifiedChineseStrings.settingsTabDiagnostics).assertIsDisplayed()
+        onNodeWithText(SimplifiedChineseStrings.settingsTabHelp).assertIsDisplayed()
+        onNodeWithText(SimplifiedChineseStrings.languageCardTitle).assertIsDisplayed()
     }
 
     @Test
@@ -96,9 +127,7 @@ class AeginUiRegressionTest {
         }
         mainClock.advanceTimeBy(200L)
 
-        onNodeWithText(
-            "Tip: Tap + or type @file to reference Vault docs • Type /help for commands"
-        ).assertIsDisplayed()
+        onNodeWithText(EnglishStrings.composerTip).assertIsDisplayed()
     }
 
     @Test

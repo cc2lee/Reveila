@@ -39,6 +39,11 @@ expect object PlatformVoiceController {
     fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit = {})
 
     /**
+     * Enables/disables lightweight playback-only audio focus for per-message read-aloud.
+     */
+    fun setPlaybackAudioFocusActive(active: Boolean, onAudioFocusLost: () -> Unit = {})
+
+    /**
      * Starts a low-overhead full-duplex barge-in monitor backed by hardware Acoustic Echo Cancellation
      * while TTS is speaking. Invokes [onBargeInDetected] once sustained user speech is detected
      * (after cleanly releasing the monitor's audio capture handle).
@@ -67,6 +72,7 @@ expect object PlatformVoiceController {
     val isHeadsetConnected: Boolean
     fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?)
     fun playVoiceCue(cue: com.reveila.voice.VoiceCue)
+    fun setVoiceLanguage(language: com.reveila.voice.VoiceLanguage)
 
     /** Records a short spoken sample and adapts KWS + STT to the user's own accent/pronunciation on-device. */
     fun trainWakeWordPronunciation(

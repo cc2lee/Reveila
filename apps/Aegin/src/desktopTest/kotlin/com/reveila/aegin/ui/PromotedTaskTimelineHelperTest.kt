@@ -250,4 +250,22 @@ class PromotedTaskTimelineHelperTest {
         assertEquals("Here is the clean answer for the user.", display)
         assertEquals(null, full)
     }
+
+    @Test
+    fun mergePreservesLocalEmptyVaultNoticeMessagesAcrossDbHistorySync() {
+        val hydratedFromDb = listOf(
+            ChatMessage(id = "db-u1", sender = "user", text = "hello"),
+            ChatMessage(id = "db-a1", sender = "agent", text = "Hi there!")
+        )
+        val previous = hydratedFromDb + listOf(
+            ChatMessage(id = "local-notice-vault-user-1000", sender = "user", text = "Summarize my Knowledge Vault."),
+            ChatMessage(id = "local-notice-vault-agent-1001", sender = "agent", text = "Your Knowledge Vault is currently empty.")
+        )
+
+        val merged = mergeHydratedMessagesPreservingEphemeral(hydratedFromDb, previous)
+
+        assertEquals(4, merged.size)
+        assertEquals("local-notice-vault-user-1000", merged[2].id)
+        assertEquals("local-notice-vault-agent-1001", merged[3].id)
+    }
 }

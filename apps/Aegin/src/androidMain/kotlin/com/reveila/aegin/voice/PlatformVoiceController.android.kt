@@ -56,6 +56,15 @@ actual object PlatformVoiceController {
     private var audioFocusListener: AudioManager.OnAudioFocusChangeListener? = null
     private var onAudioFocusLostCb: (() -> Unit)? = null
     private var pendingTransientFocusLossRunnable: Runnable? = null
+    private var pendingTransientCallCheckRunnable: Runnable? = null
+
+    private var playbackFocusRequestObj: AudioFocusRequest? = null
+    private var playbackFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var onPlaybackFocusLostCb: (() -> Unit)? = null
+    private var pendingPlaybackTransientLossRunnable: Runnable? = null
+    private var pendingPlaybackCallCheckRunnable: Runnable? = null
+
+    private var modeChangedListenerObj: Any? = null
 
     private var recognizer: SpeechRecognizer? = null
     private val osRecognizerActive = AtomicBoolean(false)
@@ -106,6 +115,32 @@ actual object PlatformVoiceController {
     @Volatile private var bargeInHandoff: Pair<FloatArray, Long>? = null
 
     @Volatile private var neuralVadOn = false
+    @Volatile private var activeVoiceLanguage: VoiceLanguage = VoiceLanguage.ENGLISH
+    @Volatile private var lastAppliedTtsLocale: Locale? = null
+
+    actual fun setVoiceLanguage(language: VoiceLanguage) {
+        activeVoiceLanguage = language
+    }
+
+    private fun resolveSttLanguageTag(): String =
+        activeVoiceLanguage.bcp47Tag.ifBlank { Locale.getDefault().toLanguageTag() }
+
+    private fun applyTtsLanguageForText(engine: TextToSpeech, text: String) {
+        val targetLocale = when {
+            containsCjk(text) -> Locale.SIMPLIFIED_CHINESE
+            activeVoiceLanguage == VoiceLanguage.MANDARIN -> Locale.SIMPLIFIED_CHINESE
+            activeVoiceLanguage == VoiceLanguage.ENGLISH -> Locale.US
+            else -> Locale.getDefault()
+        }
+        if (lastAppliedTtsLocale == targetLocale) return
+        val status = runCatching { engine.setLanguage(targetLocale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (status != TextToSpeech.LANG_MISSING_DATA && status != TextToSpeech.LANG_NOT_SUPPORTED) {
+            lastAppliedTtsLocale = targetLocale
+        } else if (targetLocale != Locale.US) {
+            runCatching { engine.setLanguage(Locale.US) }
+            lastAppliedTtsLocale = Locale.US
+        }
+    }
 
     private fun continuousEngine(ctx: Context): ContinuousVoiceCapture =
         continuousCapture ?: ContinuousVoiceCapture(
@@ -120,6 +155,7 @@ actual object PlatformVoiceController {
             voiceCommMode = { voiceCommModeActive },
             softwareAecEnabled = { useSoftwareAec(ctx) },
             bluetoothAudio = { isBluetoothAudioOutput(ctx) },
+            voiceLanguageProvider = { activeVoiceLanguage },
             onSilentMic = {
                 // Safety net: never stay deaf. Leave call mode and reopen the mic with the normal source.
                 uiHandler.post {
@@ -680,7 +716,9 @@ actual object PlatformVoiceController {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                val sttLangTag = resolveSttLanguageTag()
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, sttLangTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, sttLangTag)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(com.reveila.voice.VoiceVocabulary.biasingTerms))
                 }
@@ -766,6 +804,7 @@ actual object PlatformVoiceController {
                         val (ok, textOrErr) = WhisperJniBridge.transcribePcm(
                             context = ctx,
                             samples = combined,
+                            language = activeVoiceLanguage,
                             onStatus = { status ->
                                 uiHandler.post {
                                     if (listeningSessionSeq.get() == sessionId) statusCb?.invoke(status)
@@ -1161,6 +1200,55 @@ actual object PlatformVoiceController {
         Log.i("AeginVoice", "Hands-free audio: normal mode")
     }
 
+    private fun isExternalCallAudioActive(am: AudioManager): Boolean {
+        val mode = runCatching { am.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        if (mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_IN_CALL ||
+            (!voiceCommModeActive && mode == AudioManager.MODE_IN_COMMUNICATION) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mode == AudioManager.MODE_CALL_SCREENING)
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val hasCallPlayback = runCatching {
+                am.activePlaybackConfigurations.any { cfg ->
+                    val u = cfg.audioAttributes.usage
+                    u == AudioAttributes.USAGE_NOTIFICATION_RINGTONE ||
+                        u == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                        u == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+                }
+            }.getOrDefault(false)
+            if (hasCallPlayback) return true
+        }
+        return false
+    }
+
+    private fun syncCallModeListener(am: AudioManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val needed = onAudioFocusLostCb != null || onPlaybackFocusLostCb != null
+        val existing = modeChangedListenerObj as? AudioManager.OnModeChangedListener
+        if (needed && existing == null) {
+            val listener = AudioManager.OnModeChangedListener { mode ->
+                val isCallMode = mode == AudioManager.MODE_RINGTONE ||
+                    mode == AudioManager.MODE_IN_CALL ||
+                    mode == AudioManager.MODE_CALL_SCREENING ||
+                    (!voiceCommModeActive && mode == AudioManager.MODE_IN_COMMUNICATION)
+                if (isCallMode) {
+                    Log.i("AeginVoice", "Audio mode changed to call/ringtone (mode=$mode) — pausing active voice playback")
+                    uiHandler.post {
+                        onAudioFocusLostCb?.invoke()
+                        onPlaybackFocusLostCb?.invoke()
+                    }
+                }
+            }
+            modeChangedListenerObj = listener
+            runCatching { am.addOnModeChangedListener({ r -> uiHandler.post(r) }, listener) }
+        } else if (!needed && existing != null) {
+            runCatching { am.removeOnModeChangedListener(existing) }
+            modeChangedListenerObj = null
+        }
+    }
+
     actual fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit) {
         handsFreeSessionActive = active
         if (!active) {
@@ -1196,6 +1284,8 @@ actual object PlatformVoiceController {
                 onAudioFocusLostCb = onAudioFocusLost
                 pendingTransientFocusLossRunnable?.let { uiHandler.removeCallbacks(it) }
                 pendingTransientFocusLossRunnable = null
+                pendingTransientCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                pendingTransientCallCheckRunnable = null
                 lateinit var listener: AudioManager.OnAudioFocusChangeListener
                 listener = AudioManager.OnAudioFocusChangeListener { change ->
                     if (audioFocusListener !== listener) return@OnAudioFocusChangeListener
@@ -1203,35 +1293,58 @@ actual object PlatformVoiceController {
                         AudioManager.AUDIOFOCUS_GAIN -> {
                             pendingTransientFocusLossRunnable?.let { uiHandler.removeCallbacks(it) }
                             pendingTransientFocusLossRunnable = null
+                            pendingTransientCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingTransientCallCheckRunnable = null
                         }
                         AudioManager.AUDIOFOCUS_LOSS -> {
                             pendingTransientFocusLossRunnable?.let { uiHandler.removeCallbacks(it) }
                             pendingTransientFocusLossRunnable = null
+                            pendingTransientCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingTransientCallCheckRunnable = null
                             Log.i("AeginVoice", "Permanent AUDIOFOCUS_LOSS — pausing hands-free")
                             uiHandler.post { onAudioFocusLostCb?.invoke() }
                         }
                         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                            // Android's com.google.android.tts (which backs both SpeechRecognizer and TTS)
-                            // briefly grabs transient focus for ~10-150ms when starting/stopping speech.
-                            // Debounce by 1500ms and cancel if focus returns (AUDIOFOCUS_GAIN) or our own
-                            // recognizer/TTS is actively running, so real phone calls pause Hands-Free
-                            // while internal TTS/STT handoffs never falsely pause it.
+                            // Incoming cellular / VoIP calls set ringtone/call audio mode or playback usage:
+                            // pause immediately (even while Aegis is mid-sentence reading aloud) so we never talk over a call.
                             pendingTransientFocusLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingTransientCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                            if (isExternalCallAudioActive(am)) {
+                                Log.i("AeginVoice", "Incoming call/ringtone AUDIOFOCUS_LOSS_TRANSIENT — pausing hands-free immediately")
+                                uiHandler.post { onAudioFocusLostCb?.invoke() }
+                                return@OnAudioFocusChangeListener
+                            }
+                            // Re-check shortly in case the dialer updates AudioManager.mode right after taking focus.
+                            val callCheckTask = Runnable {
+                                pendingTransientCallCheckRunnable = null
+                                if (audioFocusListener === listener && isExternalCallAudioActive(am)) {
+                                    pendingTransientFocusLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                                    pendingTransientFocusLossRunnable = null
+                                    Log.i("AeginVoice", "Detected call/ringtone after AUDIOFOCUS_LOSS_TRANSIENT — pausing hands-free")
+                                    onAudioFocusLostCb?.invoke()
+                                }
+                            }
+                            pendingTransientCallCheckRunnable = callCheckTask
+                            uiHandler.postDelayed(callCheckTask, 300L)
+
+                            // Android's com.google.android.tts (which backs both SpeechRecognizer and TTS)
+                            // briefly grabs transient focus when starting/stopping speech. Debounce non-call
+                            // transient losses by 3500ms so brief chimes & internal TTS/STT handoffs never falsely pause.
                             val pauseTask = Runnable {
                                 pendingTransientFocusLossRunnable = null
                                 val ttsBusy = synchronized(ttsLock) {
                                     activeUtteranceIds.isNotEmpty() || pendingInitChunks.isNotEmpty() || pendingDispatchCount > 0
                                 }
-                                if (!osRecognizerActive.get() && !pcmRecordingActive.get() && !bargeInActive.get() && !ttsBusy) {
+                                if (isExternalCallAudioActive(am) ||
+                                    (!osRecognizerActive.get() && !pcmRecordingActive.get() && !bargeInActive.get() && !ttsBusy)
+                                ) {
                                     Log.i("AeginVoice", "Sustained AUDIOFOCUS_LOSS_TRANSIENT — pausing hands-free")
                                     onAudioFocusLostCb?.invoke()
                                 } else {
-                                    Log.i("AeginVoice", "Ignoring AUDIOFOCUS_LOSS_TRANSIENT while own STT/PCM/KWS/TTS active")
+                                    Log.i("AeginVoice", "Ignoring non-call AUDIOFOCUS_LOSS_TRANSIENT while own STT/PCM/KWS/TTS active")
                                 }
                             }
                             pendingTransientFocusLossRunnable = pauseTask
-                            // Debounce by 3500ms so brief notification chimes (~2-3s) and internal
-                            // Google TTS/STT focus handoffs never falsely pause Hands-Free.
                             uiHandler.postDelayed(pauseTask, 3500L)
                         }
                     }
@@ -1258,12 +1371,15 @@ actual object PlatformVoiceController {
                     )
                 }
                 enterVoiceCommMode(ctx, am)
+                syncCallModeListener(am)
             } else {
                 stopBargeInMonitor()
                 exitVoiceCommMode(am)
                 voiceCommModeDisabledForSession = false
                 pendingTransientFocusLossRunnable?.let { uiHandler.removeCallbacks(it) }
                 pendingTransientFocusLossRunnable = null
+                pendingTransientCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                pendingTransientCallCheckRunnable = null
                 onAudioFocusLostCb = null
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     audioFocusRequestObj?.let { am.abandonAudioFocusRequest(it) }
@@ -1273,6 +1389,122 @@ actual object PlatformVoiceController {
                     audioFocusListener?.let { am.abandonAudioFocus(it) }
                 }
                 audioFocusListener = null
+                syncCallModeListener(am)
+            }
+        }
+    }
+
+    actual fun setPlaybackAudioFocusActive(active: Boolean, onAudioFocusLost: () -> Unit) {
+        uiHandler.post {
+            val ctx = appCtx ?: return@post
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@post
+            if (active) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    playbackFocusRequestObj?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+                    playbackFocusRequestObj = null
+                } else {
+                    @Suppress("DEPRECATION")
+                    playbackFocusListener?.let { runCatching { am.abandonAudioFocus(it) } }
+                }
+                playbackFocusListener = null
+                pendingPlaybackTransientLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                pendingPlaybackTransientLossRunnable = null
+                pendingPlaybackCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                pendingPlaybackCallCheckRunnable = null
+
+                onPlaybackFocusLostCb = onAudioFocusLost
+                lateinit var listener: AudioManager.OnAudioFocusChangeListener
+                listener = AudioManager.OnAudioFocusChangeListener { change ->
+                    if (playbackFocusListener !== listener) return@OnAudioFocusChangeListener
+                    when (change) {
+                        AudioManager.AUDIOFOCUS_GAIN -> {
+                            pendingPlaybackTransientLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingPlaybackTransientLossRunnable = null
+                            pendingPlaybackCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingPlaybackCallCheckRunnable = null
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS -> {
+                            pendingPlaybackTransientLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingPlaybackTransientLossRunnable = null
+                            pendingPlaybackCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingPlaybackCallCheckRunnable = null
+                            Log.i("AeginVoice", "Permanent AUDIOFOCUS_LOSS — pausing message read-aloud")
+                            uiHandler.post { onPlaybackFocusLostCb?.invoke() }
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                            pendingPlaybackTransientLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                            pendingPlaybackCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                            if (isExternalCallAudioActive(am)) {
+                                Log.i("AeginVoice", "Incoming call/ringtone AUDIOFOCUS_LOSS_TRANSIENT — pausing message read-aloud")
+                                uiHandler.post { onPlaybackFocusLostCb?.invoke() }
+                                return@OnAudioFocusChangeListener
+                            }
+                            val callCheckTask = Runnable {
+                                pendingPlaybackCallCheckRunnable = null
+                                if (playbackFocusListener === listener && isExternalCallAudioActive(am)) {
+                                    pendingPlaybackTransientLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                                    pendingPlaybackTransientLossRunnable = null
+                                    Log.i("AeginVoice", "Detected call/ringtone after AUDIOFOCUS_LOSS_TRANSIENT — pausing message read-aloud")
+                                    onPlaybackFocusLostCb?.invoke()
+                                }
+                            }
+                            pendingPlaybackCallCheckRunnable = callCheckTask
+                            uiHandler.postDelayed(callCheckTask, 300L)
+
+                            val pauseTask = Runnable {
+                                pendingPlaybackTransientLossRunnable = null
+                                val ttsBusy = synchronized(ttsLock) {
+                                    activeUtteranceIds.isNotEmpty() || pendingInitChunks.isNotEmpty() || pendingDispatchCount > 0
+                                }
+                                if (isExternalCallAudioActive(am) || !ttsBusy) {
+                                    Log.i("AeginVoice", "Sustained AUDIOFOCUS_LOSS_TRANSIENT — pausing message read-aloud")
+                                    onPlaybackFocusLostCb?.invoke()
+                                } else {
+                                    Log.i("AeginVoice", "Ignoring non-call AUDIOFOCUS_LOSS_TRANSIENT while own TTS active")
+                                }
+                            }
+                            pendingPlaybackTransientLossRunnable = pauseTask
+                            uiHandler.postDelayed(pauseTask, 3500L)
+                        }
+                    }
+                }
+                playbackFocusListener = listener
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setOnAudioFocusChangeListener(listener)
+                        .build()
+                    playbackFocusRequestObj = req
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.requestAudioFocus(
+                        listener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    )
+                }
+                syncCallModeListener(am)
+            } else {
+                pendingPlaybackTransientLossRunnable?.let { uiHandler.removeCallbacks(it) }
+                pendingPlaybackTransientLossRunnable = null
+                pendingPlaybackCallCheckRunnable?.let { uiHandler.removeCallbacks(it) }
+                pendingPlaybackCallCheckRunnable = null
+                onPlaybackFocusLostCb = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    playbackFocusRequestObj?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+                    playbackFocusRequestObj = null
+                } else {
+                    @Suppress("DEPRECATION")
+                    playbackFocusListener?.let { runCatching { am.abandonAudioFocus(it) } }
+                }
+                playbackFocusListener = null
+                syncCallModeListener(am)
             }
         }
     }
@@ -1320,13 +1552,17 @@ actual object PlatformVoiceController {
                                 }
                                 kw.contains("aegis") ->
                                     spokenWindow.contains("aegis") || spokenWindow.contains("ayjis") ||
-                                        spokenWindow.contains("ee-jis") || spokenWindow.contains("ay-jis")
+                                        spokenWindow.contains("ee-jis") || spokenWindow.contains("ay-jis") ||
+                                        spokenWindow.contains("agents")
                                 kw.contains("aegin") ->
                                     spokenWindow.contains("aegin") || spokenWindow.contains("ayjin") ||
-                                        spokenWindow.contains("ay-jin")
+                                        spokenWindow.contains("ay-jin") || spokenWindow.contains("aiden") ||
+                                        spokenWindow.contains("aidan") || spokenWindow.contains("ayden") ||
+                                        spokenWindow.contains("aydan") || spokenWindow.contains("aden")
                                 kw.contains("reveila") ->
                                     spokenWindow.contains("reveila") || spokenWindow.contains("revayla") ||
-                                        spokenWindow.contains("reh-vay") || spokenWindow.contains("revela")
+                                        spokenWindow.contains("reh-vay") || spokenWindow.contains("revela") ||
+                                        spokenWindow.contains("ravela")
                                 else -> false
                             }
                         }
@@ -1675,6 +1911,7 @@ actual object PlatformVoiceController {
             utteranceTextById[uid] = cleaned
         }
         val ctx = appCtx
+        applyTtsLanguageForText(engine, cleaned)
         if (ctx != null && useSoftwareAec(ctx)) {
             if (flush) pcmPlayerFor(ctx).stopAll()
             if (!pcmPlayerFor(ctx).enqueue(engine, uid, cleaned.take(3500))) onUtteranceCompleted(uid)
@@ -1698,13 +1935,20 @@ actual object PlatformVoiceController {
     internal fun formatSpokenSentence(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return trimmed
+        if (containsCjk(trimmed)) {
+            return trimmed
+        }
         val capitalized = trimmed.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
         val lastChar = capitalized.last()
-        return if (lastChar == '.' || lastChar == '?' || lastChar == '!') capitalized else "$capitalized."
+        return if (lastChar == '.' || lastChar == '?' || lastChar == '!' || lastChar == '。' || lastChar == '？' || lastChar == '！') {
+            capitalized
+        } else {
+            "$capitalized."
+        }
     }
 
     private fun sanitizeForSpeech(raw: String): String {
-        return SpeechTextSanitizer.sanitize(raw)
+        return SpeechTextSanitizer.sanitize(raw, activeVoiceLanguage)
     }
 
     actual fun warmUpPersonalWakeWords() {

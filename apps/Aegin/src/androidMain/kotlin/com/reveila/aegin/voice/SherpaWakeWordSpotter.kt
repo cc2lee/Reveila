@@ -374,7 +374,6 @@ object SherpaWakeWordSpotter {
                         line.contains("E A CH") ||
                             line.contains("E G ES") ||
                             line.contains("E G Y") ||
-                            line.contains("A ID EN") ||
                             line.contains("I G AN")
                         )
                 }

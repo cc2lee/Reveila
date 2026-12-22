@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -124,9 +125,11 @@ import com.reveila.aegin.ui.components.CredentialVaultInputDialog
 import com.reveila.aegin.ui.components.VaultScopeSelectorDialog
 import com.reveila.aegin.ui.components.ActiveWorkflowChecklistBanner
 import com.reveila.aegin.ui.components.WaitingForUserBanner
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.mascot.AeginMascotMode
 import com.reveila.aegin.ui.mascot.AeginRobotDogMascot
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
+import com.reveila.voice.VoiceLanguage
 import com.reveila.aegin.ui.theme.AeginIconLabel
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginOrbAvatar
@@ -137,6 +140,7 @@ import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
 import com.reveila.aegin.ui.theme.LocalAeginTheme
 import com.reveila.voice.HandsFreePhase
 import com.reveila.voice.HandsFreeConversationController
+import com.reveila.voice.MessageReadAloudController
 import com.reveila.aegin.voice.AeginVoicePlatform
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -253,6 +257,8 @@ fun HomeScreen(
     onNavigateToTasks: (draftPrompt: String?) -> Unit = {},
     onOpenSecurityPortal: () -> Unit = {},
     onToggleTheme: () -> Unit,
+    effectiveVoiceLanguage: VoiceLanguage = VoiceLanguage.ENGLISH,
+    onToggleAppLanguage: () -> Unit = {},
     activeSpaceId: String = "main-space",
     activeSpaceName: String = "Assistant",
     onSelectSpace: (String, String) -> Unit = { _, _ -> },
@@ -262,6 +268,7 @@ fun HomeScreen(
     onConsumedSharedDraft: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
+    val strings = LocalAeginStrings.current
     // Plain UI state lives in one remembered holder (one remember slot instead of ~100) to keep HomeScreen under ART's JIT limit.
     val ui = remember { HomeScreenStateHolder() }
     val windowSizeClass = LocalAeginWindowSizeClass.current
@@ -343,11 +350,11 @@ fun HomeScreen(
     var isVoiceTranscribing by ui.isVoiceTranscribing
     var pendingAutoSendAfterVoice by ui.pendingAutoSendAfterVoice
     var voiceStatusBanner by ui.voiceStatusBanner
-    var speakingMessageId by ui.speakingMessageId
 
-    // Hands-Free conversation: logic lives in reveila/ext (package com.reveila.voice); HomeScreen only wires it up.
+    // Hands-Free conversation & per-message read-aloud: logic lives in reveila/ext (package com.reveila.voice).
     val hfBridge = remember { HomeHandsFreeBridge() }
     val handsFree = remember { HandsFreeConversationController(AeginVoicePlatform, hfBridge, scope) }
+    val messageReader = remember { MessageReadAloudController(AeginVoicePlatform) }
     // collectAsState makes the flow snapshot-observable; derivedStateOf limits HomeScreen recomposition to
     // active/inactive changes (captions & mic level are read only inside HandsFreePanel).
     val handsFreeStateRef = handsFree.state.collectAsState()
@@ -372,13 +379,22 @@ fun HomeScreen(
         } catch (_: Exception) {
         }
     }
+    LaunchedEffect(handsFree, effectiveVoiceLanguage) {
+        handsFree.setVoiceLanguage(effectiveVoiceLanguage)
+    }
     LaunchedEffect(handsFree) {
-        handsFree.state.map { it.phase == HandsFreePhase.LISTENING }.distinctUntilChanged().collect { listening ->
-            if (listening) speakingMessageId = null
-        }
+        handsFree.state
+            .map { it.phase == HandsFreePhase.LISTENING || it.phase == HandsFreePhase.SPEAKING }
+            .distinctUntilChanged()
+            .collect { activeVoiceAudio ->
+                if (activeVoiceAudio) messageReader.detach()
+            }
     }
     DisposableEffect(Unit) {
-        onDispose { handsFree.dispose() }
+        onDispose {
+            messageReader.stop()
+            handsFree.dispose()
+        }
     }
 
     var voiceRmsLevel by ui.voiceRmsLevel
@@ -400,6 +416,7 @@ fun HomeScreen(
         pendingAutoSendAfterVoice = false
         voiceRmsLevel = 0f
         voiceStatusBanner = null
+        messageReader.stop()
         scope.launch {
             val useSpecialistAudio = AeginBridge.hasAudioInputSpecialist()
             val mode = when {
@@ -1939,6 +1956,7 @@ fun HomeScreen(
             isVoiceTranscribing = false
             PlatformVoiceController.cancelListening()
         }
+        showSummarizeScopeDialog = false
         voiceStatusBanner = handsFree.start()
     }
 
@@ -1967,6 +1985,9 @@ fun HomeScreen(
     }
 
     fun openVaultScopeSelector(mode: String = "SUMMARIZE") {
+        if ((mode == "PIN" || mode == "SPACE_SHORTCUT") && (isHandsFreeActive || isVoiceListening || isVoiceTranscribing)) {
+            return
+        }
         vaultScopeDialogMode = mode
         showSummarizeScopeDialog = true
         refreshKnowledgeScopeList(forceRescan = false)
@@ -2026,17 +2047,21 @@ fun HomeScreen(
     }
 
     fun dispatchKnowledgeShortcut(shortcutLabel: String, shortcutPrompt: String) {
+        if (isHandsFreeActive || isVoiceListening || isVoiceTranscribing) return
         if (hasNoActiveModel) {
             dispatchPrompt(shortcutPrompt)
             return
         }
         scope.launch {
             refreshVaultSummary()
-            if (vaultStats.documentCount <= 0) {
+            val indexedDocs = runCatching { AeginBridge.listKnowledgeFiles() }.getOrDefault(emptyList())
+            val effectiveDocCount = minOf(vaultStats.documentCount, indexedDocs.size)
+            if (effectiveDocCount <= 0) {
                 val nowMs = Clock.System.now().toEpochMilliseconds()
+                voiceStatusBanner = "${strings.emptyVaultBannerPrefix} $vaultFolder ${strings.emptyVaultBannerSuffix}"
                 messages.add(
                     ChatMessage(
-                        id = nowMs.toString(),
+                        id = "local-notice-vault-user-$nowMs",
                         sender = "user",
                         text = shortcutPrompt,
                         modeBadge = "",
@@ -2044,22 +2069,23 @@ fun HomeScreen(
                         timestampMs = nowMs
                     )
                 )
-                    messages.add(
+                messages.add(
                     ChatMessage(
-                        id = (nowMs + 1).toString(),
+                        id = "local-notice-vault-agent-${nowMs + 1}",
                         sender = "agent",
-                        text = "No files are indexed in your Reference Library ($vaultFolder) yet, so \"$shortcutLabel\" has nothing to scan.\n\nAdd curated reference docs (.pdf, .docx, .txt, .md, .csv, .json) to that folder, choose a folder in Menu → Settings, or attach working files directly via + in this Space.",
-                        modeBadge = "Reference Library",
+                        text = strings.emptyVaultReplyFormat(vaultFolder, shortcutLabel),
+                        modeBadge = strings.vaultDialogTitle,
                         timestampLabel = formatChatTimestampLabel(nowMs + 1),
                         timestampMs = nowMs + 1
                     )
                 )
                 persistCurrentThreadMessages()
                 delay(50)
-                if (messages.isNotEmpty()) {
-                    listState.animateScrollToItem(messages.lastIndex)
+                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(messages.lastIndex)
+                if (lastIdx >= 0) {
+                    listState.animateScrollToItem(lastIdx)
                 }
-            } else if (pinnedVaultScopePaths.isEmpty() && vaultStats.documentCount > 3) {
+            } else if (pinnedVaultScopePaths.isEmpty() && effectiveDocCount > 3) {
                 // Prevent blindly swimming across the whole Reference Library:
                 // prompt the user to select bounded Working Docs / a subfolder for this Space.
                 pendingShortcutSpec = shortcutLabel to shortcutPrompt
@@ -3542,7 +3568,7 @@ fun HomeScreen(
                                     ) {
                                         AeginIconLabel(
                                             icon = if (copiedRecently) AeginIconType.CHECK else AeginIconType.COPY,
-                                            text = if (copiedRecently) "Copied" else "Copy",
+                                            text = if (copiedRecently) strings.copied else strings.copy,
                                             tint = if (copiedRecently) theme.success else theme.subText,
                                             iconSize = 12.dp,
                                             strokeWidth = 1.5.dp,
@@ -3552,50 +3578,21 @@ fun HomeScreen(
                                         )
                                     }
                                     if (PlatformVoiceController.isTtsSupported) {
-                                        val isThisSpeaking = speakingMessageId == msg.id
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(theme.inputBg)
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = if (isThisSpeaking) theme.cyan.copy(alpha = 0.7f) else theme.glassBorder,
-                                                    shape = CircleShape
-                                                )
-                                                .clickable {
-                                                    if (isThisSpeaking) {
-                                                        PlatformVoiceController.stopSpeaking()
-                                                        speakingMessageId = null
-                                                    } else {
-                                                        speakingMessageId = msg.id
-                                                        PlatformVoiceController.speak(msg.text) {
-                                                            if (speakingMessageId == msg.id) {
-                                                                speakingMessageId = null
-                                                            }
-                                                        }
-                                                    }
+                                        MessageReadAloudControls(
+                                            messageId = msg.id,
+                                            messageText = msg.text,
+                                            reader = messageReader,
+                                            onBeforeStartPlayback = {
+                                                when (handsFree.state.value.phase) {
+                                                    HandsFreePhase.SPEAKING -> handsFree.pauseReading()
+                                                    HandsFreePhase.LISTENING,
+                                                    HandsFreePhase.TRANSCRIBING,
+                                                    HandsFreePhase.THINKING -> handsFree.pause("Paused while reading message")
+                                                    else -> {}
                                                 }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            val listenTint = if (isThisSpeaking) theme.cyan else theme.subText
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                AeginVectorIcon(
-                                                    type = if (isThisSpeaking) AeginIconType.STOP else AeginIconType.SPEAKER,
-                                                    tint = listenTint,
-                                                    size = 12.dp,
-                                                    strokeWidth = 1.5.dp
-                                                )
-                                                Text(
-                                                    text = if (isThisSpeaking) "Stop" else "Listen",
-                                                    color = listenTint,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
+                                            },
+                                            theme = theme
+                                        )
                                     }
                                 }
                             }
@@ -3882,14 +3879,14 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "Auto",
+                                        text = strings.modeAuto,
                                         color = theme.text,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     if (isAutoReady) {
                                         Text(
-                                            text = "Recommended",
+                                            text = strings.modeRecommended,
                                             color = theme.success,
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.ExtraBold
@@ -3897,7 +3894,7 @@ fun HomeScreen(
                                     }
                                 }
                                 Text(
-                                    text = if (isAutoReady) "Picks private on-device or cloud automatically" else "No models configured yet",
+                                    text = if (isAutoReady) strings.modeAutoSubtitleReady else strings.modeNoModelsYet,
                                     color = theme.subText,
                                     fontSize = 10.sp,
                                     maxLines = 2,
@@ -3929,9 +3926,9 @@ fun HomeScreen(
                                 else -> theme.cyan
                             }
                             val locLabel = when {
-                                isLocalCfg -> "On-Device"
-                                isSelfHostedCfg -> "Self-Hosted"
-                                else -> "Cloud"
+                                isLocalCfg -> strings.modeOnDevice
+                                isSelfHostedCfg -> strings.modeSelfHosted
+                                else -> strings.modeCloud
                             }
                             Row(
                                 modifier = Modifier
@@ -4241,17 +4238,27 @@ fun HomeScreen(
                     SandwichMenuItem(
                         iconType = AeginIconType.SPARKLES,
                         accentColor = theme.cyan,
-                        title = "Reset AI Context",
-                        subtitle = "Start fresh without deleting history",
+                        title = strings.menuResetContextTitle,
+                        subtitle = strings.menuResetContextSubtitle,
                         onClick = {
                             resetActiveSpaceContext()
                         }
                     )
                     SandwichMenuItem(
+                        iconType = AeginIconType.GLOBE,
+                        accentColor = theme.primary,
+                        title = strings.menuLanguageTitle,
+                        subtitle = strings.menuLanguageSubtitle,
+                        onClick = {
+                            isMenuExpanded = false
+                            onToggleAppLanguage()
+                        }
+                    )
+                    SandwichMenuItem(
                         iconType = AeginIconType.SPACES,
                         accentColor = theme.cyan,
-                        title = "Spaces",
-                        subtitle = "All chat threads & templates",
+                        title = strings.navSpaces,
+                        subtitle = strings.menuSpacesSubtitle,
                         onClick = {
                             isMenuExpanded = false
                             onNavigateToSpaces()
@@ -4260,8 +4267,8 @@ fun HomeScreen(
                     SandwichMenuItem(
                         iconType = AeginIconType.BOLT,
                         accentColor = theme.primary,
-                        title = "Tasks",
-                        subtitle = "Scheduled automations & approvals",
+                        title = strings.navTasks,
+                        subtitle = strings.menuTasksSubtitle,
                         onClick = {
                             isMenuExpanded = false
                             onNavigateToTasks(null)
@@ -4270,8 +4277,8 @@ fun HomeScreen(
                     SandwichMenuItem(
                         iconType = AeginIconType.SETTINGS,
                         accentColor = theme.violet,
-                        title = "Settings",
-                        subtitle = "AI models & Knowledge Vault",
+                        title = strings.navSettings,
+                        subtitle = strings.menuSettingsSubtitle,
                         onClick = {
                             isMenuExpanded = false
                             onNavigateToSettings()
@@ -4280,8 +4287,8 @@ fun HomeScreen(
                     SandwichMenuItem(
                         iconType = AeginIconType.SHIELD,
                         accentColor = theme.success,
-                        title = "Privacy & Safety",
-                        subtitle = "On-device protection & activity",
+                        title = strings.navPrivacyAndSafety,
+                        subtitle = strings.menuPrivacySubtitle,
                         onClick = {
                             isMenuExpanded = false
                             onOpenSecurityPortal()
@@ -4544,20 +4551,23 @@ internal fun HomeQuickActionPillsBar(
 ) {
     val theme = LocalAeginColors.current
     val resolvedTheme = LocalAeginTheme.current
+    val strings = LocalAeginStrings.current
     val pillStyle = resolvedTheme.pillButton
-    val quickChips = remember {
+    val quickChips = remember(strings) {
         listOf(
-            QuickChipSpec("Summarize", "Summarize Files", AeginIconType.SPARKLES, "Summarize the key insights, main points, and decisions across my Knowledge Vault."),
-            QuickChipSpec("Analyze", "Analyze Folder", AeginIconType.THREAD, "Analyze relationships, cause-and-effect patterns, key drivers, and ranked breakdowns across my Knowledge Vault. Cite specific filenames, dates, and figures."),
-            QuickChipSpec("Actions", "Action Items", AeginIconType.BOLT, "Review my Knowledge Vault and list the most urgent action items, deadlines, and follow-ups."),
-            QuickChipSpec("Milestones", "Find Milestones", AeginIconType.CHECK, "Search my Knowledge Vault for project plans, roadmaps, due dates, and key milestones."),
-            QuickChipSpec("Privacy", "Privacy Check", AeginIconType.SHIELD, "Review my Knowledge Vault and flag any sensitive, personal, financial, or confidential details.")
+            QuickChipSpec(strings.chipSummarize, "Summarize Files", AeginIconType.SPARKLES, "Summarize the key insights, main points, and decisions across my Knowledge Vault."),
+            QuickChipSpec(strings.chipAnalyze, "Analyze Folder", AeginIconType.THREAD, "Analyze relationships, cause-and-effect patterns, key drivers, and ranked breakdowns across my Knowledge Vault. Cite specific filenames, dates, and figures."),
+            QuickChipSpec(strings.chipActions, "Action Items", AeginIconType.BOLT, "Review my Knowledge Vault and list the most urgent action items, deadlines, and follow-ups."),
+            QuickChipSpec(strings.chipMilestones, "Find Milestones", AeginIconType.CHECK, "Search my Knowledge Vault for project plans, roadmaps, due dates, and key milestones."),
+            QuickChipSpec(strings.chipPrivacy, "Privacy Check", AeginIconType.SHIELD, "Review my Knowledge Vault and flag any sensitive, personal, financial, or confidential details.")
         )
     }
     val hasPinnedScope = pinnedFolderCount > 0
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (pillsEnabled) 1f else 0.45f),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

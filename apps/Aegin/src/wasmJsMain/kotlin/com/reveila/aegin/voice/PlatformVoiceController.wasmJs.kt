@@ -29,6 +29,7 @@ actual object PlatformVoiceController {
     actual fun speakQueued(text: String, onAllDone: () -> Unit) { onAllDone() }
     actual fun stopSpeaking() {}
     actual fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit) {}
+    actual fun setPlaybackAudioFocusActive(active: Boolean, onAudioFocusLost: () -> Unit) {}
     actual fun startBargeInMonitor(
         requireWakeWord: Boolean,
         onBargeInDetected: () -> Unit,
@@ -51,6 +52,7 @@ actual object PlatformVoiceController {
     actual val isHeadsetConnected: Boolean = false
     actual fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) {}
     actual fun playVoiceCue(cue: com.reveila.voice.VoiceCue) {}
+    actual fun setVoiceLanguage(language: com.reveila.voice.VoiceLanguage) {}
     actual fun trainWakeWordPronunciation(
         targetLabel: String,
         onProgress: (String) -> Unit,

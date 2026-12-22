@@ -195,7 +195,6 @@ internal class HomeScreenStateHolder {
     val isVoiceTranscribing = mutableStateOf(false)
     val pendingAutoSendAfterVoice = mutableStateOf(false)
     val voiceStatusBanner = mutableStateOf<String?>(null)
-    val speakingMessageId = mutableStateOf<String?>(null)
     val voiceRmsLevel = mutableStateOf(0f)
     val showSummarizeScopeDialog = mutableStateOf(false)
     val showCredentialVaultDialog = mutableStateOf(false)

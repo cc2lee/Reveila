@@ -37,6 +37,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.bridge.KnowledgeFileItem
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
@@ -58,6 +59,7 @@ fun VaultScopeSelectorDialog(
     if (!visible) return
 
     val theme = LocalAeginColors.current
+    val strings = LocalAeginStrings.current
     val folders = remember(files) { AeginBridge.buildKnowledgeFolderSummaries(files) }
     var selectEntireVault by remember(visible, initialSelectedScopePaths) {
         mutableStateOf(initialSelectedScopePaths.isEmpty())
@@ -140,7 +142,7 @@ fun VaultScopeSelectorDialog(
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = if (isRefreshing) "Scanning..." else "↻ Re-scan",
+                            text = if (isRefreshing) strings.vaultScanning else strings.vaultRescan,
                             color = theme.cyan,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -181,13 +183,13 @@ fun VaultScopeSelectorDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "No files found in Knowledge Vault",
+                        text = strings.vaultEmptyTitle,
                         color = theme.text,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Add supported files (.pdf, .docx, .txt, .md, .log, .csv, .json, .xml, .yaml, .html) to '$vaultFolder' (or any subfolder inside it), then tap Re-scan or configure the folder in Settings.",
+                        text = strings.vaultEmptyHelp(vaultFolder),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -204,7 +206,7 @@ fun VaultScopeSelectorDialog(
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = "Open Settings → Knowledge Vault",
+                            text = strings.vaultOpenSettingsCta,
                             color = theme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -213,7 +215,7 @@ fun VaultScopeSelectorDialog(
                 }
             } else {
                 Text(
-                    text = "Select the entire folder or pick one or more subfolders / files to summarize:",
+                    text = strings.vaultSelectScopeHint,
                     color = theme.subText,
                     fontSize = 12.sp
                 )
@@ -227,8 +229,8 @@ fun VaultScopeSelectorDialog(
                 ) {
                     // Master option: Entire Knowledge Vault
                     ScopeCheckRow(
-                        title = "Entire Knowledge Vault",
-                        subtitle = "All ${files.size} ${if (files.size == 1) "file" else "files"} across root & subfolders",
+                        title = strings.vaultEntireVault,
+                        subtitle = "${files.size} ${if (files.size == 1) "file" else "files"}",
                         checked = selectEntireVault,
                         accentColor = theme.cyan,
                         onClick = {
@@ -239,7 +241,7 @@ fun VaultScopeSelectorDialog(
 
                     if (folders.isNotEmpty()) {
                         Text(
-                            text = "Folders",
+                            text = strings.vaultFoldersHeader,
                             color = theme.subText,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
@@ -266,7 +268,7 @@ fun VaultScopeSelectorDialog(
                     }
 
                     Text(
-                        text = "Individual Files",
+                        text = strings.vaultIndividualFilesHeader,
                         color = theme.subText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,
@@ -299,7 +301,7 @@ fun VaultScopeSelectorDialog(
             ) {
                 Text(
                     text = when {
-                        files.isEmpty() -> "No files indexed"
+                        files.isEmpty() -> strings.vaultNoFilesIndexed
                         selectEntireVault -> "Scope: All ${files.size} files"
                         matchedFileCount == 0 -> "Select a scope above"
                         else -> "Scope: $matchedFileCount of ${files.size} files"
@@ -321,7 +323,7 @@ fun VaultScopeSelectorDialog(
                             .clickable { onDismiss() }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Text("Cancel", color = theme.subText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(strings.cancel, color = theme.subText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     val canSummarize = !isRefreshing && files.isNotEmpty() && (selectEntireVault || matchedFileCount > 0)
                     Box(

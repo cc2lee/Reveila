@@ -30,32 +30,39 @@ object WhisperJniBridge {
     private external fun nativeLoadModel(modelPath: String): Boolean
     private external fun nativeIsLoaded(): Boolean
     private external fun nativeReleaseModel()
-    private external fun nativeTranscribePcm(samples: FloatArray, numThreads: Int, initialPrompt: String): String
+    private external fun nativeTranscribePcm(samples: FloatArray, numThreads: Int, initialPrompt: String, language: String): String
 
-    fun resolveModelFile(context: Context): File {
+    const val MULTILINGUAL_MODEL_FILENAME = "ggml-base.bin"
+    const val MULTILINGUAL_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+
+    fun resolveModelFile(context: Context, multilingual: Boolean = false): File {
         val dir = File(context.noBackupFilesDir, "models/whisper")
         if (!dir.exists()) dir.mkdirs()
-        return File(dir, DEFAULT_MODEL_FILENAME)
+        val fileName = if (multilingual) MULTILINGUAL_MODEL_FILENAME else DEFAULT_MODEL_FILENAME
+        return File(dir, fileName)
     }
 
-    fun isModelDownloaded(context: Context): Boolean {
-        val f = resolveModelFile(context)
+    fun isModelDownloaded(context: Context, multilingual: Boolean = false): Boolean {
+        val f = resolveModelFile(context, multilingual)
         return f.exists() && f.length() >= MIN_VALID_MODEL_BYTES
     }
 
     fun ensureModelReady(
         context: Context,
+        multilingual: Boolean = false,
         onStatus: (String) -> Unit = {}
     ): Pair<Boolean, String> {
         if (!isNativeAvailable) {
             return false to "Native whisper_jni library is not available in this build."
         }
-        val target = resolveModelFile(context)
-        if (!isModelDownloaded(context)) {
-            onStatus("Downloading offline Whisper model (~75 MB)...")
+        val target = resolveModelFile(context, multilingual)
+        val modelUrl = if (multilingual) MULTILINGUAL_MODEL_URL else DEFAULT_MODEL_URL
+        val sizeHint = if (multilingual) "~142 MB" else "~75 MB"
+        if (!isModelDownloaded(context, multilingual)) {
+            onStatus("Downloading offline Whisper model ($sizeHint)...")
             val partFile = File(target.parentFile, "${target.name}.part")
             try {
-                val conn = (URL(DEFAULT_MODEL_URL).openConnection() as HttpURLConnection).apply {
+                val conn = (URL(modelUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = true
                     connectTimeout = 15_000
@@ -102,11 +109,8 @@ object WhisperJniBridge {
             }
         }
 
-        if (!nativeIsLoaded()) {
-            onStatus("Loading offline Whisper model...")
-            if (!nativeLoadModel(target.absolutePath)) {
-                return false to "Failed to load Whisper model at ${target.name}."
-            }
+        if (!nativeLoadModel(target.absolutePath)) {
+            return false to "Failed to load Whisper model at ${target.name}."
         }
         return true to target.absolutePath
     }
@@ -114,9 +118,11 @@ object WhisperJniBridge {
     fun transcribePcm(
         context: Context,
         samples: FloatArray,
+        language: com.reveila.voice.VoiceLanguage = com.reveila.voice.VoiceLanguage.ENGLISH,
         onStatus: (String) -> Unit = {}
     ): Pair<Boolean, String> {
-        val (ready, msg) = ensureModelReady(context, onStatus)
+        val multilingual = language != com.reveila.voice.VoiceLanguage.ENGLISH
+        val (ready, msg) = ensureModelReady(context, multilingual = multilingual, onStatus = onStatus)
         if (!ready) return false to msg
         onStatus("Transcribing locally with whisper.cpp...")
 
@@ -151,7 +157,12 @@ object WhisperJniBridge {
         }
 
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-        val raw = nativeTranscribePcm(processed, threads, com.reveila.voice.VoiceVocabulary.WHISPER_INITIAL_PROMPT).trim()
+        val initialPrompt = if (language == com.reveila.voice.VoiceLanguage.MANDARIN) {
+            "你好，Aegis，Aegin，Reveila，普通话语音对话。"
+        } else {
+            com.reveila.voice.VoiceVocabulary.WHISPER_INITIAL_PROMPT
+        }
+        val raw = nativeTranscribePcm(processed, threads, initialPrompt, language.whisperCode).trim()
         Log.i("WhisperJni", "Transcribed ${samples.size} samples (${samples.size / 16000f}s) peak=$peak rms=$rms raw='$raw'")
         val cleaned = raw
             .replace(Regex("\\[BLANK_AUDIO]|\\(BLANK_AUDIO\\)", RegexOption.IGNORE_CASE), "")

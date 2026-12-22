@@ -38,6 +38,9 @@ object AeginVoicePlatform : VoicePlatform {
     override fun setHandsFreeActive(active: Boolean, onAudioFocusLost: () -> Unit) =
         PlatformVoiceController.setHandsFreeActive(active, onAudioFocusLost)
 
+    override fun setPlaybackAudioFocusActive(active: Boolean, onAudioFocusLost: () -> Unit) =
+        PlatformVoiceController.setPlaybackAudioFocusActive(active, onAudioFocusLost)
+
     override fun startBargeInMonitor(
         requireWakeWord: Boolean,
         onBargeInDetected: () -> Unit,
@@ -72,4 +75,5 @@ object AeginVoicePlatform : VoicePlatform {
         PlatformVoiceController.setHeadsetConnectionListener(listener)
 
     override fun playVoiceCue(cue: com.reveila.voice.VoiceCue) = PlatformVoiceController.playVoiceCue(cue)
+    override fun setVoiceLanguage(language: com.reveila.voice.VoiceLanguage) = PlatformVoiceController.setVoiceLanguage(language)
 }

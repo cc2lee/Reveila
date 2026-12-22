@@ -75,7 +75,8 @@ Java_com_reveila_aegin_voice_WhisperJniBridge_nativeTranscribePcm(
         jobject /* thiz */,
         jfloatArray jSamples,
         jint numThreads,
-        jstring jInitialPrompt) {
+        jstring jInitialPrompt,
+        jstring jLanguage) {
     if (!jSamples) return env->NewStringUTF("");
     jsize len = env->GetArrayLength(jSamples);
     if (len <= 0) return env->NewStringUTF("");
@@ -96,7 +97,15 @@ Java_com_reveila_aegin_voice_WhisperJniBridge_nativeTranscribePcm(
     wparams.print_timestamps = false;
     wparams.print_special    = false;
     wparams.translate        = false;
-    wparams.language         = "en";
+    std::string langStr = "en";
+    if (jLanguage != nullptr) {
+        const char * langChars = env->GetStringUTFChars(jLanguage, nullptr);
+        if (langChars != nullptr) {
+            if (langChars[0] != '\0') langStr = langChars;
+            env->ReleaseStringUTFChars(jLanguage, langChars);
+        }
+    }
+    wparams.language         = langStr.c_str();
     wparams.no_context       = true;
     wparams.single_segment   = false;
     wparams.suppress_blank   = true;

@@ -144,9 +144,11 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginColors
 import com.reveila.voice.HandsFreeConversationController
 import com.reveila.voice.HandsFreePhase
+import com.reveila.voice.MessageReadAloudController
 import com.reveila.voice.VoicePlatform
 
 /**
@@ -161,6 +163,7 @@ internal fun HandsFreeComposerHeader(
     theme: AeginColors
 ) {
     val hf by controller.state.collectAsState()
+    val strings = LocalAeginStrings.current
     val rmsLevel = controller.rmsLevel.collectAsState()
     val isWakeGated = hf.isWakeGated
     val isSpeaking = hf.isUserSpeaking
@@ -246,7 +249,7 @@ internal fun HandsFreeComposerHeader(
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = if (hf.audioCuesEnabled) "Chimes: On" else "Chimes: Off",
+                    text = if (hf.audioCuesEnabled) strings.chimesOn else strings.chimesOff,
                     color = if (hf.audioCuesEnabled) theme.success else theme.subText,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold
@@ -285,9 +288,14 @@ internal fun HandsFreeComposerHeader(
 
 /**
  * Inline contextual voice controls rendered inside [HomeFloatingComposerBar]'s bottom toolbar:
- * - While Aegis is reading / thinking / transcribing: "Speak" (stops reading and starts listening).
- * - While user is speaking (or has spoken text in the composer): "Pause" (keeps text) & "Clear" (starts over).
- * - While paused (user tapped Pause or interrupted by incoming call / OS audio): "Resume" (& "Clear" if text present).
+ * - Single alternating Pause / Resume toggle button in a fixed slot:
+ *   - While Aegis is reading aloud: "Pause" (pauses reading right where it is; flips to "Resume" to continue).
+ *   - While listening (waiting for wake word, open mic, or dictating): "Pause" (flips to "Resume").
+ *   - While paused (reading or listening, or interrupted by OS audio): "Resume".
+ * - "Speak": shown while waiting for wake word (so Bluetooth headset / car audio users always have both
+ *   wake-word detection and one-tap Speak in noisy environments), while Aegis is reading, reading-paused,
+ *   thinking, or transcribing, and when wake-word mode is paused with no draft text.
+ * - "Clear": shown while dictating or paused with draft text (when not paused mid-reading) to start over.
  */
 @Composable
 internal fun HandsFreeComposerControls(
@@ -296,93 +304,171 @@ internal fun HandsFreeComposerControls(
     theme: AeginColors
 ) {
     val hf by controller.state.collectAsState()
-    when (hf.phase) {
-        HandsFreePhase.SPEAKING, HandsFreePhase.THINKING, HandsFreePhase.TRANSCRIBING -> {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(theme.primary.copy(alpha = 0.20f))
-                    .border(1.dp, theme.primary.copy(alpha = 0.65f), CircleShape)
-                    .clickable { controller.interruptAndListen() }
-                    .padding(horizontal = 11.dp, vertical = 6.dp)
+    val strings = LocalAeginStrings.current
+    if (hf.phase == HandsFreePhase.INACTIVE) return
+
+    val isPaused = hf.phase == HandsFreePhase.PAUSED
+    val showPauseResume = isPaused ||
+        hf.phase == HandsFreePhase.SPEAKING ||
+        hf.phase == HandsFreePhase.LISTENING
+
+    if (showPauseResume) {
+        val toggleColor = if (isPaused) theme.success else theme.warning
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(toggleColor.copy(alpha = if (isPaused) 0.20f else 0.16f))
+                .border(1.dp, toggleColor.copy(alpha = if (isPaused) 0.60f else 0.50f), CircleShape)
+                .clickable { controller.togglePause() }
+                .padding(horizontal = if (isPaused) 11.dp else 10.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = if (isPaused) strings.resume else strings.pause,
+                color = toggleColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+
+    val showSpeak = hf.canTapSpeak || (isPaused && !hf.isReadingPaused && !hasDraftText && hf.wakeWordEnabled)
+    if (showSpeak) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(theme.primary.copy(alpha = 0.20f))
+                .border(1.dp, theme.primary.copy(alpha = 0.65f), CircleShape)
+                .clickable { controller.interruptAndListen() }
+                .padding(horizontal = 11.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = strings.speak,
+                color = theme.primary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    } else if (
+        (hf.phase == HandsFreePhase.LISTENING && (hf.isCapturingSpeech || hasDraftText)) ||
+        (isPaused && hasDraftText && !hf.isReadingPaused)
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(theme.danger.copy(alpha = 0.14f))
+                .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
+                .clickable { controller.clearCurrentSpeech() }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = strings.clear,
+                color = theme.danger,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+/**
+ * Leaf composable for the per-message read-aloud controls on assistant chat bubbles:
+ * - Idle: "Listen"
+ * - Active: single alternating "Pause" / "Resume" toggle button + "Stop"
+ */
+@Composable
+internal fun MessageReadAloudControls(
+    messageId: String,
+    messageText: String,
+    reader: MessageReadAloudController,
+    onBeforeStartPlayback: () -> Unit,
+    theme: AeginColors
+) {
+    val readState by reader.state.collectAsState()
+    val strings = LocalAeginStrings.current
+    val isThisActive = readState.messageId == messageId
+    val isThisPaused = isThisActive && readState.isPaused
+    val isThisSpeaking = isThisActive && !readState.isPaused
+
+    val primaryTint = when {
+        isThisSpeaking -> theme.warning
+        isThisPaused -> theme.success
+        else -> theme.subText
+    }
+    val primaryBorder = when {
+        isThisSpeaking -> theme.warning.copy(alpha = 0.65f)
+        isThisPaused -> theme.success.copy(alpha = 0.65f)
+        else -> theme.glassBorder
+    }
+    val primaryIcon = when {
+        isThisSpeaking -> AeginIconType.PAUSE
+        isThisPaused -> AeginIconType.PLAY
+        else -> AeginIconType.SPEAKER
+    }
+    val primaryLabel = when {
+        isThisSpeaking -> strings.pause
+        isThisPaused -> strings.resume
+        else -> strings.listen
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(theme.inputBg)
+            .border(width = 1.dp, color = primaryBorder, shape = CircleShape)
+            .clickable {
+                if (!isThisSpeaking) {
+                    onBeforeStartPlayback()
+                }
+                reader.togglePlayPause(messageId, messageText)
+            }
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            AeginVectorIcon(
+                type = primaryIcon,
+                tint = primaryTint,
+                size = 12.dp,
+                strokeWidth = 1.5.dp
+            )
+            Text(
+                text = primaryLabel,
+                color = primaryTint,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+
+    if (isThisActive) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(theme.inputBg)
+                .border(width = 1.dp, color = theme.glassBorder, shape = CircleShape)
+                .clickable { reader.stop() }
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                AeginVectorIcon(
+                    type = AeginIconType.STOP,
+                    tint = theme.subText,
+                    size = 12.dp,
+                    strokeWidth = 1.5.dp
+                )
                 Text(
-                    text = "Speak",
-                    color = theme.primary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    text = strings.stop,
+                    color = theme.subText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
-        HandsFreePhase.LISTENING -> {
-            if (hf.isCapturingSpeech || hasDraftText) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(theme.warning.copy(alpha = 0.16f))
-                        .border(1.dp, theme.warning.copy(alpha = 0.50f), CircleShape)
-                        .clickable { controller.pauseForEditing() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "Pause",
-                        color = theme.warning,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(theme.danger.copy(alpha = 0.14f))
-                        .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
-                        .clickable { controller.clearCurrentSpeech() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "Clear",
-                        color = theme.danger,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-        HandsFreePhase.PAUSED -> {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(theme.success.copy(alpha = 0.20f))
-                    .border(1.dp, theme.success.copy(alpha = 0.60f), CircleShape)
-                    .clickable { controller.resume() }
-                    .padding(horizontal = 11.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = "Resume",
-                    color = theme.success,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            if (hasDraftText) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(theme.danger.copy(alpha = 0.14f))
-                        .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
-                        .clickable { controller.clearCurrentSpeech() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "Clear",
-                        color = theme.danger,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-        HandsFreePhase.INACTIVE -> {}
     }
 }
 
@@ -398,6 +484,7 @@ private fun HandsFreeSilenceProgressBar(
     labelColor: Color
 ) {
     val progress by controller.silenceProgress.collectAsState()
+    val strings = LocalAeginStrings.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -421,7 +508,7 @@ private fun HandsFreeSilenceProgressBar(
             }
         }
         Text(
-            text = if (progress >= 0.2f) "Locking in…" else "Listening…",
+            text = if (progress >= 0.2f) strings.voiceLockingIn else strings.voiceListening,
             color = if (progress >= 0.2f) accent else labelColor,
             fontSize = 9.sp,
             fontWeight = if (progress >= 0.2f) FontWeight.Bold else FontWeight.Normal

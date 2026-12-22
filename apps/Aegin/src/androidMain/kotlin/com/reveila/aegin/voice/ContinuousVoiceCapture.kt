@@ -27,6 +27,7 @@ import com.reveila.voice.ContinuousListenMode
 import com.reveila.voice.ContinuousListeningListener
 import com.reveila.voice.OpenWakeWordStream
 import com.reveila.voice.UtteranceEndpointer
+import com.reveila.voice.VoiceLanguage
 import com.reveila.voice.WakeWordMatch
 import com.reveila.voice.matchHandsFreeWakeWord
 import com.reveila.voice.resolveWakeConfirmedPrompt
@@ -62,6 +63,8 @@ internal class ContinuousVoiceCapture(
     private val softwareAecEnabled: () -> Boolean = { false },
     /** True when audio routes over Bluetooth (car stereo / BT speaker / earbuds) where render latency is ~150-380 ms. */
     private val bluetoothAudio: () -> Boolean = { false },
+    /** Active STT/TTS language preference (English, Mandarin, or Auto). */
+    private val voiceLanguageProvider: () -> VoiceLanguage = { VoiceLanguage.ENGLISH },
     /** Called (capture thread) when the mic delivers pure digital silence for several seconds. */
     private val onSilentMic: () -> Unit = {}
 ) {
@@ -1273,8 +1276,9 @@ internal class ContinuousVoiceCapture(
                 uiHandler.post { onText(null) }
                 return
             }
+            val lang = voiceLanguageProvider()
             thread(name = "aegin-continuous-whisper", isDaemon = true) {
-                val (ok, text) = WhisperJniBridge.transcribePcm(ctx, pcm)
+                val (ok, text) = WhisperJniBridge.transcribePcm(ctx, pcm, language = lang)
                 uiHandler.post { onText(if (ok) text else "") }
             }
         }
@@ -1332,11 +1336,13 @@ internal class ContinuousVoiceCapture(
                         val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
                         recognizer = sr
                         sr.setRecognitionListener(listenerImpl)
+                        val sttLangTag = voiceLanguageProvider().bcp47Tag.ifBlank { Locale.getDefault().toLanguageTag() }
                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, sttLangTag)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, sttLangTag)
                             // Our own endpointer decides the end of speech; keep the recognizer from cutting early.
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L)
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
@@ -1578,11 +1584,13 @@ internal class ContinuousVoiceCapture(
                 val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
                 recognizer = sr
                 sr.setRecognitionListener(recListener)
+                val sttLangTag = voiceLanguageProvider().bcp47Tag.ifBlank { Locale.getDefault().toLanguageTag() }
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, sttLangTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, sttLangTag)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 15_000L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 12_000L)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1737,9 +1745,9 @@ internal class ContinuousVoiceCapture(
         val greetings = setOf("hey", "hi", "ok", "okay")
         val stopCommands = setOf("stop", "quiet", "silence", "halt")
         val listenCommands = setOf("listen", "lisa", "listening")
-        val unambiguousAegis = setOf("aegis", "egis", "eagis", "ajis", "ejis", "hiatus")
-        val unambiguousAegin = setOf("aegin", "aegean", "aegen", "agin", "agen", "eagin")
-        val unambiguousReveila = setOf("reveila", "ravila", "revela", "revila", "ravella", "revella", "reveala", "revealers", "revealer")
+        val unambiguousAegis = setOf("aegis", "egis", "eagis", "ajis", "ejis", "hiatus", "agents")
+        val unambiguousAegin = setOf("aegin", "aegean", "aegen", "agin", "agen", "eagin", "aiden", "aidan", "ayden", "aydan", "aden")
+        val unambiguousReveila = setOf("reveila", "ravila", "revela", "ravela", "revila", "ravella", "revella", "reveala", "revealers", "revealer")
         val fuzzyAegisNames = unambiguousAegis + setOf("ages", "age", "edges", "agent", "agents", "egypt", "each", "eaches", "eat", "eats", "haties", "atheist", "aegis's", "youtube")
         val fuzzyAeginNames = unambiguousAegin + setOf("aiden", "aiken", "hagen", "asian", "again", "agent", "agents", "bacon", "vegan", "eage")
         val fuzzyReveilaNames = unambiguousReveila + setOf("reveal", "rebel", "revel", "ravel", "ravilla", "villa")

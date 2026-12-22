@@ -52,6 +52,8 @@ import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.bridge.LlmProviderConfig
 import com.reveila.aegin.bridge.VaultFolderConfig
 import com.reveila.aegin.ui.components.VaultFolderPickerDialog
+import com.reveila.aegin.ui.i18n.AppLanguage
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.mascot.AeginMascotMode
 import com.reveila.aegin.ui.mascot.AeginMascotPhase
 import com.reveila.aegin.ui.mascot.AeginMascotState
@@ -69,11 +71,14 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun FirstRunSetupWizardScreen(
+    appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    onSelectAppLanguage: (AppLanguage) -> Unit = {},
     onComplete: () -> Unit,
     onOpenFullSettings: () -> Unit,
     onSkipForNow: () -> Unit
 ) {
     val theme = LocalAeginColors.current
+    val strings = LocalAeginStrings.current
     val scope = rememberCoroutineScope()
 
     var isChecking by remember { mutableStateOf(true) }
@@ -307,6 +312,45 @@ fun FirstRunSetupWizardScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Language Switcher right at the top of First-Run Onboarding
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(theme.card)
+                        .border(1.dp, theme.glassBorder, CircleShape)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AppLanguage.entries.forEach { lang ->
+                        val selected = appLanguage == lang
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (selected) theme.primary.copy(alpha = 0.22f) else Color.Transparent)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) theme.primary else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .clickable { onSelectAppLanguage(lang) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = lang.nativeLabel,
+                                color = if (selected) theme.primary else theme.subText,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
             // 1. Mascot & Welcome Header
             AeginRobotDogMascot(
                 state = AeginMascotState(
@@ -325,14 +369,14 @@ fun FirstRunSetupWizardScreen(
             )
 
             Text(
-                text = "Welcome to Aegin",
+                text = strings.wizardWelcomeTitle,
                 color = theme.text,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Before we start, let's verify two essentials so everything works smoothly without surprise popups.",
+                text = strings.wizardWelcomeSubtitle,
                 color = theme.subText,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
@@ -346,7 +390,7 @@ fun FirstRunSetupWizardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = theme.primary)
-                    Text("Checking vault and AI model readiness...", color = theme.subText, fontSize = 12.sp)
+                    Text(strings.wizardChecking, color = theme.subText, fontSize = 12.sp)
                 }
             }
 
@@ -379,14 +423,14 @@ fun FirstRunSetupWizardScreen(
                             size = 18.dp
                         )
                         Text(
-                            text = "1. Private Knowledge Vault",
+                            text = strings.wizardVaultTitle,
                             color = theme.text,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     SetupStatusPill(
-                        label = if (isVaultReady) "Ready ✓" else "Needs Folder",
+                        label = if (isVaultReady) strings.wizardReadyBadge else strings.wizardNeedsFolderBadge,
                         isReady = isVaultReady
                     )
                 }
@@ -403,12 +447,9 @@ fun FirstRunSetupWizardScreen(
                 }
 
                 val vaultHelpText = when {
-                    isVaultReady && vaultConfig.isAppPrivateStorage ->
-                        "Writable app-private vault is ready. You can import files anytime or choose another folder."
-                    isVaultReady ->
-                        "Verified writable vault folder for storing and indexing your local documents."
-                    else ->
-                        vaultConfig.statusNotice.ifBlank { "Please choose a writable folder for your Knowledge Vault." }
+                    isVaultReady && vaultConfig.isAppPrivateStorage -> strings.wizardVaultReadyPrivate
+                    isVaultReady -> strings.wizardVaultReadyVerified
+                    else -> vaultConfig.statusNotice.ifBlank { strings.wizardVaultChoosePrompt }
                 }
                 Text(
                     text = vaultHelpText,
@@ -435,7 +476,7 @@ fun FirstRunSetupWizardScreen(
                         onClick = { showVaultPicker = true }
                     ) {
                         Text(
-                            text = if (isUpdatingVault) "Updating..." else "Choose Folder",
+                            text = if (isUpdatingVault) strings.wizardUpdating else strings.wizardChooseFolder,
                             color = theme.primary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -473,21 +514,21 @@ fun FirstRunSetupWizardScreen(
                             size = 18.dp
                         )
                         Text(
-                            text = "2. AI Model Connection",
+                            text = strings.wizardModelTitle,
                             color = theme.text,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     SetupStatusPill(
-                        label = if (isModelReady) "Ready ✓" else "Required",
+                        label = if (isModelReady) strings.wizardReadyBadge else strings.wizardRequiredBadge,
                         isReady = isModelReady
                     )
                 }
 
                 if (isModelReady) {
                     Text(
-                        text = "$readyModelName ($readyModelType) is tested and ready to answer prompts.",
+                        text = "$readyModelName ($readyModelType) ${strings.wizardReadyBadge}",
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -497,12 +538,12 @@ fun FirstRunSetupWizardScreen(
                         horizontalArrangement = Arrangement.End
                     ) {
                         TextButton(onClick = onOpenFullSettings) {
-                            Text("Manage Models →", color = theme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(strings.wizardManageModels, color = theme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {
                     Text(
-                        text = "Connect a Cloud AI key below for instant setup, or open Settings to download an offline On-Device model / connect Ollama.",
+                        text = strings.wizardModelConnectHelp,
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -549,7 +590,7 @@ fun FirstRunSetupWizardScreen(
                             quickModelFeedback = null
                         },
                         label = { Text("$selectedQuickProvider API Key", fontSize = 12.sp) },
-                        placeholder = { Text("Paste API key...", fontSize = 12.sp) },
+                        placeholder = { Text(strings.wizardPasteApiKey, fontSize = 12.sp) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -580,14 +621,14 @@ fun FirstRunSetupWizardScreen(
                     ) {
                         TextButton(onClick = onOpenFullSettings) {
                             Text(
-                                text = "On-Device / Ollama →",
+                                text = strings.wizardOnDeviceOrOllama,
                                 color = theme.subText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         AeginPillButton(
-                            text = if (isTestingQuickModel) "Testing..." else "Save & Test",
+                            text = if (isTestingQuickModel) strings.wizardTesting else strings.wizardSaveAndTest,
                             onClick = { handleQuickCloudSaveAndTest() },
                             enabled = !isTestingQuickModel && quickApiKey.isNotBlank()
                         )
@@ -599,7 +640,7 @@ fun FirstRunSetupWizardScreen(
 
             // 4. Primary Continue CTA + Secondary Skip
             AeginPillButton(
-                text = "Save and Continue",
+                text = strings.wizardSaveAndContinue,
                 onClick = {
                     AeginBridge.setStorageItem("reveila_setup_completed", "true")
                     onComplete()
@@ -616,7 +657,7 @@ fun FirstRunSetupWizardScreen(
                     }
                 ) {
                     Text(
-                        text = "Skip for now (configure later in Settings)",
+                        text = strings.wizardSkipForNow,
                         color = theme.mutedText,
                         fontSize = 11.sp
                     )

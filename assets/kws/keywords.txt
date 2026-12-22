@@ -4,6 +4,10 @@
 ▁A GE N :2.0 #0.20 @Aegin
 ▁A G ON :2.0 #0.22 @Aegin
 ▁A ID EN :2.0 #0.22 @Aegin
+▁A ID AN :2.0 #0.22 @Aegin
+▁A Y D EN :2.0 #0.22 @Aegin
+▁A Y D AN :2.0 #0.22 @Aegin
+▁A D EN :2.0 #0.22 @Aegin
 ▁A I K EN :2.0 #0.20 @Aegin
 ▁A K EN :2.0 #0.20 @Aegin
 ▁A K IN :2.0 #0.20 @Aegin
@@ -30,6 +34,11 @@
 ▁HE Y ▁A G EN :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A GE N :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A G ON :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A ID EN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A ID AN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A Y D EN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A Y D AN :2.0 #0.18 @Hey_Aegin
+▁HE Y ▁A D EN :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A I K EN :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A G ENT :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁A G ING :2.0 #0.18 @Hey_Aegin
@@ -43,6 +52,11 @@
 ▁HE Y ▁A Y G IN :2.0 #0.18 @Hey_Aegin
 ▁HE Y ▁BA C ON :2.0 #0.18 @Hey_Aegin
 ▁O K ▁A G ENT :2.0 #0.18 @Hey_Aegin
+▁O K ▁A ID EN :2.0 #0.18 @Hey_Aegin
+▁O K ▁A ID AN :2.0 #0.18 @Hey_Aegin
+▁O K ▁A Y D EN :2.0 #0.18 @Hey_Aegin
+▁O K ▁A Y D AN :2.0 #0.18 @Hey_Aegin
+▁O K ▁A D EN :2.0 #0.18 @Hey_Aegin
 ▁O K ▁A G ING :2.0 #0.18 @Hey_Aegin
 ▁O K ▁A E GE AN :2.0 #0.18 @Hey_Aegin
 ▁O K ▁AS IAN :2.0 #0.18 @Hey_Aegin
@@ -59,6 +73,7 @@
 ▁RU VI LA :2.0 #0.20 @Reveila
 ▁RE VE AL ER :2.0 #0.22 @Reveila
 ▁HE Y ▁RE VE I LA :2.0 #0.18 @Hey_Reveila
+▁HE Y ▁RE VE LA :2.0 #0.18 @Hey_Reveila
 ▁HE Y ▁RE VE AL A :2.0 #0.18 @Hey_Reveila
 ▁HE Y ▁RE VE L :2.0 #0.18 @Hey_Reveila
 ▁HE Y ▁RA VE L :2.0 #0.18 @Hey_Reveila
@@ -68,6 +83,7 @@
 ▁HE Y ▁RE VE AL ER :2.0 #0.18 @Hey_Reveila
 ▁HE Y ▁RA V A IL A :2.0 #0.18 @Hey_Reveila
 ▁O K ▁RE VE I LA :2.0 #0.18 @Hey_Reveila
+▁O K ▁RE VE LA :2.0 #0.18 @Hey_Reveila
 ▁O K ▁RE VE AL A :2.0 #0.18 @Hey_Reveila
 ▁O K ▁RA VE LA :2.0 #0.18 @Hey_Reveila
 ▁A E G IS :2.0 #0.20 @Aegis
@@ -90,6 +106,7 @@
 ▁A J US :2.0 #0.20 @Aegis
 ▁E IG IS :2.0 #0.20 @Aegis
 ▁A IG IS :2.0 #0.20 @Aegis
+▁A G ENT S :2.0 #0.20 @Aegis
 ▁HE Y ▁A E G IS :2.0 #0.18 @Hey_Aegis
 ▁HE Y ▁E G IS :2.0 #0.18 @Hey_Aegis
 ▁HE Y ▁E A G IS :2.0 #0.18 @Hey_Aegis
@@ -116,17 +133,31 @@
 ▁O K ▁A E G IS :2.0 #0.18 @Hey_Aegis
 ▁O K ▁E G IS :2.0 #0.18 @Hey_Aegis
 ▁O K ▁A GE S :2.0 #0.18 @Hey_Aegis
+▁O K ▁A G ENT S :2.0 #0.18 @Hey_Aegis
 ▁OKAY ▁A G IN :2.0 #0.18 @Hey_Aegin
 ▁OKAY ▁A G EN :2.0 #0.18 @Hey_Aegin
 ▁OKAY ▁A G ENT :2.0 #0.18 @Hey_Aegin
+▁OKAY ▁A ID EN :2.0 #0.18 @Hey_Aegin
+▁OKAY ▁A ID AN :2.0 #0.18 @Hey_Aegin
+▁OKAY ▁A Y D EN :2.0 #0.18 @Hey_Aegin
+▁OKAY ▁A Y D AN :2.0 #0.18 @Hey_Aegin
+▁OKAY ▁A D EN :2.0 #0.18 @Hey_Aegin
 ▁OKAY ▁A E G IN :2.0 #0.18 @Hey_Aegin
 ▁HI ▁A G IN :2.0 #0.18 @Hey_Aegin
 ▁HI ▁A E G IN :2.0 #0.18 @Hey_Aegin
 ▁HI ▁A G ENT :2.0 #0.18 @Hey_Aegin
+▁HI ▁A ID EN :2.0 #0.18 @Hey_Aegin
+▁HI ▁A ID AN :2.0 #0.18 @Hey_Aegin
+▁HI ▁A Y D EN :2.0 #0.18 @Hey_Aegin
+▁HI ▁A Y D AN :2.0 #0.18 @Hey_Aegin
+▁HI ▁A D EN :2.0 #0.18 @Hey_Aegin
 ▁OKAY ▁RE VE I LA :2.0 #0.18 @Hey_Reveila
+▁OKAY ▁RE VE LA :2.0 #0.18 @Hey_Reveila
 ▁OKAY ▁RE VE AL A :2.0 #0.18 @Hey_Reveila
 ▁OKAY ▁RA VE LA :2.0 #0.18 @Hey_Reveila
 ▁HI ▁RE VE I LA :2.0 #0.18 @Hey_Reveila
+▁HI ▁RE VE LA :2.0 #0.18 @Hey_Reveila
+▁HI ▁RA VE LA :2.0 #0.18 @Hey_Reveila
 ▁HI ▁RE VE AL A :2.0 #0.18 @Hey_Reveila
 ▁HE Y ▁A G ENT S :2.0 #0.18 @Hey_Aegis
 ▁HE Y ▁E G Y P T :2.0 #0.18 @Hey_Aegis
@@ -139,6 +170,7 @@
 ▁HI ▁A E G IS :2.0 #0.18 @Hey_Aegis
 ▁HI ▁E G IS :2.0 #0.18 @Hey_Aegis
 ▁HI ▁A GE S :2.0 #0.18 @Hey_Aegis
+▁HI ▁A G ENT S :2.0 #0.18 @Hey_Aegis
 ▁HI ▁E G Y P T :2.0 #0.18 @Hey_Aegis
 ▁HI ▁E G Y S :2.0 #0.18 @Hey_Aegis
 ▁A E G IS ▁LI S T EN :2.0 #0.18 @Aegis_Listen
@@ -149,6 +181,7 @@
 ▁E J IS ▁LI S T EN :2.0 #0.18 @Aegis_Listen
 ▁A J IS ▁LI S T EN :2.0 #0.18 @Aegis_Listen
 ▁A G IS ▁LI S T EN :2.0 #0.18 @Aegis_Listen
+▁A G ENT S ▁LI S T EN :2.0 #0.18 @Aegis_Listen
 ▁A E G IS ▁LI S TE N :2.0 #0.18 @Aegis_Listen
 ▁E G IS ▁LI S TE N :2.0 #0.18 @Aegis_Listen
 ▁A GE S ▁LI S TE N :2.0 #0.18 @Aegis_Listen
@@ -160,6 +193,7 @@
 ▁A G IN ▁LI S T EN :2.0 #0.18 @Aegin_Listen
 ▁A G EN ▁LI S T EN :2.0 #0.18 @Aegin_Listen
 ▁A G ENT ▁LI S T EN :2.0 #0.18 @Aegin_Listen
+▁A ID EN ▁LI S T EN :2.0 #0.18 @Aegin_Listen
 ▁A E G IS ▁ST O P :2.0 #0.18 @Aegis_Stop
 ▁E G IS ▁ST O P :2.0 #0.18 @Aegis_Stop
 ▁E A G IS ▁ST O P :2.0 #0.18 @Aegis_Stop
@@ -168,6 +202,7 @@
 ▁E J IS ▁ST O P :2.0 #0.18 @Aegis_Stop
 ▁A J IS ▁ST O P :2.0 #0.18 @Aegis_Stop
 ▁A G IS ▁ST O P :2.0 #0.18 @Aegis_Stop
+▁A G ENT S ▁ST O P :2.0 #0.18 @Aegis_Stop
 ▁E G US ▁ST O P :2.0 #0.18 @Aegis_Stop
 ▁A G US ▁ST O P :2.0 #0.18 @Aegis_Stop
 ▁A E G IS ▁S T O P :2.0 #0.18 @Aegis_Stop
@@ -178,3 +213,4 @@
 ▁A G IN ▁ST O P :2.0 #0.18 @Aegin_Stop
 ▁A G EN ▁ST O P :2.0 #0.18 @Aegin_Stop
 ▁A G ENT ▁ST O P :2.0 #0.18 @Aegin_Stop
+▁A ID EN ▁ST O P :2.0 #0.18 @Aegin_Stop
