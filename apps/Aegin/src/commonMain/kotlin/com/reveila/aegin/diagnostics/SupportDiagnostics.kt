@@ -1,5 +1,52 @@
 package com.reveila.aegin.diagnostics
 
+import com.reveila.aegin.marketplace.AeginMarketplaceClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class SupportDeliveryChannel {
+    TICKETING_API,
+    INTERNAL_SMTP,
+    OS_EMAIL_CLIENT,
+    FAILED
+}
+
+data class SupportDeliveryResult(
+    val ok: Boolean,
+    val channel: SupportDeliveryChannel,
+    val message: String
+)
+
+/**
+ * 3-tier support delivery waterfall:
+ * 1. Primary: `/v1/support/tickets` HTTPS ticketing endpoint (when reachable).
+ * 2. Fallback: Internal SMTP server configured via `outgoing.email.smtp.*` in `reveila.properties`.
+ * 3. Backup: Device / OS built-in email client with sanitized diagnostic logs attached.
+ */
+object SupportDeliveryWaterfall {
+    suspend fun deliver(
+        tryTicketingApi: suspend () -> Pair<Boolean, String>,
+        tryConfiguredSmtp: suspend () -> Pair<Boolean, String>,
+        tryOsEmailClient: suspend () -> Pair<Boolean, String>
+    ): SupportDeliveryResult {
+        val apiResult = runCatching { tryTicketingApi() }.getOrElse { false to (it.message ?: "Ticketing API unreachable") }
+        if (apiResult.first) {
+            return SupportDeliveryResult(true, SupportDeliveryChannel.TICKETING_API, apiResult.second)
+        }
+        val smtpResult = runCatching { tryConfiguredSmtp() }.getOrElse { false to (it.message ?: "SMTP error") }
+        if (smtpResult.first) {
+            return SupportDeliveryResult(true, SupportDeliveryChannel.INTERNAL_SMTP, smtpResult.second)
+        }
+        val osResult = runCatching { tryOsEmailClient() }.getOrElse { false to (it.message ?: "Email app unavailable") }
+        return SupportDeliveryResult(
+            ok = osResult.first,
+            channel = if (osResult.first) SupportDeliveryChannel.OS_EMAIL_CLIENT else SupportDeliveryChannel.FAILED,
+            message = osResult.second
+        )
+    }
+}
+
 /**
  * Privacy-first diagnostic log sanitizer and report builder for Aegin Support.
  *
@@ -100,11 +147,92 @@ object SupportDiagnosticsCollector {
         val scrubbedLogs = SupportLogSanitizer.sanitize(rawLogs, maxLines = 300, maxChars = 36_000)
         return summary to scrubbedLogs
     }
+
+    suspend fun submitSupportMessage(
+        contactEmail: String,
+        subject: String,
+        message: String,
+        includeLogs: Boolean,
+        buildVersion: String
+    ): SupportDeliveryResult {
+        val cleanEmail = contactEmail.trim()
+        val verSuffix = buildVersion.takeIf { it.isNotBlank() }?.let { " v$it" }.orEmpty()
+        val effectiveSubject = subject.trim().ifBlank { "Aegin$verSuffix Support Request" }
+        val effectiveBody = buildString {
+            val userMsg = message.trim()
+            if (userMsg.isNotEmpty()) {
+                appendLine(userMsg)
+                appendLine()
+            }
+            if (cleanEmail.isNotEmpty()) {
+                appendLine("Reply-to: $cleanEmail")
+            }
+            if (buildVersion.isNotBlank()) {
+                appendLine("App Build: v$buildVersion")
+            }
+            if (includeLogs) {
+                appendLine("(Sanitized diagnostic logs attached — no Vault files, AI Memory, chat messages, or API keys included.)")
+            }
+        }
+        val attachmentText = if (includeLogs) {
+            withContext(Dispatchers.Default) {
+                buildReport(buildVersion = buildVersion)
+            }
+        } else {
+            null
+        }
+
+        return SupportDeliveryWaterfall.deliver(
+            tryTicketingApi = {
+                val res = withTimeoutOrNull(4_500L) {
+                    val snapshot = AeginMarketplaceClient.getLocalEntitlementSnapshot()
+                    AeginMarketplaceClient.submitPrioritySupportTicket(
+                        subject = effectiveSubject,
+                        message = message.trim().ifBlank { effectiveSubject },
+                        category = if (snapshot.hasSupportPriority) "priority_support" else "general",
+                        contactEmail = cleanEmail,
+                        includeSanitizedDiagnostics = includeLogs,
+                        buildVersion = buildVersion
+                    )
+                }
+                if (res != null && res.ok) true to res.message else false to (res?.message ?: "Ticketing endpoint unavailable")
+            },
+            tryConfiguredSmtp = {
+                withContext(Dispatchers.Default) {
+                    PlatformSupportDiagnostics.sendViaConfiguredSmtp(
+                        toEmail = SUPPORT_EMAIL,
+                        replyTo = cleanEmail.ifBlank { null },
+                        subject = effectiveSubject,
+                        body = effectiveBody,
+                        attachmentText = attachmentText,
+                        attachmentFileName = "aegin-diagnostics.txt"
+                    )
+                }
+            },
+            tryOsEmailClient = {
+                PlatformSupportDiagnostics.composeSupportEmailWithLogs(
+                    toEmail = SUPPORT_EMAIL,
+                    subject = effectiveSubject,
+                    body = effectiveBody,
+                    attachmentText = attachmentText,
+                    attachmentFileName = "aegin-diagnostics.txt"
+                )
+            }
+        )
+    }
 }
 
 expect object PlatformSupportDiagnostics {
     fun collectDeviceSummary(buildVersion: String): Map<String, String>
     fun collectRecentAppLogs(maxLines: Int = 800): String
+    fun sendViaConfiguredSmtp(
+        toEmail: String,
+        replyTo: String?,
+        subject: String,
+        body: String,
+        attachmentText: String?,
+        attachmentFileName: String = "aegin-diagnostics.txt"
+    ): Pair<Boolean, String>
     fun composeSupportEmailWithLogs(
         toEmail: String,
         subject: String,

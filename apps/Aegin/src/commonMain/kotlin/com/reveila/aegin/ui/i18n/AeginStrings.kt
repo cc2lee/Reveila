@@ -200,7 +200,11 @@ data class AeginStrings(
     val helpPreparingLogs: String,
     val helpPreviewLogs: String,
     val helpLogsDialogTitle: String,
-    val helpCopyLogs: String
+    val helpCopyLogs: String,
+    val helpYourEmailLabel: String,
+    val helpSubjectLabel: String,
+    val helpMessageLabel: String,
+    val helpSendingSupport: String
 )
 
 val EnglishStrings = AeginStrings(
@@ -341,11 +345,15 @@ val EnglishStrings = AeginStrings(
     helpSupportSubtitle = "Need assistance or have feedback? Contact our support team:",
     helpAttachLogsLabel = "Attach sanitized diagnostic logs",
     helpAttachLogsHint = "Includes recent app/voice logs & device info. API keys, chat messages, Knowledge Vault, and AI Memory are never included.",
-    helpEmailSupport = "Email Support",
+    helpEmailSupport = "Send to Support",
     helpPreparingLogs = "Preparing logs…",
     helpPreviewLogs = "Preview Logs",
     helpLogsDialogTitle = "Sanitized Diagnostic Logs",
-    helpCopyLogs = "Copy Logs"
+    helpCopyLogs = "Copy Logs",
+    helpYourEmailLabel = "Your email (optional, for reply)",
+    helpSubjectLabel = "Subject",
+    helpMessageLabel = "Describe the issue or feedback",
+    helpSendingSupport = "Sending…"
 )
 
 val SimplifiedChineseStrings = AeginStrings(
@@ -486,11 +494,15 @@ val SimplifiedChineseStrings = AeginStrings(
     helpSupportSubtitle = "需要协助或有反馈建议？请联系我们的支持团队：",
     helpAttachLogsLabel = "附带脱敏诊断日志",
     helpAttachLogsHint = "包含近期应用/语音日志与设备环境信息，绝不包含 API 密钥、聊天记录、知识库或 AI 记忆。",
-    helpEmailSupport = "发送支持邮件",
+    helpEmailSupport = "发送支持消息",
     helpPreparingLogs = "正在准备日志…",
     helpPreviewLogs = "预览日志",
     helpLogsDialogTitle = "脱敏诊断日志",
-    helpCopyLogs = "复制日志"
+    helpCopyLogs = "复制日志",
+    helpYourEmailLabel = "您的邮箱（选填，用于回复）",
+    helpSubjectLabel = "主题",
+    helpMessageLabel = "请描述问题或反馈建议",
+    helpSendingSupport = "正在发送…"
 )
 
 fun stringsFor(language: AppLanguage): AeginStrings = when (language) {

@@ -8,6 +8,15 @@ actual object PlatformSupportDiagnostics {
 
     actual fun collectRecentAppLogs(maxLines: Int): String = ""
 
+    actual fun sendViaConfiguredSmtp(
+        toEmail: String,
+        replyTo: String?,
+        subject: String,
+        body: String,
+        attachmentText: String?,
+        attachmentFileName: String
+    ): Pair<Boolean, String> = false to "Outgoing SMTP is not configured."
+
     actual fun composeSupportEmailWithLogs(
         toEmail: String,
         subject: String,

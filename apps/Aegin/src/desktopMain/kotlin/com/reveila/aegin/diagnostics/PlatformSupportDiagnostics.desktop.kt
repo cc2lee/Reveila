@@ -1,5 +1,8 @@
 package com.reveila.aegin.diagnostics
 
+import com.reveila.mail.OutgoingEmailAttachment
+import com.reveila.mail.OutgoingEmailConfig
+import com.reveila.mail.OutgoingEmailService
 import java.awt.Desktop
 import java.io.File
 import java.net.URI
@@ -47,6 +50,43 @@ actual object PlatformSupportDiagnostics {
             }
         }
         return if (lines.size > maxLines) lines.takeLast(maxLines).joinToString("\n") else lines.joinToString("\n")
+    }
+
+    actual fun sendViaConfiguredSmtp(
+        toEmail: String,
+        replyTo: String?,
+        subject: String,
+        body: String,
+        attachmentText: String?,
+        attachmentFileName: String
+    ): Pair<Boolean, String> {
+        val userHome = System.getProperty("user.home").orEmpty()
+        val propFile = listOf(
+            File(userHome, ".reveila/aegin-home/configs/reveila.properties"),
+            File("system-home/standard/configs/reveila.properties")
+        ).firstOrNull { it.isFile }
+            ?: return false to "Outgoing SMTP properties not found."
+        val config = OutgoingEmailConfig.loadFromFile(propFile)
+            ?: return false to "Outgoing SMTP properties not found."
+        if (!config.isConfigured) {
+            return false to "Outgoing SMTP is not configured."
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val safeName = attachmentFileName.ifBlank { "aegin-diagnostics.txt" }
+            .let { if (it.endsWith(".txt")) it.removeSuffix(".txt") + "-$stamp.txt" else "$it-$stamp.txt" }
+        val attachments = if (!attachmentText.isNullOrBlank()) {
+            listOf(OutgoingEmailAttachment(fileName = safeName, bytes = attachmentText.toByteArray(Charsets.UTF_8)))
+        } else {
+            emptyList()
+        }
+        return OutgoingEmailService.sendEmail(
+            config = config,
+            to = toEmail,
+            subject = subject,
+            body = body,
+            replyTo = replyTo,
+            attachments = attachments
+        )
     }
 
     actual fun composeSupportEmailWithLogs(

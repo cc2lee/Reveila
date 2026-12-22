@@ -1,6 +1,8 @@
 package com.reveila.aegin.diagnostics
 
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -61,5 +63,41 @@ class SupportDiagnosticsTest {
         assertTrue(report.contains("Aegin Sanitized Diagnostic Report"))
         assertTrue(report.contains("1.2.3-test"))
         assertTrue(report.contains("No Knowledge Vault files"))
+    }
+
+    @Test
+    fun supportDeliveryWaterfallFollowsApiThenSmtpThenOsEmailOrder() = runBlocking {
+        // 1. Ticketing API succeeds -> stops immediately without calling SMTP or OS email
+        val order1 = mutableListOf<String>()
+        val r1 = SupportDeliveryWaterfall.deliver(
+            tryTicketingApi = { order1.add("api"); true to "Ticket #42 created." },
+            tryConfiguredSmtp = { order1.add("smtp"); true to "Sent via SMTP" },
+            tryOsEmailClient = { order1.add("os"); true to "Opened mail app" }
+        )
+        assertTrue(r1.ok)
+        assertEquals(SupportDeliveryChannel.TICKETING_API, r1.channel)
+        assertEquals(listOf("api"), order1)
+
+        // 2. Ticketing API unreachable -> falls back to internal SMTP
+        val order2 = mutableListOf<String>()
+        val r2 = SupportDeliveryWaterfall.deliver(
+            tryTicketingApi = { order2.add("api"); false to "404" },
+            tryConfiguredSmtp = { order2.add("smtp"); true to "Sent via SMTP" },
+            tryOsEmailClient = { order2.add("os"); true to "Opened mail app" }
+        )
+        assertTrue(r2.ok)
+        assertEquals(SupportDeliveryChannel.INTERNAL_SMTP, r2.channel)
+        assertEquals(listOf("api", "smtp"), order2)
+
+        // 3. Both API & SMTP unavailable -> falls back to OS email client
+        val order3 = mutableListOf<String>()
+        val r3 = SupportDeliveryWaterfall.deliver(
+            tryTicketingApi = { order3.add("api"); false to "timeout" },
+            tryConfiguredSmtp = { order3.add("smtp"); false to "not configured" },
+            tryOsEmailClient = { order3.add("os"); true to "Opened Gmail with logs attached." }
+        )
+        assertTrue(r3.ok)
+        assertEquals(SupportDeliveryChannel.OS_EMAIL_CLIENT, r3.channel)
+        assertEquals(listOf("api", "smtp", "os"), order3)
     }
 }

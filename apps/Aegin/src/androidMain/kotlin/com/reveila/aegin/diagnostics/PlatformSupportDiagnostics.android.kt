@@ -10,6 +10,9 @@ import android.os.Process
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.reveila.aegin.voice.PlatformVoiceController
+import com.reveila.mail.OutgoingEmailAttachment
+import com.reveila.mail.OutgoingEmailConfig
+import com.reveila.mail.OutgoingEmailService
 import java.io.File
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
@@ -63,6 +66,40 @@ actual object PlatformSupportDiagnostics {
         }
     }
 
+    actual fun sendViaConfiguredSmtp(
+        toEmail: String,
+        replyTo: String?,
+        subject: String,
+        body: String,
+        attachmentText: String?,
+        attachmentFileName: String
+    ): Pair<Boolean, String> {
+        val ctx = hostActivityRef?.get() ?: appCtx
+            ?: return false to "Android host context is unavailable."
+        val propFile = File(ctx.filesDir, "reveila/configs/reveila.properties")
+        val config = OutgoingEmailConfig.loadFromFile(propFile)
+            ?: return false to "Outgoing SMTP properties not found."
+        if (!config.isConfigured) {
+            return false to "Outgoing SMTP is not configured."
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val safeName = attachmentFileName.ifBlank { "aegin-diagnostics.txt" }
+            .let { if (it.endsWith(".txt")) it.removeSuffix(".txt") + "-$stamp.txt" else "$it-$stamp.txt" }
+        val attachments = if (!attachmentText.isNullOrBlank()) {
+            listOf(OutgoingEmailAttachment(fileName = safeName, bytes = attachmentText.toByteArray(Charsets.UTF_8)))
+        } else {
+            emptyList()
+        }
+        return OutgoingEmailService.sendEmail(
+            config = config,
+            to = toEmail,
+            subject = subject,
+            body = body,
+            replyTo = replyTo,
+            attachments = attachments
+        )
+    }
+
     actual fun composeSupportEmailWithLogs(
         toEmail: String,
         subject: String,
@@ -92,32 +129,69 @@ actual object PlatformSupportDiagnostics {
                 )
             }
 
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            val baseSendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = if (attachmentUri != null) "text/plain" else "message/rfc822"
                 putExtra(Intent.EXTRA_EMAIL, arrayOf(toEmail))
                 putExtra(Intent.EXTRA_SUBJECT, subject)
                 putExtra(Intent.EXTRA_TEXT, body)
                 if (attachmentUri != null) {
                     putExtra(Intent.EXTRA_STREAM, attachmentUri)
+                    clipData = ClipData.newUri(ctx.contentResolver, attachmentFileName, attachmentUri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    clipData = ClipData.newRawUri(attachmentFileName, attachmentUri)
                 }
                 if (ctx !is Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
 
-            // Prefer email apps directly via mailto: selector when available, while still carrying EXTRA_STREAM.
-            val emailSelector = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
-            val emailOnlyIntent = Intent(sendIntent).apply {
-                selector = emailSelector
-            }
+            // Target installed email apps with a real ACTION_SEND + text/plain intent (avoiding
+            // Intent.setSelector(mailto:), which causes Gmail / Samsung Email to drop EXTRA_STREAM).
             val pm = ctx.packageManager
-            val launchIntent = if (emailOnlyIntent.resolveActivity(pm) != null) {
-                emailOnlyIntent
-            } else {
-                sendIntent.type = if (attachmentUri != null) "text/plain" else "message/rfc822"
-                Intent.createChooser(sendIntent, "Send support email").apply {
-                    if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val mailtoPackages = pm.queryIntentActivities(
+                Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")),
+                0
+            ).mapNotNull { it.activityInfo?.packageName }.distinct()
+
+            val emailSendIntents = mailtoPackages.mapNotNull { pkg ->
+                val targeted = Intent(baseSendIntent).apply { setPackage(pkg) }
+                if (pm.resolveActivity(targeted, 0) != null) {
+                    if (attachmentUri != null) {
+                        runCatching {
+                            ctx.grantUriPermission(pkg, attachmentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    }
+                    targeted
+                } else {
+                    null
+                }
+            }
+
+            val launchIntent = when {
+                emailSendIntents.size == 1 -> {
+                    Log.i(TAG, "Launching support email via ${emailSendIntents.first().`package`} attachment=${attachmentUri != null}")
+                    emailSendIntents.first()
+                }
+                emailSendIntents.size > 1 -> {
+                    Log.i(TAG, "Launching email chooser (${emailSendIntents.size} apps) attachment=${attachmentUri != null}")
+                    Intent.createChooser(emailSendIntents.first(), "Send support email").apply {
+                        putExtra(Intent.EXTRA_INITIAL_INTENTS, emailSendIntents.drop(1).toTypedArray())
+                        if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                else -> {
+                    if (attachmentUri != null) {
+                        pm.queryIntentActivities(baseSendIntent, 0).forEach { ri ->
+                            ri.activityInfo?.packageName?.let { pkg ->
+                                runCatching {
+                                    ctx.grantUriPermission(pkg, attachmentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            }
+                        }
+                    }
+                    Log.i(TAG, "Launching fallback chooser for support email attachment=${attachmentUri != null}")
+                    Intent.createChooser(baseSendIntent, "Send support email").apply {
+                        if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
                 }
             }
             ctx.startActivity(launchIntent)

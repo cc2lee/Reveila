@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,7 +35,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.reveila.aegin.diagnostics.PlatformSupportDiagnostics
+import com.reveila.aegin.diagnostics.SupportDeliveryChannel
 import com.reveila.aegin.diagnostics.SupportDiagnosticsCollector
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginPillButton
@@ -54,6 +55,9 @@ fun SupportContactCard(
     val scope = rememberCoroutineScope()
 
     var copiedEmail by remember { mutableStateOf(false) }
+    var contactEmail by remember { mutableStateOf("") }
+    var subject by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
     var includeLogs by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("") }
@@ -132,6 +136,31 @@ fun SupportContactCard(
             }
         }
 
+        OutlinedTextField(
+            value = contactEmail,
+            onValueChange = { contactEmail = it },
+            label = { Text(strings.helpYourEmailLabel, fontSize = 12.sp) },
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = subject,
+            onValueChange = { subject = it },
+            label = { Text(strings.helpSubjectLabel, fontSize = 12.sp) },
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = message,
+            onValueChange = { message = it },
+            label = { Text(strings.helpMessageLabel, fontSize = 12.sp) },
+            minLines = 3,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        )
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -178,40 +207,26 @@ fun SupportContactCard(
                 fontSize = 11.sp
             )
             AeginPillButton(
-                text = if (busy) strings.helpPreparingLogs else strings.helpEmailSupport,
-                enabled = !busy,
+                text = if (busy) strings.helpSendingSupport else strings.helpEmailSupport,
+                enabled = !busy && (subject.isNotBlank() || message.isNotBlank()),
                 onClick = {
                     scope.launch {
                         busy = true
                         statusMessage = ""
                         try {
-                            val attachment = if (includeLogs) {
-                                withContext(Dispatchers.Default) {
-                                    SupportDiagnosticsCollector.buildReport(buildVersion = buildVersion)
-                                }
-                            } else {
-                                null
-                            }
-                            val verSuffix = buildVersion.takeIf { it.isNotBlank() }?.let { " v$it" }.orEmpty()
-                            val subject = "Aegin$verSuffix Support Request"
-                            val body = buildString {
-                                appendLine("Hi Reveila Support,")
-                                appendLine()
-                                appendLine("Issue / feedback:")
-                                appendLine()
-                                if (includeLogs) {
-                                    appendLine("(Sanitized diagnostic logs attached — no Vault files, AI Memory, chat messages, or API keys included.)")
-                                }
-                            }
-                            val (ok, msg) = PlatformSupportDiagnostics.composeSupportEmailWithLogs(
-                                toEmail = SupportDiagnosticsCollector.SUPPORT_EMAIL,
+                            val result = SupportDiagnosticsCollector.submitSupportMessage(
+                                contactEmail = contactEmail,
                                 subject = subject,
-                                body = body,
-                                attachmentText = attachment,
-                                attachmentFileName = "aegin-diagnostics.txt"
+                                message = message,
+                                includeLogs = includeLogs,
+                                buildVersion = buildVersion
                             )
-                            statusIsError = !ok
-                            statusMessage = msg
+                            statusIsError = !result.ok
+                            statusMessage = result.message
+                            if (result.ok && result.channel != SupportDeliveryChannel.OS_EMAIL_CLIENT) {
+                                subject = ""
+                                message = ""
+                            }
                         } finally {
                             busy = false
                         }
