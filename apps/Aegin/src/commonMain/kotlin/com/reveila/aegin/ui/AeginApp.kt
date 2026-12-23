@@ -377,7 +377,10 @@ fun AeginApp(
                                 }
                             )
                             AeginRoute.HOME -> HomeScreen(
-                                onNavigateToSettings = { currentRoute = AeginRoute.SETTINGS },
+                                onNavigateToSettings = {
+                                    settingsActiveTab = "General"
+                                    currentRoute = AeginRoute.SETTINGS
+                                },
                                 onNavigateToSpaces = { currentRoute = AeginRoute.SPACES },
                                 onNavigateToTasks = { draftPrompt ->
                                     pendingTaskDraftPrompt = draftPrompt
@@ -478,6 +481,7 @@ fun AeginApp(
                             TextButton(
                                 onClick = {
                                     startupVaultNotice = null
+                                    settingsActiveTab = "General"
                                     currentRoute = AeginRoute.SETTINGS
                                 }
                             ) {
