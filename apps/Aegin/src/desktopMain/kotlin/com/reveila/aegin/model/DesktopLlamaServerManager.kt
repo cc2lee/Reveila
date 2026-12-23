@@ -273,47 +273,98 @@ class DesktopLlamaServerManager(
         }
 
         val binDir = File(systemHome, "bin").apply { mkdirs() }
+        val platformKey = when {
+            isWin && isArm -> "windows-arm64"
+            isWin -> "windows-x64"
+            isMac && isArm -> "macos-arm64"
+            isMac -> "macos-x64"
+            isArm -> "linux-arm64"
+            else -> "linux-x64"
+        }
+
+        // 1. Read manifest (supports <systemHome>/downloads/manifest.json override -> <systemHome>/models/manifest.json)
+        val manifestFile = File(systemHome, "downloads/manifest.json").takeIf { it.exists() }
+            ?: File(systemHome, "models/manifest.json")
+        val manifestRaw = try {
+            if (manifestFile.exists()) manifestFile.readText(Charsets.UTF_8)
+            else DesktopLlamaServerManager::class.java.classLoader
+                ?.getResourceAsStream("reveila/models/manifest.json")
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+        } catch (_: Exception) {
+            "{}"
+        }
+        val manifest = com.reveila.aegin.bridge.AeginBridge.parseModelManifest(manifestRaw)
+        val runtimeCfg = com.reveila.aegin.bridge.AeginBridge.resolveRuntimeEntry(manifest, "llama-server")
+        val runtimesSubPath = com.reveila.aegin.bridge.AeginBridge.resolveDownloadSubPath(manifest, "runtimes")
+
+        // 2. Single-device local downloads folder check (<systemHome>/downloads/<runtimesSubPath>) — zero network!
+        val localRuntimesDir = File(systemHome, "downloads/$runtimesSubPath")
+        if (localRuntimesDir.exists() && localRuntimesDir.isDirectory) {
+            val localArchive = localRuntimesDir.listFiles()?.firstOrNull { f ->
+                f.isFile && assetMatchers.any { tokens -> tokens.all { tok -> f.name.lowercase().contains(tok) } }
+            }
+            if (localArchive != null) {
+                return try {
+                    val isTarGz = localArchive.name.lowercase().endsWith(".tar.gz") || localArchive.name.lowercase().endsWith(".tgz")
+                    if (isTarGz) extractTarGz(localArchive, binDir) else extractZip(localArchive, binDir)
+                    val exe = findExecutable(systemHome)
+                        ?: return false to "Local runtime archive ${localArchive.name} did not contain llama-server."
+                    exe.setExecutable(true, false)
+                    true to "Installed local AI runtime from ${localArchive.name} into ${binDir.absolutePath}."
+                } catch (e: Exception) {
+                    false to "Failed to extract local runtime archive ${localArchive.name}: ${e.message}"
+                }
+            }
+        }
+
+        val configuredDirectUrl = runtimeCfg?.directUrls?.get(platformKey)?.trim().orEmpty()
+        val configuredReleasesApi = runtimeCfg?.releasesApiUrl?.trim().orEmpty()
+
         var tempArchive: File? = null
 
         return try {
-            // Query recent releases (not /releases/latest) because ggml-org/llama.cpp publishes
-            // prebuilt bXXXX binary builds as prereleases, while /releases/latest may only carry metadata.
-            val apiConn = URI.create("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
-                .toURL().openConnection() as HttpURLConnection
-            apiConn.requestMethod = "GET"
-            apiConn.connectTimeout = 10_000
-            apiConn.readTimeout = 20_000
-            apiConn.setRequestProperty("Accept", "application/vnd.github+json")
-            apiConn.setRequestProperty("User-Agent", "Aegin-Desktop")
-            val apiCode = apiConn.responseCode
-            if (apiCode !in 200..299) {
-                return false to "Could not reach llama.cpp releases (HTTP $apiCode)."
-            }
-            val releasesJson = apiConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            apiConn.disconnect()
+            var chosenUrl: String? = configuredDirectUrl.ifBlank { null }
+            var chosenName = chosenUrl?.substringAfterLast('/')?.substringBefore('?').orEmpty()
 
-            val releases = JsonUtil.parseJsonStringToList(releasesJson)
-            val excludedTokens = listOf(
-                "cudart", "cuda", "sycl", "hip", "rocm", "openvino", "opencl", "s390x", "zdnn", "snapdragon"
-            )
-            var chosenUrl: String? = null
-            var chosenName = ""
-            releaseLoop@ for (release in releases) {
-                if (release["draft"] == true) continue
-                val assets = (release["assets"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
-                if (assets.isEmpty()) continue
-                for (tokens in assetMatchers) {
-                    val match = assets.firstOrNull { asset ->
-                        val name = asset["name"]?.toString()?.lowercase().orEmpty()
-                        tokens.all { tok -> name.contains(tok) } &&
-                            excludedTokens.none { ex -> !tokens.contains(ex) && name.contains(ex) } &&
-                            (tokens.contains("vulkan") || !name.contains("vulkan"))
-                    }
-                    val url = match?.get("browser_download_url")?.toString()?.trim()
-                    if (!url.isNullOrBlank()) {
-                        chosenUrl = url
-                        chosenName = match["name"]?.toString().orEmpty()
-                        break@releaseLoop
+            if (chosenUrl == null) {
+                if (configuredReleasesApi.isBlank()) {
+                    return false to "No llama-server download URL configured in models/manifest.json (runtimes.llama-server) and no local archive found in downloads/runtimes/."
+                }
+                val apiConn = URI.create(configuredReleasesApi)
+                    .toURL().openConnection() as HttpURLConnection
+                apiConn.requestMethod = "GET"
+                apiConn.connectTimeout = 10_000
+                apiConn.readTimeout = 20_000
+                apiConn.setRequestProperty("Accept", "application/vnd.github+json")
+                apiConn.setRequestProperty("User-Agent", "Aegin-Desktop")
+                val apiCode = apiConn.responseCode
+                if (apiCode !in 200..299) {
+                    return false to "Could not reach configured runtime releases endpoint (HTTP $apiCode)."
+                }
+                val releasesJson = apiConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                apiConn.disconnect()
+
+                val releases = JsonUtil.parseJsonStringToList(releasesJson)
+                val excludedTokens = listOf(
+                    "cudart", "cuda", "sycl", "hip", "rocm", "openvino", "opencl", "s390x", "zdnn", "snapdragon"
+                )
+                releaseLoop@ for (release in releases) {
+                    if (release["draft"] == true) continue
+                    val assets = (release["assets"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+                    if (assets.isEmpty()) continue
+                    for (tokens in assetMatchers) {
+                        val match = assets.firstOrNull { asset ->
+                            val name = asset["name"]?.toString()?.lowercase().orEmpty()
+                            tokens.all { tok -> name.contains(tok) } &&
+                                excludedTokens.none { ex -> !tokens.contains(ex) && name.contains(ex) } &&
+                                (tokens.contains("vulkan") || !name.contains("vulkan"))
+                        }
+                        val url = match?.get("browser_download_url")?.toString()?.trim()
+                        if (!url.isNullOrBlank()) {
+                            chosenUrl = url
+                            chosenName = match["name"]?.toString().orEmpty()
+                            break@releaseLoop
+                        }
                     }
                 }
             }

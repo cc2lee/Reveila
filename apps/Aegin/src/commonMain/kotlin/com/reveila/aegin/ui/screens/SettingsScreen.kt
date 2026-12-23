@@ -2610,6 +2610,162 @@ fun SettingsScreen(
                     onOpenSkillsStore = { showSkillsStoreModal = true }
                 )
 
+                // Sovereign In-App Updates (Direct/Sideload APK, Desktop Installer, or Store Redirect)
+                var appUpdateStatus by remember { mutableStateOf<com.reveila.aegin.bridge.AppUpdateStatus?>(null) }
+                var isCheckingAppUpdate by remember { mutableStateOf(false) }
+                var isInstallingAppUpdate by remember { mutableStateOf(false) }
+                var appUpdateFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(theme.card)
+                        .border(1.dp, theme.border, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "App Updates",
+                                color = theme.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = buildString {
+                                    append("Current version: ${buildVersion.ifBlank { appUpdateStatus?.currentVersion ?: "1.0.0" }}")
+                                    appUpdateStatus?.distributionChannel?.takeIf { it.isNotBlank() }?.let { ch ->
+                                        val label = when (ch) {
+                                            "direct" -> "Direct / Sideload"
+                                            "play" -> "Google Play"
+                                            "desktop" -> "Desktop"
+                                            "appstore" -> "App Store"
+                                            else -> ch
+                                        }
+                                        append(" • $label")
+                                    }
+                                },
+                                color = theme.subText,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.inputBg)
+                                .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isCheckingAppUpdate && !isInstallingAppUpdate) {
+                                    scope.launch {
+                                        isCheckingAppUpdate = true
+                                        appUpdateFeedback = null
+                                        try {
+                                            appUpdateStatus = AeginBridge.checkForAppUpdate()
+                                        } catch (e: Exception) {
+                                            appUpdateFeedback = false to (e.message ?: "Unable to check for updates.")
+                                        } finally {
+                                            isCheckingAppUpdate = false
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = if (isCheckingAppUpdate) "Checking..." else "Check for Updates",
+                                color = theme.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    appUpdateStatus?.let { st ->
+                        when {
+                            st.updateAvailable -> {
+                                Text(
+                                    text = "Version ${st.latestVersion} is available" +
+                                        (if (st.source.isNotBlank()) " via ${st.source}" else "") +
+                                        (if (st.signatureVerified) " (Ed25519 verified)" else "") + ".",
+                                    color = theme.success,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (st.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = st.releaseNotes,
+                                        color = theme.subText,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isInstallingAppUpdate) theme.border else theme.primary)
+                                        .clickable(enabled = !isInstallingAppUpdate) {
+                                            scope.launch {
+                                                isInstallingAppUpdate = true
+                                                appUpdateFeedback = null
+                                                try {
+                                                    appUpdateFeedback = AeginBridge.downloadAndInstallAppUpdate(st)
+                                                } catch (e: Exception) {
+                                                    appUpdateFeedback = false to (e.message ?: "Update installation failed.")
+                                                } finally {
+                                                    isInstallingAppUpdate = false
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = when {
+                                            isInstallingAppUpdate -> "Downloading & Verifying Update..."
+                                            st.supportsInAppInstall -> "Download & Install v${st.latestVersion}"
+                                            st.distributionChannel == "play" -> "Open Google Play Store"
+                                            else -> "Update via App Store"
+                                        },
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            st.error.isNotBlank() -> {
+                                Text(
+                                    text = st.error,
+                                    color = theme.subText,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = "✓ You are on the latest version (${st.currentVersion}).",
+                                    color = theme.success,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    appUpdateFeedback?.let { (ok, msg) ->
+                        Text(
+                            text = msg,
+                            color = if (ok) theme.success else theme.warning,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+
                 // Open-Source Software & Model License Disclosures (MIT Compliance)
                 var showMitLicenseText by remember { mutableStateOf(false) }
                 Column(

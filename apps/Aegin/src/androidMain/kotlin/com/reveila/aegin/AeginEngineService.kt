@@ -71,11 +71,16 @@ class AeginEngineService : Service() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            Log.w(TAG, "Memory trim level=$level (>= TRIM_MEMORY_BACKGROUND): scheduling native GGUF release.")
-            LlamaJniBridge.scheduleRelease()
-            executor.execute {
-                PlatformEngineBridge.releaseLocalModelBlocking()
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                Log.w(TAG, "Memory trim level=$level (low/critical/background): releasing native GGUF & Whisper.")
+                PlatformEngineBridge.releaseLocalMemoryOnBackground(aggressive = true)
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                Log.i(TAG, "Memory trim level=$level (UI hidden): scheduling idle native model release.")
+                PlatformEngineBridge.releaseLocalMemoryOnBackground(aggressive = false)
             }
         }
     }

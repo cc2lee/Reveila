@@ -13,14 +13,20 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Strictly single-thread-affine JNI bridge to llama.cpp (libllama_jni.so).
  * All native calls execute exclusively on [nativeDispatcher] to prevent cross-thread SIGSEGV.
+ *
+ * Uses monotonic generation epochs for race-free mid-decode cancellation so cancelling an older
+ * turn (e.g., when promoting to a background task) immediately aborts native `llama_decode()`
+ * without ever corrupting or aborting a newer turn queued right behind it.
  */
 object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
 
@@ -28,11 +34,20 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         fun onTokenBytes(bytes: ByteArray): Boolean
     }
 
+    private data class LoadedModelSpec(
+        val modelPath: String,
+        val contextSize: Int,
+        val threads: Int
+    )
+
     private val nativeLoaded = AtomicBoolean(false)
     private val modelPtr = AtomicLong(0L)
     private val contextPtr = AtomicLong(0L)
     private val loadedModelPath = AtomicReference<String?>(null)
-    private val isCancelled = AtomicBoolean(false)
+    private val lastModelSpec = AtomicReference<LoadedModelSpec?>(null)
+    private val generationEpoch = AtomicLong(0L)
+    private val cancelledUpToEpoch = AtomicLong(0L)
+    private val activeGenerations = AtomicInteger(0)
 
     private val nativeDispatcher: ExecutorCoroutineDispatcher =
         Executors.newSingleThreadExecutor { r ->
@@ -43,7 +58,11 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
 
     override fun isModelLoaded(): Boolean = modelPtr.get() != 0L && contextPtr.get() != 0L
 
+    fun isGenerating(): Boolean = activeGenerations.get() > 0
+
     override fun getLoadedModelPath(): String? = loadedModelPath.get()
+
+    fun getLastLoadedModelPath(): String? = lastModelSpec.get()?.modelPath
 
     override fun formatChatMessages(messages: List<ReveilaMessage>): Pair<String, String>? {
         val mPtr = modelPtr.get()
@@ -75,23 +94,65 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         }
     }
 
-    fun loadModelBlocking(modelPath: String, contextSize: Int = 4096, threads: Int = 4): Boolean =
+    fun loadModelBlocking(modelPath: String, contextSize: Int = 2048, threads: Int = 4): Boolean =
         runBlocking(nativeDispatcher) {
             loadModelInternal(modelPath, contextSize, threads)
         }
 
+    /**
+     * Reloads the last loaded GGUF model if it was released for memory savings (e.g., on app
+     * backgrounding or after killing a task) and the file still exists on disk.
+     */
+    fun reloadLastModelBlocking(): Boolean {
+        if (isModelLoaded()) return true
+        val spec = lastModelSpec.get() ?: return false
+        if (!File(spec.modelPath).exists()) return false
+        return runBlocking(nativeDispatcher) {
+            if (isModelLoaded()) return@runBlocking true
+            loadModelInternal(spec.modelPath, spec.contextSize, spec.threads)
+        }
+    }
+
     fun requestCancel() {
-        isCancelled.set(true)
+        cancelGeneration()
+    }
+
+    private fun advanceCancelEpoch(targetEpoch: Long) {
+        if (targetEpoch <= 0L) return
+        while (true) {
+            val prev = cancelledUpToEpoch.get()
+            if (prev >= targetEpoch) break
+            if (cancelledUpToEpoch.compareAndSet(prev, targetEpoch)) break
+        }
+        if (nativeLoaded.get()) {
+            runCatching { nativeAbortGeneration(targetEpoch) }
+        }
+    }
+
+    private fun isEpochCancelled(epoch: Long): Boolean = cancelledUpToEpoch.get() >= epoch
+
+    /**
+     * Immediately aborts any active native generation (mid-decode via `ctxParams.abort_callback`)
+     * and schedules deterministic native memory release on [nativeDispatcher] strictly after
+     * [nativeGenerateTokens] unwinds.
+     */
+    override fun scheduleRelease() {
+        cancelGeneration()
+        nativeScope.launch {
+            releaseInternal()
+        }
     }
 
     /**
-     * Cancels any active generation and schedules deterministic native cleanup
-     * on [nativeDispatcher] so free runs strictly after [nativeGenerateTokens] unwinds.
+     * Schedules native memory release ONLY if no generation is currently active.
+     * Safe for background idle trim when user switches away from Aegin without active tasks.
      */
-    override fun scheduleRelease() {
-        requestCancel()
+    fun scheduleReleaseIfIdle() {
+        if (isGenerating()) return
         nativeScope.launch {
-            releaseInternal()
+            if (!isGenerating()) {
+                releaseInternal()
+            }
         }
     }
 
@@ -127,6 +188,7 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         modelPtr.set(mPtr)
         contextPtr.set(cPtr)
         loadedModelPath.set(modelPath)
+        lastModelSpec.set(LoadedModelSpec(modelPath, contextSize, threads))
         LocalLlamaProvider.registerNativeDelegate(this)
         return true
     }
@@ -139,14 +201,25 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         stopToken: String,
         maxTokens: Int,
         grammar: String
-    ): String =
-        runBlocking(nativeDispatcher) {
+    ): String {
+        val myEpoch = generationEpoch.incrementAndGet()
+        return runBlocking(nativeDispatcher) {
             val sb = StringBuilder()
-            generateStreamWithGrammar(formattedPrompt, maxTokens, grammar, stopToken).collect { chunk ->
-                sb.append(chunk)
-            }
-            if (stopToken.isNotEmpty()) sb.toString().substringBefore(stopToken).trim() else sb.toString().trim()
+            runNativeGenerationOnNativeThread(
+                prompt = formattedPrompt,
+                maxTokens = maxTokens,
+                grammar = grammar,
+                stopToken = stopToken,
+                myEpoch = myEpoch,
+                onPiece = { piece ->
+                    sb.append(piece)
+                    !isEpochCancelled(myEpoch)
+                }
+            )
+            val raw = sb.toString()
+            if (stopToken.isNotEmpty()) raw.substringBefore(stopToken).trim() else raw.trim()
         }
+    }
 
     override fun generateStream(formattedPrompt: String, stopToken: String, maxTokens: Int): Flow<String> =
         generateStreamWithGrammar(formattedPrompt, maxTokens, "", stopToken)
@@ -155,9 +228,9 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         generateStreamWithGrammar(prompt, maxTokens, "", "")
 
     override fun cancelGeneration() {
-        isCancelled.set(true)
-        if (nativeLoaded.get()) {
-            runCatching { nativeAbortGeneration() }
+        val current = generationEpoch.get()
+        if (current > 0L) {
+            advanceCancelEpoch(current)
         }
     }
 
@@ -166,54 +239,97 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         maxTokens: Int,
         grammar: String,
         stopToken: String
-    ): Flow<String> = callbackFlow {
+    ): Flow<String> {
+        val myEpoch = generationEpoch.incrementAndGet()
+        return callbackFlow {
+            if (modelPtr.get() == 0L || contextPtr.get() == 0L || !nativeLoaded.get()) {
+                close(IllegalStateException("Native GGUF context not initialized"))
+                return@callbackFlow
+            }
+
+            try {
+                runNativeGenerationOnNativeThread(
+                    prompt = prompt,
+                    maxTokens = maxTokens,
+                    grammar = grammar,
+                    stopToken = stopToken,
+                    myEpoch = myEpoch,
+                    onPiece = { piece ->
+                        if (isEpochCancelled(myEpoch)) false
+                        else trySend(piece).isSuccess
+                    }
+                )
+                close()
+            } catch (t: Throwable) {
+                close(t)
+            }
+
+            awaitClose {
+                // Only abort this stream's epoch so a delayed awaitClose never kills a newer turn.
+                advanceCancelEpoch(myEpoch)
+            }
+        }.flowOn(nativeDispatcher)
+    }
+
+    /**
+     * Executes native llama.cpp inference synchronously on [nativeDispatcher].
+     * Handles UTF-8 multi-byte boundaries and stop-token buffering without intermediate channels.
+     */
+    private fun runNativeGenerationOnNativeThread(
+        prompt: String,
+        maxTokens: Int,
+        grammar: String,
+        stopToken: String,
+        myEpoch: Long,
+        onPiece: (String) -> Boolean
+    ) {
         val mPtr = modelPtr.get()
         val cPtr = contextPtr.get()
-        if (mPtr == 0L || cPtr == 0L || !nativeLoaded.get()) {
-            close(IllegalStateException("Native GGUF context not initialized"))
-            return@callbackFlow
+        if (mPtr == 0L || cPtr == 0L || !nativeLoaded.get() || isEpochCancelled(myEpoch)) {
+            return
         }
 
-        isCancelled.set(false)
-        var pendingUtf8 = ByteArray(0)
-        val pendingStopBuffer = StringBuilder()
-        var stopMatched = false
-
-        fun emitFilteredText(text: String): Boolean {
-            if (text.isEmpty()) return true
-            if (stopToken.isEmpty()) {
-                return trySend(text).isSuccess
-            }
-            pendingStopBuffer.append(text)
-            val hitIdx = pendingStopBuffer.indexOf(stopToken)
-            if (hitIdx >= 0) {
-                val safePrefix = pendingStopBuffer.substring(0, hitIdx)
-                pendingStopBuffer.clear()
-                stopMatched = true
-                if (safePrefix.isNotEmpty()) {
-                    trySend(safePrefix)
-                }
-                return false
-            }
-            val holdLen = longestSuffixPrefixLength(pendingStopBuffer, stopToken)
-            val safeEnd = pendingStopBuffer.length - holdLen
-            if (safeEnd > 0) {
-                val safeText = pendingStopBuffer.substring(0, safeEnd)
-                pendingStopBuffer.delete(0, safeEnd)
-                if (!trySend(safeText).isSuccess) return false
-            }
-            return true
-        }
-
+        activeGenerations.incrementAndGet()
         try {
+            var pendingUtf8 = ByteArray(0)
+            val pendingStopBuffer = StringBuilder()
+            var stopMatched = false
+
+            fun emitFilteredText(text: String): Boolean {
+                if (text.isEmpty()) return true
+                if (stopToken.isEmpty()) {
+                    return onPiece(text)
+                }
+                pendingStopBuffer.append(text)
+                val hitIdx = pendingStopBuffer.indexOf(stopToken)
+                if (hitIdx >= 0) {
+                    val safePrefix = pendingStopBuffer.substring(0, hitIdx)
+                    pendingStopBuffer.clear()
+                    stopMatched = true
+                    if (safePrefix.isNotEmpty()) {
+                        onPiece(safePrefix)
+                    }
+                    return false
+                }
+                val holdLen = longestSuffixPrefixLength(pendingStopBuffer, stopToken)
+                val safeEnd = pendingStopBuffer.length - holdLen
+                if (safeEnd > 0) {
+                    val safeText = pendingStopBuffer.substring(0, safeEnd)
+                    pendingStopBuffer.delete(0, safeEnd)
+                    if (!onPiece(safeText)) return false
+                }
+                return true
+            }
+
             nativeGenerateTokens(
                 contextPtr = cPtr,
                 modelPtr = mPtr,
                 prompt = prompt,
                 maxTokens = maxTokens,
                 grammar = grammar,
+                generationEpoch = myEpoch,
                 callback = TokenCallback { rawBytes ->
-                    if (isCancelled.get()) return@TokenCallback false
+                    if (isEpochCancelled(myEpoch)) return@TokenCallback false
                     val combined = if (pendingUtf8.isEmpty()) rawBytes else pendingUtf8 + rawBytes
                     val validEnd = findCompleteUtf8Boundary(combined)
                     pendingUtf8 = if (validEnd < combined.size) {
@@ -228,25 +344,20 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
                     true
                 }
             )
-            if (pendingUtf8.isNotEmpty() && !isCancelled.get() && !stopMatched) {
+            if (pendingUtf8.isNotEmpty() && !isEpochCancelled(myEpoch) && !stopMatched) {
                 emitFilteredText(pendingUtf8.decodeToString())
             }
-            if (!stopMatched && pendingStopBuffer.isNotEmpty() && !isCancelled.get()) {
+            if (!stopMatched && pendingStopBuffer.isNotEmpty() && !isEpochCancelled(myEpoch)) {
                 val tail = pendingStopBuffer.toString()
                 val cleanedTail = if (stopToken.isNotEmpty()) tail.substringBefore(stopToken) else tail
                 if (cleanedTail.isNotEmpty()) {
-                    trySend(cleanedTail)
+                    onPiece(cleanedTail)
                 }
             }
-            close()
-        } catch (t: Throwable) {
-            close(t)
+        } finally {
+            activeGenerations.decrementAndGet()
         }
-
-        awaitClose {
-            requestCancel()
-        }
-    }.flowOn(nativeDispatcher)
+    }
 
     private fun longestSuffixPrefixLength(buffer: CharSequence, target: String): Int {
         if (target.length <= 1 || buffer.isEmpty()) return 0
@@ -266,8 +377,9 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
     }
 
     override suspend fun release() {
+        // Abort active native decode BEFORE waiting for nativeDispatcher so release never deadlocks!
+        cancelGeneration()
         withContext(nativeDispatcher) {
-            requestCancel()
             releaseInternal()
         }
     }
@@ -321,9 +433,10 @@ object LlamaJniBridge : LocalInferenceEngine, OnDeviceInferenceDelegate {
         prompt: String,
         maxTokens: Int,
         grammar: String,
+        generationEpoch: Long,
         callback: TokenCallback
     )
-    private external fun nativeAbortGeneration()
+    private external fun nativeAbortGeneration(abortUpToEpoch: Long)
     private external fun nativeFreeContext(contextPtr: Long)
     private external fun nativeFreeModel(modelPtr: Long)
 }

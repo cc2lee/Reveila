@@ -1406,16 +1406,17 @@ open class AgenticFabric : SystemComponent() {
             val systemHome = context?.properties?.getProperty("system.home")
             val routingPrompt = resolveRoutingPromptWithSessionContext(session, intent)
             val customCapability = factory.matchCustomCapability(routingPrompt)
+            val isExplicitLocal = preferredProviderName.equals("On-Device Model", ignoreCase = true)
             val isExplicitNonLocal = !preferredProviderName.isNullOrBlank() &&
                 !preferredProviderName.equals("Auto", ignoreCase = true) &&
-                !preferredProviderName.equals("On-Device Model", ignoreCase = true)
+                !isExplicitLocal
             val assessment = TaskCapabilityRouter.assessTask(
                 intent = "auto",
                 prompt = routingPrompt,
-                executionTarget = "auto",
+                executionTarget = if (isExplicitLocal) "local" else "auto",
                 systemHome = systemHome,
-                localProvider = if (isExplicitNonLocal) null else factory.getProvider("On-Device Model"),
-                allowLocalSlm = !isExplicitNonLocal
+                localProvider = if (isExplicitNonLocal || isExplicitLocal) null else factory.getProvider("On-Device Model"),
+                allowLocalSlm = !isExplicitNonLocal && !isExplicitLocal
             )
             val effectiveTaskCategory = customCapability ?: assessment.taskCategory
 
@@ -1563,6 +1564,14 @@ open class AgenticFabric : SystemComponent() {
                     )
                 }
             } catch (e: ExecutionTimeoutException) {
+                val mayHaveUsedLocal = effectivePreferredProvider.isNullOrBlank() ||
+                    effectivePreferredProvider.equals("Auto", ignoreCase = true) ||
+                    effectivePreferredProvider.equals("On-Device Model", ignoreCase = true)
+                if (mayHaveUsedLocal) {
+                    // Abort native C++ llama_decode immediately so a timed-out turn does not keep
+                    // hogging the single native inference thread and RAM.
+                    runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+                }
                 val secs = ((turnBudgetMs + 999L) / 1000L).coerceAtLeast(1L)
                 val errMsg = "Request timed out after ${secs}s while waiting for the AI model. Please check your Internet or Reveila Cluster connectivity and retry."
                 logger.severe("[Fabric] AI Loop timeout: ${e.message}")

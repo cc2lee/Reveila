@@ -42,8 +42,11 @@ import kotlinx.datetime.toLocalDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -67,8 +70,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
     private var llmFactory: LlmProviderFactory? = null
     private var subject: Subject? = null
 
-    private var taskWorkerScope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private var taskWorkerScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    private val sandboxLock = PlatformLock()
     private val killedTaskIds: MutableSet<String> = mutableSetOf()
     private val runningTaskIds: MutableSet<String> = mutableSetOf()
     private val activeSandboxes: MutableMap<String, TaskExecutionSandbox> = mutableMapOf()
@@ -110,7 +114,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         s.principals.add(RolePrincipal("autonomous-agent"))
         this.subject = s
 
-        this.taskWorkerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        this.taskWorkerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
         resolveFabric()
         resolveOrchestration()
@@ -125,11 +129,15 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
 
     @Throws(Exception::class)
     override fun onStop() {
-        for (sbx in activeSandboxes.values.toList()) {
+        val sandboxes = sandboxLock.withLock {
+            val copy = activeSandboxes.values.toList()
+            activeSandboxes.clear()
+            runningTaskIds.clear()
+            copy
+        }
+        for (sbx in sandboxes) {
             sbx.killExecution()
         }
-        activeSandboxes.clear()
-        runningTaskIds.clear()
         taskWorkerScope.cancel()
     }
 
@@ -279,19 +287,26 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
     override fun isAuthorized(agentId: String): Boolean {
         if (globalEmergencyStopped) return false
         if (resolveOrchestration()?.isSuspended() == true) return false
-        return !killedTaskIds.contains(agentId)
+        return sandboxLock.withLock { !killedTaskIds.contains(agentId) }
     }
 
     override fun emergencyStopAll() {
         globalEmergencyStopped = true
         runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
         val gr = resolveGuardedRuntime()
-        for (sbx in activeSandboxes.values.toList()) {
+        val sandboxesToKill = sandboxLock.withLock {
+            val copy = activeSandboxes.values.toList()
+            activeSandboxes.clear()
+            runningTaskIds.clear()
+            copy
+        }
+        for (sbx in sandboxesToKill) {
             sbx.killExecution()
             gr?.killSandbox(sbx.sandboxId)
         }
-        activeSandboxes.clear()
-        runningTaskIds.clear()
+        if (!LocalInferencePriorityGate.hasInteractiveDemand()) {
+            runCatching { LocalLlamaProvider.nativeDelegate?.scheduleRelease() }
+        }
         resolveOrchestration()?.toggleSuspend(true)
 
         try {
@@ -489,8 +504,10 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             session = isolatedSession
         )
 
-        activeSandboxes[taskId] = sandbox
-        runningTaskIds.add(taskId)
+        sandboxLock.withLock {
+            activeSandboxes[taskId] = sandbox
+            runningTaskIds.add(taskId)
+        }
         resolveGuardedRuntime()?.resumeSandbox(sandboxId)
 
         taskDef["status"] = TaskExecutionSandbox.STATE_RUNNING
@@ -536,6 +553,10 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val isParallelSubtask = isParallelSubtaskDef(initialTaskDef)
 
         try {
+            // Advance immediately out of "Initializing sandbox..." so the UI never appears stuck
+            // during routing, audit logging, or preflight work.
+            sandbox.currentStep = "Stage 1/3 • Preparing task..."
+
             // Stage 0: Declarative / Hybrid Step Execution (Zero-LLM deterministic path for DECLARATIVE tasks;
             // works identically on Standalone Mobile, Desktop, and Server)
             val execMode = DeclarativeTaskInterpreter.ExecutionMode.parse(initialTaskDef["executionMode"] as? String)
@@ -812,6 +833,11 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
 
             if (fabric != null) {
                 val browserUpdatedBefore = ToolActivityHub.getSnapshot().browser.updatedAtMs
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null && isSelectedLocal) {
+                        runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+                    }
+                }
                 val rawResult = try {
                     if (taskSourceUrl.isNotBlank()) {
                         fabric.getToolCoordinator()?.virtualBrowser?.activeTaskSearchUrlOverride = taskSourceUrl
@@ -827,8 +853,12 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     )
                     fabric.processIntent(sandbox.session, subj, effectivePrompt, preferredProviderName = selectedProviderName)
                 } finally {
+                    cancelHandle?.dispose()
                     fabric.getToolCoordinator()?.virtualBrowser?.activeTaskSearchUrlOverride = null
                     TraceContextHolder.clear()
+                }
+                if (sandbox.isKilled()) {
+                    throw CancellationException("Task [$taskId] killed in sandbox [${sandbox.sandboxId}].")
                 }
                 @Suppress("UNCHECKED_CAST")
                 val resultAttachment = rawResult["toolAttachment"] as? Map<String, Any?>
@@ -1041,8 +1071,12 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                 )
             }
         } finally {
-            runningTaskIds.remove(taskId)
-            activeSandboxes.remove(taskId, sandbox)
+            sandboxLock.withLock {
+                runningTaskIds.remove(taskId)
+                if (activeSandboxes[taskId] === sandbox) {
+                    activeSandboxes.remove(taskId)
+                }
+            }
             resolveOrchestration()?.closeSession(sandbox.session.sessionId)
         }
     }
@@ -1135,6 +1169,9 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val tasksDir = resolveTasksDir()
         val files = fs.listRelativePaths(tasksDir, "json")
 
+        val (sandboxSnapshot, killedSnapshot) = sandboxLock.withLock {
+            activeSandboxes.toMap() to killedTaskIds.toSet()
+        }
         val tasksList = mutableListOf<Map<String, Any?>>()
         for (rel in files) {
             try {
@@ -1154,8 +1191,8 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
                     map["scheduleTime"] = "08:00"
                 }
 
-                val liveSandbox = activeSandboxes[taskId]
-                val isKilled = killedTaskIds.contains(taskId)
+                val liveSandbox = sandboxSnapshot[taskId]
+                val isKilled = killedSnapshot.contains(taskId)
                 val rawStatus = (map["status"] as? String)?.uppercase() ?: "ACTIVE"
                 val enabled = (map["enabled"] as? Boolean)
                     ?: (rawStatus !in listOf("PAUSED", "SUSPENDED", "KILLED", "STOPPED", "COMPLETED"))
@@ -1225,7 +1262,7 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
             "tasksDir" to tasksDir,
             "killSwitchEngaged" to engineSuspended,
             "tasks" to sortedTasks,
-            "activeSandboxes" to activeSandboxes.values.map { it.toMetadataMap() },
+            "activeSandboxes" to sandboxSnapshot.values.map { it.toMetadataMap() },
             "notifications" to taskNotifications.take(20),
             "activeSessions" to activeSessions,
             "auditLogs" to auditLogs
@@ -2195,7 +2232,12 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val (filePath, existing) = findTaskFile(taskId)
             ?: return """{"error":"Task not found: $taskId"}"""
         globalEmergencyStopped = false
-        killedTaskIds.remove(taskId)
+        if (resolveOrchestration()?.isSuspended() == true) {
+            // Clear stale global suspend flag on explicit manual / promoted task run so the
+            // newly launched sandbox does not hang indefinitely at checkExecutionGate().
+            resolveOrchestration()?.toggleSuspend(false)
+        }
+        sandboxLock.withLock { killedTaskIds.remove(taskId) }
         existing["enabled"] = true
         val updated = dispatchTaskToSandbox(filePath, existing, triggeredManually = true, approvedByUser = false)
         return JsonUtil.toJsonString(updated)
@@ -2261,16 +2303,26 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val fs = PlatformFileSystem()
         val title = (existing["title"] as? String) ?: taskId
 
-        val liveSandbox = activeSandboxes.remove(taskId)
+        val (liveSandbox, hasOtherActiveSandboxes) = sandboxLock.withLock {
+            val removed = activeSandboxes.remove(taskId)
+            killedTaskIds.add(taskId)
+            runningTaskIds.remove(taskId)
+            removed to activeSandboxes.isNotEmpty()
+        }
         if (liveSandbox != null) {
             runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
             liveSandbox.killExecution()
             resolveGuardedRuntime()?.killSandbox(liveSandbox.sandboxId)
             resolveOrchestration()?.closeSession(liveSandbox.session.sessionId)
+        } else {
+            runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
+        }
+        // Release native GGUF model + KV cache memory when no other local task/chat is running
+        // so killing a hung/heavy task genuinely returns RAM to the OS (it lazily reloads on next prompt).
+        if (!hasOtherActiveSandboxes && !LocalInferencePriorityGate.hasInteractiveDemand()) {
+            runCatching { LocalLlamaProvider.nativeDelegate?.scheduleRelease() }
         }
 
-        killedTaskIds.add(taskId)
-        runningTaskIds.remove(taskId)
         existing["enabled"] = false
         existing["status"] = "KILLED"
         existing["sandboxId"] = ""
@@ -2368,15 +2420,21 @@ open class AutonomousAgent : SystemComponent(), KillSwitch {
         val (filePath, _) = findTaskFile(taskId)
             ?: return """{"deleted":false,"taskId":"$taskId"}"""
         val fs = PlatformFileSystem()
-        val liveSandbox = activeSandboxes.remove(taskId)
+        val (liveSandbox, hasOtherActiveSandboxes) = sandboxLock.withLock {
+            val removed = activeSandboxes.remove(taskId)
+            killedTaskIds.remove(taskId)
+            runningTaskIds.remove(taskId)
+            removed to activeSandboxes.isNotEmpty()
+        }
         if (liveSandbox != null) {
             runCatching { LocalLlamaProvider.nativeDelegate?.cancelGeneration() }
             liveSandbox.killExecution()
             resolveGuardedRuntime()?.killSandbox(liveSandbox.sandboxId)
             resolveOrchestration()?.closeSession(liveSandbox.session.sessionId)
+            if (!hasOtherActiveSandboxes && !LocalInferencePriorityGate.hasInteractiveDemand()) {
+                runCatching { LocalLlamaProvider.nativeDelegate?.scheduleRelease() }
+            }
         }
-        killedTaskIds.remove(taskId)
-        runningTaskIds.remove(taskId)
         fs.delete(filePath)
         recordAuditLog("TASK_DELETED", "Deleted task definition [$taskId].")
         return """{"deleted":true,"taskId":"$taskId"}"""

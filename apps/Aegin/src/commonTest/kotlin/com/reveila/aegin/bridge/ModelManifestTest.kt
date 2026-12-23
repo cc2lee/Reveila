@@ -189,7 +189,8 @@ class ModelManifestTest {
         // Verify ModelTierCatalog target-aware tiers & safety review heuristics
         assertEquals(ModelTierCatalog.MODEL_7B, ModelTierCatalog.resolveTier(16.0, "desktop").second)
         assertEquals(ModelTierCatalog.MODEL_14B, ModelTierCatalog.resolveTier(32.0, "desktop").second)
-        assertEquals(ModelTierCatalog.MODEL_GEMMA_2B, ModelTierCatalog.resolveTier(8.0, "android").second)
+        assertEquals(0, ModelTierCatalog.resolveTier(8.0, "android").third)
+        assertEquals(ModelTierCatalog.MODEL_3B, ModelTierCatalog.resolveTier(12.0, "android").second)
         assertFalse(ModelTierCatalog.isSafetyReviewCapableModel(ModelTierCatalog.MODEL_0_5B))
         assertFalse(ModelTierCatalog.isSafetyReviewCapableModel(ModelTierCatalog.MODEL_GEMMA_2B))
         assertTrue(ModelTierCatalog.isSafetyReviewCapableModel(ModelTierCatalog.MODEL_7B))
@@ -346,6 +347,192 @@ class ModelManifestTest {
         assertEquals(
             "Qwen 4 • Workstation (35B-A3B)",
             AeginDisplayMapper.modelDisplayName(ModelTierCatalog.MODEL_QWEN4_35B_A3B)
+        )
+    }
+
+    @Test
+    fun testParseManifestV3VoiceModelsAndRuntimes() {
+        val raw = """
+            {
+              "schemaVersion": 3,
+              "downloadBaseUrl": "https://mirror.example.org",
+              "models": [],
+              "voiceModels": [
+                {
+                  "modelId": "whisper-tiny-en",
+                  "displayName": "Whisper Tiny (English)",
+                  "filename": "ggml-tiny.en.bin",
+                  "language": "en",
+                  "multilingual": false,
+                  "repoPath": "whisper/ggml-tiny.en.bin",
+                  "approxSizeBytes": 77704715
+                },
+                {
+                  "modelId": "whisper-base-multilingual",
+                  "displayName": "Whisper Base (Multilingual)",
+                  "filename": "ggml-base.bin",
+                  "language": "multilingual",
+                  "multilingual": true,
+                  "repoPath": "https://cdn.example.org/voice/ggml-base.bin",
+                  "approxSizeBytes": 147964211
+                }
+              ],
+              "runtimes": [
+                {
+                  "runtimeId": "llama-server",
+                  "displayName": "Local GGUF Runtime",
+                  "localSubdir": "runtimes",
+                  "releasesApiUrl": "https://mirror.example.org/runtimes/releases.json",
+                  "directUrls": {
+                    "windows-x64": "https://mirror.example.org/runtimes/llama-win-x64.zip"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val manifest = AeginBridge.parseModelManifest(raw)
+        assertEquals(3, manifest.schemaVersion)
+        val enVoice = AeginBridge.resolveVoiceModelEntry(manifest, multilingual = false)
+        assertNotNull(enVoice)
+        assertEquals("ggml-tiny.en.bin", enVoice.filename)
+        assertEquals("https://mirror.example.org/whisper/ggml-tiny.en.bin", AeginBridge.buildVoiceModelDownloadUrl(manifest, enVoice))
+
+        val multiVoice = AeginBridge.resolveVoiceModelEntry(manifest, multilingual = true)
+        assertNotNull(multiVoice)
+        assertEquals("https://cdn.example.org/voice/ggml-base.bin", AeginBridge.buildVoiceModelDownloadUrl(manifest, multiVoice))
+
+        val runtime = AeginBridge.resolveRuntimeEntry(manifest, "llama-server")
+        assertNotNull(runtime)
+        assertEquals("https://mirror.example.org/runtimes/llama-win-x64.zip", runtime.directUrls["windows-x64"])
+    }
+
+    @Test
+    fun testExternalizedHardwareRequirementsAdjustGatingWithoutCodeChanges() {
+        // Simulate a future manifest.json lowering mobile requirements to 8 GB RAM
+        // with a new efficient 1.5B model — zero Kotlin code changes required!
+        val futureManifestJson = """
+            {
+              "schemaVersion": 3,
+              "downloadBaseUrl": "https://mirror.example.org",
+              "hardwareRequirements": {
+                "mobile": {
+                  "enabled": true,
+                  "optInOnly": true,
+                  "minPhysicalRamGb": 8.0,
+                  "minUsableRamGb": 6.5,
+                  "minDiskBufferGb": 1.0,
+                  "requireArm64DotProd": true,
+                  "requireArm64Fp16": true,
+                  "contextSizeByUsableRamGb": [
+                    { "minUsableRamGb": 10.5, "contextSize": 4096 },
+                    { "minUsableRamGb": 6.5, "contextSize": 2048 }
+                  ]
+                }
+              },
+              "models": [
+                {
+                  "modelId": "future-compact-1.5b",
+                  "filename": "future-compact-1.5b-q4.gguf",
+                  "targets": ["android"],
+                  "minRamGb": 8.0,
+                  "recommendedRamGb": 8.0,
+                  "approxSizeBytes": 950000000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val manifest = AeginBridge.parseModelManifest(futureManifestJson)
+        val policy = AeginBridge.resolveHardwarePolicy(manifest, "android")
+        assertEquals(6.5, policy.minUsableRamGb)
+        assertEquals(2048, policy.resolveContextSize(7.2))
+        assertEquals(4096, policy.resolveContextSize(11.2))
+
+        // An 8 GB phone (7.2 GB usable MemTotal) is now unlocked purely via manifest.json
+        val rec = ModelTierCatalog.recommendModel(
+            EnvironmentProfile(
+                target = "android",
+                totalRamGb = 7.2,
+                availableRamGb = 2.0,
+                freeDiskGb = 10.0,
+                hardwarePolicy = policy,
+                manifestModels = manifest.models
+            )
+        )
+        assertTrue(rec.hasEnoughStorage)
+        assertEquals("future-compact-1.5b-q4.gguf", rec.recommendedModel)
+
+        // Setting enabled=false in config cleanly disables on-device even on 16 GB devices
+        val disabledPolicy = policy.copy(enabled = false)
+        val disabledRec = ModelTierCatalog.recommendModel(
+            EnvironmentProfile(
+                target = "android",
+                totalRamGb = 16.0,
+                availableRamGb = 10.0,
+                freeDiskGb = 50.0,
+                hardwarePolicy = disabledPolicy,
+                manifestModels = manifest.models
+            )
+        )
+        assertFalse(disabledRec.hasEnoughStorage)
+        assertEquals(0, disabledRec.recommendedModelSizeMb)
+    }
+
+    @Test
+    fun testUnified3TierDownloadUrlResolutionAndSubPathMapping() {
+        val raw = """
+            {
+              "schemaVersion": 3,
+              "downloadBaseUrl": "https://huggingface.co",
+              "downloadPaths": {
+                "llms": "models-gguf",
+                "whisper": "voice-stt",
+                "runtimes": "runtimes",
+                "plugins": "plugins",
+                "libs": "libs"
+              }
+            }
+        """.trimIndent()
+        val manifest = AeginBridge.parseModelManifest(raw)
+
+        assertEquals("models-gguf", AeginBridge.resolveDownloadSubPath(manifest, "llms"))
+        assertEquals("voice-stt", AeginBridge.resolveDownloadSubPath(manifest, "whisper"))
+        assertEquals("plugins", AeginBridge.resolveDownloadSubPath(manifest, "plugins"))
+
+        // 1. Dedicated host takes precedence, 2. Cluster Lead unified path, 3. Manifest upstream
+        val urls = AeginBridge.resolveDownloadUrls(
+            manifest = manifest,
+            category = "llms",
+            fileName = "qwen2.5-3b-instruct-q4_k_m.gguf",
+            downloadBaseUrl = "https://downloads.mycompany.internal/",
+            clusterLeaderUrl = "http://192.168.1.50:8080/",
+            upstreamUrl = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf?download=true"
+        )
+        assertEquals(
+            listOf(
+                "https://downloads.mycompany.internal/models-gguf/qwen2.5-3b-instruct-q4_k_m.gguf",
+                "http://192.168.1.50:8080/api/cluster/downloads/models-gguf/qwen2.5-3b-instruct-q4_k_m.gguf",
+                "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf?download=true"
+            ),
+            urls
+        )
+
+        // Without dedicated host, Cluster Lead is first
+        val clusterFirst = AeginBridge.resolveDownloadUrls(
+            manifest = manifest,
+            category = "whisper",
+            fileName = "ggml-tiny.en.bin",
+            downloadBaseUrl = "",
+            clusterLeaderUrl = "http://192.168.1.50:8080",
+            upstreamUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
+        )
+        assertEquals(
+            listOf(
+                "http://192.168.1.50:8080/api/cluster/downloads/voice-stt/ggml-tiny.en.bin",
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
+            ),
+            clusterFirst
         )
     }
 }

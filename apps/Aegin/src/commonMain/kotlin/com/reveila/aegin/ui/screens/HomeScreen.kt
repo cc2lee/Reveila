@@ -606,17 +606,31 @@ fun HomeScreen(
             val (providers, wProv, _) = AeginBridge.parseLlmSettingsJson(rawLlm)
             val aProv = AeginBridge.extractAssistantLlm(rawLlm)
 
+            val deviceCaps = try {
+                AeginBridge.getDeviceCapabilities()
+            } catch (_: Exception) {
+                null
+            }
+            val canRunLocal = deviceCaps?.canRunLocalGguf ?: true
             val localConfig = providers.find {
                 it.name == "On-Device Model" || it.type.equals("Local", ignoreCase = true)
             }
-            val localCheck = AeginBridge.checkLocalModelAvailability(localConfig?.model.orEmpty())
-            val localBackendTested = try {
-                AeginBridge.invoke("LlmProviderFactory", "isProviderTested", listOf("On-Device Model"))
-                    .trim().equals("true", ignoreCase = true)
-            } catch (_: Exception) {
-                localConfig?.tested == true
+            val localCheck = if (canRunLocal) {
+                AeginBridge.checkLocalModelAvailability(localConfig?.model.orEmpty())
+            } else {
+                null
             }
-            val localAvailable = localCheck.existsLocally || (localConfig?.tested == true && localBackendTested)
+            val localBackendTested = if (canRunLocal) {
+                try {
+                    AeginBridge.invoke("LlmProviderFactory", "isProviderTested", listOf("On-Device Model"))
+                        .trim().equals("true", ignoreCase = true)
+                } catch (_: Exception) {
+                    localConfig?.tested == true
+                }
+            } else {
+                false
+            }
+            val localAvailable = canRunLocal && (localCheck?.existsLocally == true || (localConfig?.tested == true && localBackendTested))
 
             val externalProviders = providers.filter {
                 it.name != "On-Device Model" &&

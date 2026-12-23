@@ -99,16 +99,43 @@ class ModelTierCatalogTest {
     }
 
     @Test
-    fun androidFlagshipStepsDownWhenDiskOrAvailableRamIsTight() {
+    fun mainstream8GbPhoneIsBlockedFromOnDeviceInference() {
+        val rec = ModelTierCatalog.recommendModel(
+            EnvironmentProfile(
+                target = "android",
+                totalRamGb = 7.2, // Typical 8 GB Android phone usable MemTotal
+                availableRamGb = 2.0,
+                freeDiskGb = 40.0
+            )
+        )
+        assertFalse(rec.hasEnoughStorage)
+        assertEquals(0, rec.recommendedModelSizeMb)
+        assertTrue(rec.hardwareTier.contains("12 GB", ignoreCase = true))
+    }
+
+    @Test
+    fun androidHighMemory12GbDeviceSelects3BAndStepsDownTo2BWhenConstrained() {
+        val ideal = ModelTierCatalog.recommendModel(
+            EnvironmentProfile(
+                target = "android",
+                totalRamGb = 11.2, // 12 GB Android flagship/tablet usable MemTotal
+                availableRamGb = 6.0,
+                freeDiskGb = 20.0
+            )
+        )
+        assertEquals(ModelTierCatalog.MODEL_3B, ideal.recommendedModel)
+        assertTrue(ideal.hasEnoughStorage)
+        assertEquals("", ideal.downgradedReason)
+
         val diskTight = ModelTierCatalog.recommendModel(
             EnvironmentProfile(
                 target = "android",
                 totalRamGb = 12.0,
                 availableRamGb = 6.0,
-                freeDiskGb = 2.8 // Fits 1.5B (~2.55 GB with 1.5 GB buffer), not 3B (~3.46 GB) or Gemma 2B (~3.09 GB)
+                freeDiskGb = 3.2 // Fits Gemma 2B (~3.09 GB with 1.5 GB buffer), not 3B (~3.46 GB)
             )
         )
-        assertEquals(ModelTierCatalog.MODEL_1_5B, diskTight.recommendedModel)
+        assertEquals(ModelTierCatalog.MODEL_GEMMA_2B, diskTight.recommendedModel)
         assertTrue(diskTight.hasEnoughStorage)
         assertTrue(diskTight.downgradedReason.contains("disk", ignoreCase = true))
 
@@ -116,11 +143,11 @@ class ModelTierCatalogTest {
             EnvironmentProfile(
                 target = "android",
                 totalRamGb = 12.0,
-                availableRamGb = 1.8, // Too tight for 3B (3.0 GB) and 2B (2.2 GB), fits 1.5B (1.5 GB)
+                availableRamGb = 2.5, // Too tight for 3B (3.0 GB), fits Gemma 2B (2.2 GB)
                 freeDiskGb = 20.0
             )
         )
-        assertEquals(ModelTierCatalog.MODEL_1_5B, ramTight.recommendedModel)
+        assertEquals(ModelTierCatalog.MODEL_GEMMA_2B, ramTight.recommendedModel)
         assertTrue(ramTight.hasEnoughStorage)
         assertTrue(ramTight.downgradedReason.contains("RAM", ignoreCase = true))
     }

@@ -156,7 +156,8 @@ class LibraryProvisioner(
     private val libsDir: File,
     private val downloadBaseUrl: String?,
     private val httpClient: LibraryHttpClient = JvmLibraryHttpClient(),
-    private val logger: PlatformLogger? = null
+    private val logger: PlatformLogger? = null,
+    private val clusterLeaderUrl: String? = null
 ) {
 
     private data class InstalledRecord(
@@ -218,6 +219,22 @@ class LibraryProvisioner(
                         logger?.warning("Library '$safeName' exists locally; download.base.url is not configured so skipping update check.")
                         resolved.add(targetFile)
                         skipped.add(targetFile)
+                        continue
+                    }
+                    // Single-device local downloads folder fallback: <systemHome>/downloads/libs/<safeName>
+                    val localDownloadJar = libsDir.parentFile?.let { File(it, "downloads/libs/$safeName") }
+                    if (localDownloadJar != null && localDownloadJar.exists() && localDownloadJar.isFile) {
+                        val computedSha = computeSha256(localDownloadJar)
+                        if (!effectiveReq.sha256.isNullOrBlank() &&
+                            !computedSha.equals(effectiveReq.sha256.trim(), ignoreCase = true)
+                        ) {
+                            throw IllegalStateException(
+                                "SHA-256 mismatch for local library '$safeName': expected ${effectiveReq.sha256}, got $computedSha"
+                            )
+                        }
+                        localDownloadJar.copyTo(targetFile, overwrite = true)
+                        resolved.add(targetFile)
+                        downloaded.add(targetFile)
                         continue
                     }
                     throw IllegalStateException(
@@ -372,11 +389,19 @@ class LibraryProvisioner(
         return DownloadDecision(shouldDownload = false, reason = "local copy matches version/publish date")
     }
 
+    private fun resolveEffectiveLibsBaseUrl(): String? {
+        val dedicated = downloadBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        if (dedicated != null) return "$dedicated/libs"
+        val leader = clusterLeaderUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        if (leader != null) return "$leader/api/cluster/downloads/libs"
+        return null
+    }
+
     private fun fetchRemoteManifestOnce(): Map<String, LibraryDescriptor> {
         if (manifestFetched) return cachedRemoteManifest ?: emptyMap()
         manifestFetched = true
-        val base = downloadBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return emptyMap()
-        val raw = httpClient.fetchText("$base/libs/manifest.json") ?: return emptyMap()
+        val libsBase = resolveEffectiveLibsBaseUrl() ?: return emptyMap()
+        val raw = httpClient.fetchText("$libsBase/manifest.json") ?: return emptyMap()
         val parsed = LinkedHashMap<String, LibraryDescriptor>()
         try {
             val root = JsonUtil.parseJsonStringToMap(raw)
@@ -391,7 +416,7 @@ class LibraryProvisioner(
                 }
             }
         } catch (e: Exception) {
-            logger?.warning("Failed to parse remote library manifest from $base/libs/manifest.json: ${e.message}")
+            logger?.warning("Failed to parse remote library manifest from $libsBase/manifest.json: ${e.message}")
         }
         cachedRemoteManifest = parsed
         return parsed
@@ -413,11 +438,14 @@ class LibraryProvisioner(
             if (desc.url.startsWith("http://") || desc.url.startsWith("https://")) {
                 return desc.url
             }
-            val base = downloadBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
-            return "$base/${desc.url.trimStart('/')}"
+            val dedicated = downloadBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+            if (dedicated != null) return "$dedicated/${desc.url.trimStart('/')}"
+            val leader = clusterLeaderUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+            if (leader != null) return "$leader/api/cluster/downloads/${desc.url.trimStart('/')}"
+            return null
         }
-        val base = downloadBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
-        return "$base/libs/$safeName"
+        val libsBase = resolveEffectiveLibsBaseUrl() ?: return null
+        return "$libsBase/$safeName"
     }
 
     private fun loadInstalledRecords(): Map<String, InstalledRecord> {

@@ -117,6 +117,7 @@ actual object PlatformEngineBridge {
             liveBrowserDriver = AndroidLiveBrowserDriver(app)
         }
         com.reveila.tools.browser.VirtualBrowser.defaultLiveDriverProvider = { liveBrowserDriver }
+        com.reveila.ai.LocalLlamaProvider.onDemandModelLoader = { ensureLocalModelLoadedBlocking() }
     }
 
     fun getLiveBrowserDriver(): AndroidLiveBrowserDriver? = liveBrowserDriver
@@ -340,16 +341,20 @@ actual object PlatformEngineBridge {
     }
 
     /**
-     * Ported from ReveilaService.java:
-     * Reads `download.base.url` and `ai.llm.model.name` from `reveila.properties`,
-     * downloads the `.gguf` file from `{download.base.url}/llms/{ai.llm.model.name}` (with dev fallback to
-     * `http://10.0.2.2:8000` and `http://127.0.0.1:8000` when `adb reverse tcp:8000 tcp:8000` is active),
-     * and launches `libllama-server.so` on `127.0.0.1:8080`.
+     * Loads an already-opted-in, verified local GGUF model on eligible 12 GB+ devices.
+     * On-device LLM inference is strictly opt-in on mobile/tablet: startup NEVER auto-downloads
+     * model weights and mainstream (< 12 GB RAM) phones remain Cloud / Paired Cluster only.
      */
     fun startLocalLlmServerAsync() {
         if (!llmStarting.compareAndSet(false, true)) return
         llmExecutor.execute {
             try {
+                val initialPreflight = verifyModelPreflightBlocking(0L)
+                if (!initialPreflight.allowed) {
+                    Log.i(TAG, "On-device GGUF disabled on this device: ${initialPreflight.reason}")
+                    return@execute
+                }
+
                 if (isLlmServerHealthy("http://127.0.0.1:8080/health")) {
                     Log.i(TAG, "Local llama-server is already healthy on 127.0.0.1:8080.")
                     return@execute
@@ -357,47 +362,11 @@ actual object PlatformEngineBridge {
 
                 val exeFile = findLlamaServerExecutable()
                 val modelDir = resolveModelsStagingDir()
-                val (baseUrl, targetModelName) = readLlmDownloadConfig()
-                var modelFile = findModelFile(modelDir, targetModelName)
-
-                val initialPreflight = verifyModelPreflightBlocking(modelFile?.length() ?: 0L)
-                if (!initialPreflight.allowed) {
-                    Log.w(TAG, "Local GGUF preflight blocked startup: ${initialPreflight.reason}")
-                    return@execute
-                }
+                val (_, targetModelName) = readLlmDownloadConfig()
+                val modelFile = findModelFile(modelDir, targetModelName)
 
                 if (modelFile == null || !modelFile.exists()) {
-                    val downloadTarget = File(modelDir, targetModelName)
-                    val (_, expectedSha) = resolveManifestCandidates(targetModelName)
-                    // Startup only checks reachable local LAN/dev asset servers; public Hugging Face downloads
-                    // are initiated explicitly via Studio after the user reviews size and Wi-Fi warnings.
-                    val rawCandidates = buildList {
-                        add("http://127.0.0.1:8000/llms/$targetModelName")
-                        add("http://10.0.2.2:8000/llms/$targetModelName")
-                        if (!baseUrl.isNullOrBlank()) {
-                            add("${baseUrl.trim().trimEnd('/')}/llms/$targetModelName")
-                        }
-                    }.distinct()
-                    val candidateUrls = rawCandidates.filter { isEndpointReachableQuick(it, timeoutMs = 800) }
-
-                    if (candidateUrls.isNotEmpty()) {
-                        Log.i(TAG, "Attempting startup GGUF download [$targetModelName] from ${candidateUrls.size} endpoint(s)...")
-                        val outcome = runBlocking {
-                            ResumableModelDownloader.downloadWithResume(
-                                urls = candidateUrls,
-                                targetFile = downloadTarget,
-                                expectedSha256 = expectedSha,
-                                userAgent = "Aegin-Reveila-Startup/1.0"
-                            )
-                        }
-                        if (outcome.succeeded) {
-                            modelFile = downloadTarget
-                        }
-                    }
-                }
-
-                if (modelFile == null || !modelFile.exists()) {
-                    Log.w(TAG, "No local .gguf model found and download endpoints were unreachable.")
+                    Log.i(TAG, "No opted-in local GGUF model staged yet; awaiting explicit user download in Setup/Settings.")
                     return@execute
                 }
 
@@ -409,7 +378,10 @@ actual object PlatformEngineBridge {
 
                 // Primary path: safe JNI mmap() gate via AeginModelLoader -> LlamaJniBridge
                 val loadedViaJni = try {
-                    AeginModelLoader(modelDir).loadVerifiedFileBlocking(modelFile)
+                    AeginModelLoader(modelDir).loadVerifiedFileBlocking(
+                        ggufFile = modelFile,
+                        contextSize = recommendedAndroidContextSize()
+                    )
                 } catch (e: Exception) {
                     Log.w(TAG, "AeginModelLoader skipped JNI mmap for ${modelFile.name}: ${e.message}")
                     false
@@ -560,7 +532,13 @@ actual object PlatformEngineBridge {
         val f1 = File(modelDir, configuredModelName)
         if (f1.exists() && f1.length() > 0) return f1
 
-        // 2. Check legacy getExternalFilesDir("llms")
+        // 2. Check sovereign local downloads directory (<systemHome>/downloads/<llmsSubPath>)
+        val llmsSubPath = AeginBridge.resolveDownloadSubPath(readModelManifest(), "llms")
+        val localDownloadsLlms = File(resolveSystemHomeDir(), "downloads/$llmsSubPath")
+        val fLocal = File(localDownloadsLlms, configuredModelName)
+        if (fLocal.exists() && fLocal.length() > 0) return fLocal
+
+        // 3. Check legacy getExternalFilesDir("llms")
         val extLlms = appContext?.getExternalFilesDir("llms")
         if (extLlms != null) {
             val fExt = File(extLlms, configuredModelName)
@@ -569,11 +547,13 @@ actual object PlatformEngineBridge {
             if (anyExt != null && anyExt.length() > 0) return anyExt
         }
 
-        // 3. Check any .gguf in no_backup models staging dir
+        // 4. Check any .gguf in no_backup models staging dir or local downloads/llms
         val dirModels = modelDir.listFiles { _, name -> name.endsWith(".gguf", ignoreCase = true) }
         if (!dirModels.isNullOrEmpty()) return dirModels[0]
+        val dlModels = localDownloadsLlms.listFiles { _, name -> name.endsWith(".gguf", ignoreCase = true) }
+        if (!dlModels.isNullOrEmpty()) return dlModels[0]
 
-        // 4. Check /data/local/tmp
+        // 5. Check /data/local/tmp
         val f2 = File("/data/local/tmp", configuredModelName)
         if (f2.exists() && f2.length() > 0) return f2
         val tmpModels = File("/data/local/tmp").listFiles { _, name -> name.endsWith(".gguf", ignoreCase = true) }
@@ -583,12 +563,19 @@ actual object PlatformEngineBridge {
     }
 
     private fun readModelManifest(): LocalModelManifest {
-        val sysHomeFile = File(resolveSystemHomeDir(), "models/manifest.json")
+        val homeDir = resolveSystemHomeDir()
+        // Allow operator/owner overrides in <systemHome>/downloads/manifest.json or <systemHome>/models/manifest.json
+        // before falling back to the app-bundled manifest.json.
+        val downloadsOverride = File(homeDir, "downloads/manifest.json")
+        val sysHomeFile = File(homeDir, "models/manifest.json")
         val rawJson = try {
-            if (sysHomeFile.exists()) {
-                sysHomeFile.readText(Charsets.UTF_8)
-            } else {
-                appContext?.assets?.open("reveila/models/manifest.json")?.bufferedReader()?.use { it.readText() } ?: "{}"
+            when {
+                downloadsOverride.exists() && downloadsOverride.length() > 0L ->
+                    downloadsOverride.readText(Charsets.UTF_8)
+                sysHomeFile.exists() && sysHomeFile.length() > 0L ->
+                    sysHomeFile.readText(Charsets.UTF_8)
+                else ->
+                    appContext?.assets?.open("reveila/models/manifest.json")?.bufferedReader()?.use { it.readText() } ?: "{}"
             }
         } catch (_: Exception) {
             "{}"
@@ -638,8 +625,10 @@ actual object PlatformEngineBridge {
     private fun findExactModelFile(modelDir: File, requestedModelName: String): File? {
         val target = requestedModelName.trim()
         if (target.isEmpty()) return null
+        val llmsSubPath = AeginBridge.resolveDownloadSubPath(readModelManifest(), "llms")
         val candidatesDirs = buildList {
             add(modelDir)
+            add(File(resolveSystemHomeDir(), "downloads/$llmsSubPath"))
             appContext?.getExternalFilesDir("llms")?.let { add(it) }
             add(File("/data/local/tmp"))
         }
@@ -679,7 +668,8 @@ actual object PlatformEngineBridge {
         val loaded = try {
             AeginModelLoader(modelDir).loadVerifiedFileBlocking(
                 ggufFile = downloadTarget,
-                expectedSha256 = expectedSha
+                expectedSha256 = expectedSha,
+                contextSize = recommendedAndroidContextSize()
             )
         } catch (e: Exception) {
             Log.w(TAG, "AeginModelLoader gate blocked load after download: ${e.message}")
@@ -840,6 +830,40 @@ actual object PlatformEngineBridge {
                     return@withContext false
                 }
 
+                val preflight = verifyModelPreflightBlocking(check.approxSizeBytes)
+                if (!preflight.allowed) {
+                    modelDownloadState.value = LocalModelDownloadState(
+                        status = "FAILED",
+                        modelName = check.modelName,
+                        message = preflight.reason
+                    )
+                    return@withContext false
+                }
+
+                val manifest = readModelManifest()
+                val llmsSubPath = AeginBridge.resolveDownloadSubPath(manifest, "llms")
+                // Single-device local downloads folder check (<systemHome>/downloads/<subPath>) — zero network!
+                val localMirror = File(resolveSystemHomeDir(), "downloads/$llmsSubPath/${check.modelName}")
+                if (localMirror.exists() && ResumableModelDownloader.hasValidGgufHeader(localMirror)) {
+                    val (loaded, _) = replaceAndLoadModel(
+                        modelDir = modelDir,
+                        downloadTarget = localMirror,
+                        keepModelName = check.modelName,
+                        expectedSha = "",
+                        deleteExistingModels = deleteExistingModels
+                    )
+                    modelDownloadState.value = LocalModelDownloadState(
+                        status = "COMPLETED",
+                        modelName = check.modelName,
+                        downloadedBytes = localMirror.length(),
+                        totalBytes = localMirror.length(),
+                        percent = 100,
+                        sourceUrl = localMirror.absolutePath,
+                        message = if (loaded) "${check.modelName} loaded from local downloads folder." else "${check.modelName} staged locally."
+                    )
+                    return@withContext loaded
+                }
+
                 val (manifestUrls, manifestSha) = if (overrideUrl != null) {
                     listOf(overrideUrl) to ""
                 } else {
@@ -847,16 +871,28 @@ actual object PlatformEngineBridge {
                 }
                 val expectedSha = if (overrideUrl != null) "" else manifestSha
                 val (baseUrl, _) = readLlmDownloadConfig()
-                val candidateUrls = buildList {
-                    addAll(manifestUrls)
-                    if (overrideUrl == null && !baseUrl.isNullOrBlank()) {
-                        add("${baseUrl.trim().trimEnd('/')}/llms/${check.modelName}")
-                    }
-                    if (overrideUrl == null && manifestUrls.isEmpty() && baseUrl.isNullOrBlank()) {
-                        add("http://127.0.0.1:8000/llms/${check.modelName}")
-                        add("http://10.0.2.2:8000/llms/${check.modelName}")
-                    }
-                }.distinct()
+                val pairedMode = getStorageItem("paired_cluster_mode")
+                val clusterLead = if (pairedMode == "MOBILE_PAIRED") {
+                    getStorageItem("paired_cluster_leader_url")?.trim().orEmpty()
+                } else {
+                    ""
+                }
+                // Unified 3-tier resolution:
+                // 1. Dedicated host: ${download.base.url}/<subPath>/<fileName> (precedence)
+                // 2. Cluster Lead:   ${cluster.leader.url}/api/cluster/downloads/<subPath>/<fileName>
+                // 3. Manifest entry: models/manifest.json upstream URL
+                val candidateUrls = if (overrideUrl != null) {
+                    listOf(overrideUrl)
+                } else {
+                    AeginBridge.resolveDownloadUrls(
+                        manifest = manifest,
+                        category = "llms",
+                        fileName = check.modelName,
+                        downloadBaseUrl = baseUrl,
+                        clusterLeaderUrl = clusterLead,
+                        upstreamUrl = manifestUrls.firstOrNull()
+                    )
+                }
 
                 if (candidateUrls.isEmpty()) {
                     modelDownloadState.value = LocalModelDownloadState(
@@ -1410,6 +1446,10 @@ actual object PlatformEngineBridge {
         val freeDiskGb = availableDiskBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
         val cpuCores = Runtime.getRuntime().availableProcessors()
 
+        // Externalized hardware gating policy from <systemHome>/models/manifest.json (hardwareRequirements.mobile)
+        val manifest = readModelManifest()
+        val mobilePolicy = AeginBridge.resolveHardwarePolicy(manifest, "android")
+
         // Environment-validated Hardware Tiering Matrix with automatic disk & available-RAM step-down
         val recommendation = ModelTierCatalog.recommendModel(
             EnvironmentProfile(
@@ -1418,7 +1458,10 @@ actual object PlatformEngineBridge {
                 availableRamGb = availRamGb,
                 freeDiskGb = freeDiskGb,
                 cpuCores = cpuCores,
-                isLowMemory = isLowMem
+                isLowMemory = isLowMem,
+                diskBufferGb = mobilePolicy.minDiskBufferGb,
+                hardwarePolicy = mobilePolicy,
+                manifestModels = manifest.models
             )
         )
         val tier = recommendation.hardwareTier
@@ -1433,16 +1476,27 @@ actual object PlatformEngineBridge {
 
         val is64Bit = Build.SUPPORTED_64_BIT_ABIS?.isNotEmpty() == true
         val isArm64 = cpuAbi.contains("arm64", ignoreCase = true)
-        val hasRequiredSimd = !isArm64 || supportsDotProd
-        val canRunLocal = is64Bit && totalRamGb >= 5.5 && !isLowMem && hasEnoughDisk && hasRequiredSimd
+        val hasRequiredSimd = !isArm64 || (
+            (!mobilePolicy.requireArm64DotProd || supportsDotProd) &&
+                (!mobilePolicy.requireArm64Fp16 || supportsFp16)
+            )
+        val meetsMobileRamFloor = totalRamGb >= mobilePolicy.minUsableRamGb
+        val canRunLocal = mobilePolicy.enabled && is64Bit && meetsMobileRamFloor && !isLowMem && hasEnoughDisk && hasRequiredSimd
 
+        val minPhysicalLabel = mobilePolicy.minPhysicalRamGb.toInt().coerceAtLeast(1)
+        val configuredUnsupported = mobilePolicy.unsupportedMessage.trim()
         val summary = when {
+            !mobilePolicy.enabled -> configuredUnsupported.ifBlank {
+                "On-device AI is disabled in models/manifest.json. Connect a Cloud AI or pair with Aegin Desktop on your LAN."
+            }
             !is64Bit -> "32-bit ABI detected ($cpuAbi). 64-bit ARM64/x86_64 required for local GGUF."
-            !hasRequiredSimd -> "ARM64 CPU lacks asimddp/dotprod SIMD instructions required for local Q4_K_M GGUF inference."
-            totalRamGb < 5.5 || isLowMem -> "Insufficient physical RAM (${String.format("%.1f", totalRamGb)} GB < 6 GB). Android LMK would terminate local GGUF; Cloud/RAG mode recommended."
-            !hasEnoughDisk -> "Insufficient free storage (${String.format("%.1f", freeDiskGb)} GB free). Need ${recSizeMb} MB + 1.5 GB cache buffer."
-            recommendation.downgradedReason.isNotBlank() -> "Compatible ($tier). Recommended: $recModel (~$recSizeMb MB). ${recommendation.downgradedReason}."
-            else -> "Compatible ($tier). Recommended quantized profile: $recModel (~$recSizeMb MB)."
+            !hasRequiredSimd -> "ARM64 CPU lacks required SIMD instructions (dotprod/fp16) configured in models/manifest.json."
+            !meetsMobileRamFloor || isLowMem -> configuredUnsupported.ifBlank {
+                "On-device AI requires a ${minPhysicalLabel} GB+ high-memory device (detected ${String.format("%.1f", totalRamGb)} GB usable RAM). Connect a Cloud AI or pair with Aegin Desktop on your LAN."
+            }
+            !hasEnoughDisk -> "Insufficient free storage (${String.format("%.1f", freeDiskGb)} GB free). Need ${recSizeMb} MB + ${mobilePolicy.minDiskBufferGb} GB cache buffer."
+            recommendation.downgradedReason.isNotBlank() -> "Opt-in compatible ($tier). Recommended: $recModel (~$recSizeMb MB). ${recommendation.downgradedReason}."
+            else -> "Opt-in compatible ($tier). Recommended quantized profile: $recModel (~$recSizeMb MB)."
         }
 
         return DeviceCapabilityReport(
@@ -1468,6 +1522,8 @@ actual object PlatformEngineBridge {
     }
 
     private fun verifyModelPreflightBlocking(modelSizeBytes: Long): PreflightCheckResult {
+        val manifest = readModelManifest()
+        val mobilePolicy = AeginBridge.resolveHardwarePolicy(manifest, "android")
         val report = buildDeviceCapabilityReport()
         val modelsDir = resolveModelsStagingDir()
         val availBytes = try {
@@ -1480,12 +1536,12 @@ actual object PlatformEngineBridge {
         } else {
             report.recommendedModelSizeMb.toLong() * 1024L * 1024L
         }
-        val bufferBytes = (1.5 * 1024.0 * 1024.0 * 1024.0).toLong()
+        val bufferBytes = (mobilePolicy.minDiskBufferGb * 1024.0 * 1024.0 * 1024.0).toLong()
         val diskOk = availBytes > (effectiveModelBytes + bufferBytes)
         val allowed = report.canRunLocalGguf && diskOk
         val reason = when {
             !report.canRunLocalGguf -> report.statusSummary
-            !diskOk -> "Insufficient storage on ${modelsDir.absolutePath}: need ${effectiveModelBytes / (1024 * 1024)} MB + 1.5 GB buffer."
+            !diskOk -> "Insufficient storage on ${modelsDir.absolutePath}: need ${effectiveModelBytes / (1024 * 1024)} MB + ${mobilePolicy.minDiskBufferGb} GB buffer."
             else -> "Preflight passed (${report.hardwareTier})."
         }
         return PreflightCheckResult(
@@ -1520,6 +1576,10 @@ actual object PlatformEngineBridge {
             else -> getStorageItem("selected_llm_provider")?.takeIf { it.isNotBlank() } ?: "On-Device Model"
         }
         val canTryLocalStream = effectiveMode == "On-Device Model" || effectiveMode.equals("Auto", ignoreCase = true)
+        if (canTryLocalStream && !LlamaJniBridge.isModelLoaded()) {
+            // Lazily reload the on-device GGUF model if it was previously freed on background/trim/kill.
+            ensureLocalModelLoadedBlocking()
+        }
         if (canTryLocalStream && LlamaJniBridge.isModelLoaded()) {
             if (!engine.isRunning()) {
                 ensureStartedBlocking()
@@ -1802,18 +1862,83 @@ actual object PlatformEngineBridge {
         }
     }
 
+    private fun recommendedAndroidContextSize(): Int {
+        val manifest = readModelManifest()
+        val mobilePolicy = AeginBridge.resolveHardwarePolicy(manifest, "android")
+        val totalRamGb = buildDeviceCapabilityReport().totalRamGb
+        return mobilePolicy.resolveContextSize(totalRamGb, fallback = 2048)
+    }
+
+    /**
+     * Ensures the verified on-device GGUF model is loaded in native memory before local inference.
+     * Supports transparent lazy reload after background memory trims or task kills.
+     */
+    fun ensureLocalModelLoadedBlocking(): Boolean {
+        if (LlamaJniBridge.isModelLoaded()) return true
+        val deviceGate = verifyModelPreflightBlocking(0L)
+        if (!deviceGate.allowed) return false
+        synchronized(llmLock) {
+            if (LlamaJniBridge.isModelLoaded()) return true
+            if (LlamaJniBridge.reloadLastModelBlocking()) {
+                Log.i(TAG, "Lazily reloaded local GGUF model: ${LlamaJniBridge.getLoadedModelPath()}")
+                return true
+            }
+            val modelDir = resolveModelsStagingDir()
+            val (_, targetModelName) = readLlmDownloadConfig()
+            val modelFile = findModelFile(modelDir, targetModelName) ?: return false
+            if (!modelFile.exists()) return false
+            val preflight = verifyModelPreflightBlocking(modelFile.length())
+            if (!preflight.allowed) {
+                Log.w(TAG, "Lazy local GGUF reload blocked by preflight: ${preflight.reason}")
+                return false
+            }
+            return try {
+                AeginModelLoader(modelDir).loadVerifiedFileBlocking(
+                    ggufFile = modelFile,
+                    contextSize = recommendedAndroidContextSize()
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Lazy local GGUF reload failed for ${modelFile.name}: ${e.message}")
+                false
+            }
+        }
+    }
+
+    /**
+     * Releases heavy native memory (llama.cpp model + KV context, legacy llama-server, whisper.cpp)
+     * when the app moves to background or Android reports memory pressure.
+     *
+     * @param aggressive when true (OS low-memory / critical trim / task kill), immediately aborts
+     *   in-flight local decode and frees native weights; when false (UI hidden / app switched),
+     *   frees native weights if no local generation is actively running.
+     */
+    fun releaseLocalMemoryOnBackground(aggressive: Boolean) {
+        if (aggressive) {
+            LlamaJniBridge.scheduleRelease()
+            synchronized(llmLock) {
+                stopLlmProcessLocked()
+            }
+        } else {
+            LlamaJniBridge.scheduleReleaseIfIdle()
+        }
+        runCatching { com.reveila.aegin.voice.WhisperJniBridge.release() }
+    }
+
     fun releaseLocalModelBlocking() {
         LlamaJniBridge.scheduleRelease()
         synchronized(llmLock) {
             stopLlmProcessLocked()
         }
+        runCatching { com.reveila.aegin.voice.WhisperJniBridge.release() }
     }
 
-    actual suspend fun releaseLocalModel() = withContext(Dispatchers.IO) {
+    actual suspend fun releaseLocalModel(): Unit = withContext(Dispatchers.IO) {
         LlamaJniBridge.release()
         synchronized(llmLock) {
             stopLlmProcessLocked()
         }
+        runCatching { com.reveila.aegin.voice.WhisperJniBridge.release() }
+        Unit
     }
 
     actual suspend fun triggerEmergencyStop(): Boolean = withContext(Dispatchers.IO) {
@@ -2759,6 +2884,183 @@ actual object PlatformEngineBridge {
         true to "Built-in on-device AI runtime is already included on Android."
 
     actual suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp> = emptyList()
+
+    private fun readUpdatePublicKey(): String? {
+        val sysProps = engine.systemContext?.properties
+        val fromCtx = sysProps?.getProperty("updates.trusted.public.key")?.trim()?.takeIf { it.isNotEmpty() }
+        if (fromCtx != null) return fromCtx
+        return try {
+            val propFile = File(resolveSystemHomeDir(), "configs/reveila.properties")
+            if (propFile.exists()) {
+                val p = java.util.Properties()
+                propFile.inputStream().use { p.load(it) }
+                p.getProperty("updates.trusted.public.key")?.trim()?.takeIf { it.isNotEmpty() }
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun currentAndroidVersionName(): String {
+        val ctx = appContext ?: return "1.0.0"
+        return try {
+            @Suppress("DEPRECATION")
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName?.trim()?.ifBlank { "1.0.0" } ?: "1.0.0"
+        } catch (_: Exception) {
+            "1.0.0"
+        }
+    }
+
+    private fun currentAndroidPlatformKey(): String {
+        val abi = Build.SUPPORTED_64_BIT_ABIS?.firstOrNull()
+            ?: Build.SUPPORTED_ABIS?.firstOrNull()
+            ?: "arm64-v8a"
+        return when {
+            abi.contains("arm64", ignoreCase = true) -> "android-arm64"
+            abi.contains("x86_64", ignoreCase = true) -> "android-x86_64"
+            else -> "android-$abi"
+        }
+    }
+
+    actual suspend fun checkForAppUpdate(): AppUpdateStatus = withContext(Dispatchers.IO) {
+        val currentVer = currentAndroidVersionName()
+        val channel = com.reveila.aegin.BuildConfig.DISTRIBUTION_CHANNEL
+        val allowSelfUpdate = com.reveila.aegin.BuildConfig.ALLOW_IN_APP_APK_UPDATE
+        val (baseUrl, _) = readLlmDownloadConfig()
+        val pairedMode = getStorageItem("paired_cluster_mode")
+        val clusterLead = if (pairedMode == "MOBILE_PAIRED") {
+            getStorageItem("paired_cluster_leader_url")?.trim().orEmpty()
+        } else {
+            ""
+        }
+        val clusterSecret = getStorageItem("paired_cluster_secret")?.trim().orEmpty().ifBlank { null }
+        val localDownloadsDir = File(resolveSystemHomeDir(), "downloads")
+        val trustedKey = readUpdatePublicKey()
+
+        val result = com.reveila.aegin.updates.AeginUpdateClient.checkForUpdate(
+            currentVersion = currentVer,
+            platformKey = currentAndroidPlatformKey(),
+            downloadBaseUrl = baseUrl,
+            clusterLeadUrl = clusterLead.ifBlank { null },
+            clusterToken = clusterSecret,
+            localDownloadsDir = localDownloadsDir,
+            trustedPublicKeyBase64 = trustedKey
+        )
+        val art = result.artifact
+        AppUpdateStatus(
+            updateAvailable = result.updateAvailable,
+            currentVersion = currentVer,
+            latestVersion = result.latestVersion,
+            distributionChannel = channel,
+            supportsInAppInstall = allowSelfUpdate,
+            source = result.source,
+            releaseNotes = result.releaseNotes,
+            signatureVerified = result.signatureVerified,
+            artifactFileName = art?.fileName.orEmpty(),
+            artifactDownloadUrl = art?.downloadUrl.orEmpty(),
+            artifactSha256 = art?.sha256.orEmpty(),
+            artifactSizeBytes = art?.sizeBytes ?: 0L,
+            error = result.error
+        )
+    }
+
+    actual suspend fun downloadAndInstallAppUpdate(status: AppUpdateStatus): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val ctx = appContext ?: return@withContext false to "Application context unavailable."
+
+            // Play Store builds never sideload APKs (Google Play Policy compliance); open Play Store listing instead.
+            if (!com.reveila.aegin.BuildConfig.ALLOW_IN_APP_APK_UPDATE) {
+                val basePkg = ctx.packageName.removeSuffix(".debug")
+                val launched = runCatching {
+                    val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$basePkg"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(marketIntent)
+                    true
+                }.getOrElse {
+                    runCatching {
+                        val webIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://play.google.com/store/apps/details?id=$basePkg")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ctx.startActivity(webIntent)
+                        true
+                    }.getOrDefault(false)
+                }
+                return@withContext if (launched) {
+                    true to "Opened Google Play Store to update Aegin."
+                } else {
+                    false to "Unable to open Google Play Store on this device."
+                }
+            }
+
+            // Direct / Sideload flavor: verify SHA-256 + launch Android package installer via FileProvider.
+            if (status.artifactFileName.isBlank()) {
+                return@withContext false to "No APK artifact available in update manifest."
+            }
+            if (!com.reveila.aegin.updates.AeginUpdateVerifier.isSafeArtifactFileName(status.artifactFileName) ||
+                !status.artifactFileName.endsWith(".apk", ignoreCase = true)
+            ) {
+                return@withContext false to "Rejected invalid update artifact name: ${status.artifactFileName}"
+            }
+
+            val cacheUpdatesDir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+            val destApk = File(cacheUpdatesDir, status.artifactFileName)
+
+            try {
+                // 1. Check local single-device downloads/updates folder first (zero network)
+                val localApk = File(resolveSystemHomeDir(), "downloads/updates/${status.artifactFileName}")
+                if (localApk.exists() && localApk.isFile &&
+                    (status.artifactSha256.isBlank() ||
+                        com.reveila.aegin.updates.AeginUpdateVerifier.verifyArtifactChecksum(localApk, status.artifactSha256))
+                ) {
+                    localApk.copyTo(destApk, overwrite = true)
+                } else {
+                    if (status.artifactDownloadUrl.isBlank()) {
+                        return@withContext false to "Update artifact download URL is missing."
+                    }
+                    val clusterSecret = getStorageItem("paired_cluster_secret")?.trim().orEmpty().ifBlank { null }
+                    val artifact = com.reveila.aegin.updates.AeginUpdateArtifact(
+                        platform = currentAndroidPlatformKey(),
+                        fileName = status.artifactFileName,
+                        sha256 = status.artifactSha256,
+                        sizeBytes = status.artifactSizeBytes,
+                        downloadUrl = status.artifactDownloadUrl
+                    )
+                    com.reveila.aegin.updates.AeginUpdateClient.downloadAndVerifyArtifact(
+                        artifact = artifact,
+                        destinationFile = destApk,
+                        clusterToken = clusterSecret
+                    )
+                }
+
+                // 2. On Android 8+, ensure "Install unknown apps" permission is granted for this direct build
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.packageManager.canRequestPackageInstalls()) {
+                    val settingsIntent = Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${ctx.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(settingsIntent)
+                    return@withContext false to "Verified update downloaded. Enable 'Allow from this source' in Android Settings, then tap Install Update again."
+                }
+
+                // 3. Hand verified APK to Android's native Package Installer via FileProvider
+                val apkUri = androidx.core.content.FileProvider.getUriForFile(
+                    ctx,
+                    "${ctx.packageName}.fileprovider",
+                    destApk
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(installIntent)
+                true to "Launched Android installer for Aegin ${status.latestVersion}."
+            } catch (e: Exception) {
+                destApk.delete()
+                false to "Update failed: ${e.message ?: "unable to verify or install APK"}"
+            }
+        }
 
     actual fun cancelActiveInference() {
         runCatching { LlamaJniBridge.cancelGeneration() }

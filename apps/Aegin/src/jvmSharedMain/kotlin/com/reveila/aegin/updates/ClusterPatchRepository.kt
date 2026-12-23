@@ -16,6 +16,13 @@ class ClusterPatchRepository(
 ) {
     private val manifestFile: File get() = File(updatesDir, "manifest.json")
 
+    /**
+     * Optional hook invoked whenever a verified update manifest is staged on this Cluster Lead
+     * (e.g., to push a lightweight [com.reveila.system.Constants.CLUSTER_CHANNEL_UPDATES] pulse).
+     */
+    @Volatile
+    var onManifestStaged: ((AeginUpdateManifest) -> Unit)? = null
+
     fun ensureInitialized() {
         if (!updatesDir.exists()) updatesDir.mkdirs()
     }
@@ -40,7 +47,7 @@ class ClusterPatchRepository(
             val localFile = resolveSafeArtifactFile(art.fileName)
             if (localFile != null && localFile.exists()) {
                 art.copy(
-                    downloadUrl = "$cleanBase/api/cluster/updates/files/${art.fileName}",
+                    downloadUrl = "$cleanBase/api/cluster/downloads/updates/${art.fileName}",
                     sizeBytes = if (art.sizeBytes > 0L) art.sizeBytes else localFile.length()
                 )
             } else {
@@ -69,6 +76,7 @@ class ClusterPatchRepository(
             }
         }
         manifestFile.writeText(AeginUpdateVerifier.encodeManifest(manifest), Charsets.UTF_8)
+        runCatching { onManifestStaged?.invoke(manifest) }
         return true
     }
 
@@ -116,6 +124,7 @@ class ClusterPatchRepository(
             }
 
             manifestFile.writeText(AeginUpdateVerifier.encodeManifest(manifest), Charsets.UTF_8)
+            runCatching { onManifestStaged?.invoke(manifest) }
             AeginUpdateCheckResult(
                 updateAvailable = true,
                 latestVersion = manifest.version,
@@ -134,22 +143,32 @@ class ClusterPatchRepository(
 }
 
 /**
- * Client-side updater used by Desktop, Android, and Headless Server nodes.
- * Always checks the paired Cluster Lead LAN mirror first, then falls back to upstream.
+ * Client-side updater used by Desktop and Headless Server nodes (iOS/Android use App Store / Play Store).
+ * Resolves update manifests in the unified 3-tier order:
+ * 1. Dedicated host:   `${download.base.url}/updates/manifest.json` (or explicit `upstreamManifestUrl`, takes precedence)
+ * 2. Cluster Lead:     `${cluster.leader.url}/api/cluster/downloads/updates/manifest.json` (with `/api/cluster/updates/manifest` compat)
+ * 3. Single-device local folder: `${systemHome}/downloads/updates/manifest.json`
  */
 object AeginUpdateClient {
 
     fun checkForUpdate(
         currentVersion: String,
         platformKey: String = AeginUpdateVerifier.currentJvmPlatformKey(),
+        downloadBaseUrl: String? = null,
         clusterLeadUrl: String? = null,
         clusterToken: String? = null,
         upstreamManifestUrl: String? = null,
+        localDownloadsDir: File? = null,
         trustedPublicKeyBase64: String? = null
     ): AeginUpdateCheckResult {
         val sources = buildList {
+            val dedicated = downloadBaseUrl?.trim()?.trimEnd('/').orEmpty()
+            if (dedicated.startsWith("http://", ignoreCase = true) || dedicated.startsWith("https://", ignoreCase = true)) {
+                add(Triple("dedicated-host", "$dedicated/updates/manifest.json", null))
+            }
             val lead = clusterLeadUrl?.trim()?.trimEnd('/').orEmpty()
             if (lead.startsWith("http://", ignoreCase = true) || lead.startsWith("https://", ignoreCase = true)) {
+                add(Triple("cluster-lead", "$lead/api/cluster/downloads/updates/manifest.json", clusterToken))
                 add(Triple("cluster-lead", "$lead/api/cluster/updates/manifest", clusterToken))
             }
             val upstream = upstreamManifestUrl?.trim().orEmpty()
@@ -158,11 +177,14 @@ object AeginUpdateClient {
             }
         }
 
-        if (sources.isEmpty()) {
+        val localManifestFile = localDownloadsDir?.let { File(it, "updates/manifest.json") }
+        val hasLocalManifest = localManifestFile != null && localManifestFile.exists() && localManifestFile.isFile
+
+        if (sources.isEmpty() && !hasLocalManifest) {
             return AeginUpdateCheckResult(
                 updateAvailable = false,
                 currentVersion = currentVersion,
-                error = "No cluster lead or upstream update URL configured."
+                error = "No dedicated download host, Cluster Lead, or local updates/manifest.json configured."
             )
         }
 
@@ -195,6 +217,35 @@ object AeginUpdateClient {
                 )
             } catch (e: Exception) {
                 lastError = "${sourceLabel}: ${e.message ?: "fetch failed"}"
+            }
+        }
+
+        if (hasLocalManifest && localManifestFile != null) {
+            try {
+                val manifest = AeginUpdateVerifier.parseManifest(localManifestFile.readText(Charsets.UTF_8))
+                val sigOk = if (!trustedPublicKeyBase64.isNullOrBlank()) {
+                    AeginUpdateVerifier.verifyManifestSignature(manifest, trustedPublicKeyBase64)
+                } else {
+                    false
+                }
+                if (trustedPublicKeyBase64.isNullOrBlank() || sigOk) {
+                    val isNewer = AeginUpdateVerifier.compareSemVer(manifest.version, currentVersion) > 0
+                    val matchingArtifact = manifest.artifacts.firstOrNull {
+                        it.platform.equals(platformKey, ignoreCase = true)
+                    }
+                    return AeginUpdateCheckResult(
+                        updateAvailable = isNewer && matchingArtifact != null,
+                        currentVersion = currentVersion,
+                        latestVersion = manifest.version,
+                        source = "local-downloads",
+                        releaseNotes = manifest.releaseNotes,
+                        signatureVerified = sigOk,
+                        artifact = matchingArtifact
+                    )
+                }
+                lastError = "Rejected untrusted local update manifest (invalid Ed25519 signature)."
+            } catch (e: Exception) {
+                lastError = "local-downloads: ${e.message ?: "parse failed"}"
             }
         }
 

@@ -14,7 +14,20 @@
 
 namespace {
 std::once_flag g_backend_init_flag;
-std::atomic<bool> g_abort_generation{false};
+std::atomic<int64_t> g_abort_up_to_epoch{0};
+std::atomic<int64_t> g_running_epoch{0};
+
+bool aegin_llama_abort_callback(void * /* data */) {
+    const int64_t running = g_running_epoch.load(std::memory_order_relaxed);
+    return running > 0 && g_abort_up_to_epoch.load(std::memory_order_acquire) >= running;
+}
+
+void update_abort_epoch(int64_t epoch) {
+    int64_t prev = g_abort_up_to_epoch.load(std::memory_order_relaxed);
+    while (prev < epoch && !g_abort_up_to_epoch.compare_exchange_weak(
+            prev, epoch, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+    }
+}
 }
 
 extern "C" {
@@ -22,9 +35,10 @@ extern "C" {
 JNIEXPORT void JNICALL
 Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeAbortGeneration(
         JNIEnv * /* env */,
-        jobject /* thiz */) {
-    g_abort_generation.store(true);
-    LOGI("nativeAbortGeneration requested");
+        jobject /* thiz */,
+        jlong abortUpToEpoch) {
+    update_abort_epoch(static_cast<int64_t>(abortUpToEpoch));
+    LOGI("nativeAbortGeneration requested up to epoch=%lld", static_cast<long long>(abortUpToEpoch));
 }
 
 JNIEXPORT jlong JNICALL
@@ -77,16 +91,25 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeInitContext(
 
     auto *model = reinterpret_cast<llama_model *>(modelPtr);
     llama_context_params ctxParams = llama_context_default_params();
-    ctxParams.n_ctx = static_cast<uint32_t>(nCtx > 0 ? nCtx : 2048);
+    const uint32_t resolvedCtx = static_cast<uint32_t>(nCtx > 0 ? nCtx : 2048);
+    ctxParams.n_ctx = resolvedCtx;
+    // Bound logical/physical batch sizes on mobile so compute scratch buffers do not balloon RAM
+    // and prompt-eval chunks stay small and promptly abortable.
+    ctxParams.n_batch = std::min<uint32_t>(512u, resolvedCtx);
+    ctxParams.n_ubatch = std::min<uint32_t>(256u, ctxParams.n_batch);
     ctxParams.n_threads = nThreads > 0 ? nThreads : 4;
     ctxParams.n_threads_batch = ctxParams.n_threads;
+    ctxParams.abort_callback = aegin_llama_abort_callback;
+    ctxParams.abort_callback_data = nullptr;
 
     llama_context *ctx = llama_init_from_model(model, ctxParams);
     if (ctx == nullptr) {
-        LOGE("llama_init_from_model returned null");
+        LOGE("llama_init_from_model returned null (n_ctx=%u)", resolvedCtx);
         return 0L;
     }
 
+    LOGI("nativeInitContext initialized (n_ctx=%u, n_batch=%u, n_ubatch=%u, threads=%d)",
+         resolvedCtx, ctxParams.n_batch, ctxParams.n_ubatch, ctxParams.n_threads);
     return reinterpret_cast<jlong>(ctx);
 }
 
@@ -99,6 +122,7 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
         jstring prompt,
         jint maxTokens,
         jstring grammar,
+        jlong generationEpoch,
         jobject callback) {
     if (contextPtr == 0L || modelPtr == 0L || prompt == nullptr || callback == nullptr) {
         LOGE("nativeGenerateTokens called with invalid/null arguments");
@@ -110,6 +134,23 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
     const llama_vocab *vocab = llama_model_get_vocab(model);
     if (vocab == nullptr) {
         LOGE("llama_model_get_vocab returned null");
+        return;
+    }
+
+    const int64_t epoch = static_cast<int64_t>(generationEpoch);
+    g_running_epoch.store(epoch, std::memory_order_release);
+    struct GenerationScopeGuard {
+        llama_context *context;
+        ~GenerationScopeGuard() {
+            g_running_epoch.store(0, std::memory_order_release);
+            if (context != nullptr) {
+                llama_memory_clear(llama_get_memory(context), true);
+            }
+        }
+    } scopeGuard{ctx};
+
+    if (aegin_llama_abort_callback(nullptr)) {
+        LOGI("Generation epoch=%lld aborted before tokenization", static_cast<long long>(epoch));
         return;
     }
 
@@ -154,18 +195,24 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
         nTokens = maxPromptTokens;
     }
 
-    g_abort_generation.store(false);
     const int32_t batchSize = std::max<int32_t>(1, static_cast<int32_t>(llama_n_batch(ctx)));
-    LOGI("Evaluating prompt: %d tokens (n_ctx=%d, n_batch=%d)", nTokens, nCtx, batchSize);
+    LOGI("Evaluating prompt: %d tokens (n_ctx=%d, n_batch=%d, epoch=%lld)",
+         nTokens, nCtx, batchSize, static_cast<long long>(epoch));
     for (int32_t offset = 0; offset < nTokens; offset += batchSize) {
-        if (g_abort_generation.load()) {
-            LOGI("Prompt evaluation aborted by user at offset=%d/%d", offset, nTokens);
+        if (aegin_llama_abort_callback(nullptr)) {
+            LOGI("Prompt evaluation aborted at offset=%d/%d (epoch=%lld)",
+                 offset, nTokens, static_cast<long long>(epoch));
             return;
         }
         const int32_t chunk = std::min<int32_t>(batchSize, nTokens - offset);
         llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
         if (llama_decode(ctx, batch) != 0) {
-            LOGE("llama_decode failed on prompt evaluation at offset=%d/%d", offset, nTokens);
+            if (aegin_llama_abort_callback(nullptr)) {
+                LOGI("Prompt evaluation interrupted mid-decode at offset=%d/%d (epoch=%lld)",
+                     offset, nTokens, static_cast<long long>(epoch));
+            } else {
+                LOGE("llama_decode failed on prompt evaluation at offset=%d/%d", offset, nTokens);
+            }
             return;
         }
     }
@@ -203,8 +250,8 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
     const int limit = std::min<int>(requestedLimit, remainingCtx);
 
     for (int i = 0; i < limit; ++i) {
-        if (g_abort_generation.load()) {
-            LOGI("Token generation aborted by user at token %d", i);
+        if (aegin_llama_abort_callback(nullptr)) {
+            LOGI("Token generation aborted at token %d (epoch=%lld)", i, static_cast<long long>(epoch));
             break;
         }
         llama_token newToken = llama_sampler_sample(sampler, ctx, -1);
@@ -241,7 +288,11 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeGenerateTokens(
 
         llama_batch nextBatch = llama_batch_get_one(&newToken, 1);
         if (llama_decode(ctx, nextBatch) != 0) {
-            LOGE("llama_decode failed during token generation");
+            if (aegin_llama_abort_callback(nullptr)) {
+                LOGI("Token generation interrupted mid-decode at token %d (epoch=%lld)", i, static_cast<long long>(epoch));
+            } else {
+                LOGE("llama_decode failed during token generation");
+            }
             break;
         }
     }
@@ -361,6 +412,7 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeFreeContext(
         jlong contextPtr) {
     if (contextPtr != 0L) {
         llama_free(reinterpret_cast<llama_context *>(contextPtr));
+        LOGI("nativeFreeContext released llama_context");
     }
 }
 
@@ -371,6 +423,7 @@ Java_com_reveila_aegin_bridge_LlamaJniBridge_nativeFreeModel(
         jlong modelPtr) {
     if (modelPtr != 0L) {
         llama_model_free(reinterpret_cast<llama_model *>(modelPtr));
+        LOGI("nativeFreeModel released llama_model");
     }
 }
 

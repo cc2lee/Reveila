@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
 import android.os.Environment
 import android.provider.Settings
@@ -35,6 +37,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var audioPermissionLauncher: ActivityResultLauncher<String>
     private var lastAppliedDarkTheme: Boolean = true
     private var pendingSharedDraft by mutableStateOf<String?>(null)
+    private val backgroundMemoryHandler = Handler(Looper.getMainLooper())
+    private val backgroundMemoryReleaseRunnable = Runnable {
+        PlatformEngineBridge.releaseLocalMemoryOnBackground(aggressive = false)
+    }
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
@@ -159,9 +165,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        backgroundMemoryHandler.removeCallbacks(backgroundMemoryReleaseRunnable)
+    }
+
     override fun onResume() {
         super.onResume()
         PlatformEngineBridge.triggerBackgroundDeltaScan()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // When the user switches away from Aegin (e.g., to another app), free idle native LLM/Whisper
+        // weights after a brief grace window so our Foreground Service does not starve Android LMK
+        // and cause other apps to lose state. The model lazily reloads on the next local prompt.
+        backgroundMemoryHandler.removeCallbacks(backgroundMemoryReleaseRunnable)
+        backgroundMemoryHandler.postDelayed(backgroundMemoryReleaseRunnable, 5_000L)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -171,15 +191,22 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        backgroundMemoryHandler.removeCallbacks(backgroundMemoryReleaseRunnable)
         PlatformMarketplaceBridge.detachActivity(this)
         super.onDestroy()
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            LlamaJniBridge.scheduleRelease()
-            PlatformEngineBridge.releaseLocalModelBlocking()
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                PlatformEngineBridge.releaseLocalMemoryOnBackground(aggressive = true)
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                PlatformEngineBridge.releaseLocalMemoryOnBackground(aggressive = false)
+            }
         }
     }
 }

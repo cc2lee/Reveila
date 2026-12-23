@@ -134,21 +134,19 @@ data class PluginInstallResult(
 )
 
 /**
- * Sovereign Community Plugin Pool provisioner.
+ * Sovereign Plugin Provisioner.
  *
- * Bridges the global/community plugin pool (or Cluster Lead mirror) with each local Reveila instance:
- * 1. Fetches plugin pool catalog (`plugin.pool.url`, `${download.base.url}/plugins/catalog.json`,
- *    or `${cluster.leader.url}/api/cluster/plugins/catalog`).
- * 2. Only installs plugins explicitly chosen by the instance owner or assigned by the Cluster Lead.
- * 3. Atomically downloads plugin JARs into `${plugin.local.dir}/${pluginId}/` and verifies SHA-256.
- * 4. Downloads the plugin manifest into `${system.home}/configs/plugins/${pluginId}.json` and
- *    overwrites its `agency_perimeter` with the local `${system.home}/configs/global-perimeter.json`
- *    so community plugins can never escalate privileges beyond local governance policy.
+ * Resolves plugin catalogs and artifacts in the unified 3-tier order:
+ * 1. Dedicated host:   `${download.base.url}/plugins/...` (takes precedence when configured)
+ * 2. Cluster Lead:     `${cluster.leader.url}/api/cluster/downloads/plugins/...`
+ * 3. Single-device local folder: `${system.home}/downloads/plugins/...`
+ *
+ * Only installs plugins explicitly chosen by the instance owner or assigned by the Cluster Lead,
+ * verifies SHA-256, and overwrites `agency_perimeter` with `${system.home}/configs/global-perimeter.json`.
  */
 class PluginProvisioner(
     private val systemHomeDir: File,
     private val pluginsDir: File,
-    private val poolUrl: String? = null,
     private val downloadBaseUrl: String? = null,
     private val clusterLeaderUrl: String? = null,
     private val httpClient: LibraryHttpClient = JvmLibraryHttpClient(),
@@ -158,10 +156,10 @@ class PluginProvisioner(
     private var cachedCatalog: Map<String, PluginCatalogEntry>? = null
 
     /**
-     * Fetches the available plugin pool catalog. Checks configured sources in priority order:
-     * 1. Explicit `plugin.pool.url` (community or enterprise pool)
-     * 2. `${download.base.url}/plugins/catalog.json`
-     * 3. `${cluster.leader.url}/api/cluster/plugins/catalog` (Cluster Lead mirror)
+     * Fetches the available plugin catalog in unified 3-tier order:
+     * 1. `${download.base.url}/plugins/catalog.json`
+     * 2. `${cluster.leader.url}/api/cluster/downloads/plugins/catalog.json`
+     * 3. `${system.home}/downloads/plugins/catalog.json`
      */
     fun fetchCatalog(forceRefresh: Boolean = false): List<PluginCatalogEntry> {
         if (!forceRefresh && cachedCatalog != null) {
@@ -178,6 +176,22 @@ class PluginProvisioner(
                     entries.forEach { map[it.pluginId] = it }
                     cachedCatalog = map
                     logger?.info("Loaded ${entries.size} plugin(s) from pool catalog: $url")
+                    return entries
+                }
+            }
+        }
+
+        // Single-device local folder fallback: ${system.home}/downloads/plugins/catalog.json
+        val localCatalog = File(systemHomeDir, "downloads/plugins/catalog.json")
+        if (localCatalog.exists() && localCatalog.isFile) {
+            val raw = runCatching { localCatalog.readText(Charsets.UTF_8) }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val entries = parseCatalogJson(raw, localCatalog.toURI().toString())
+                if (entries.isNotEmpty()) {
+                    val map = LinkedHashMap<String, PluginCatalogEntry>()
+                    entries.forEach { map[it.pluginId] = it }
+                    cachedCatalog = map
+                    logger?.info("Loaded ${entries.size} plugin(s) from local catalog: ${localCatalog.absolutePath}")
                     return entries
                 }
             }
@@ -227,33 +241,47 @@ class PluginProvisioner(
             logger?.info("Plugin '$safeId' v${entry.version} is already installed and verified.")
         } else {
             val jarUrl = resolveArtifactUrl(entry.jarUrl, "$safeId/$safeJarName")
-                ?: throw IllegalStateException(
-                    "Cannot resolve download URL for plugin '$safeId'. Configure '${Constants.PLUGIN_POOL_URL}' or '${Constants.DOWNLOAD_BASE_URL}'."
-                )
-
-            logger?.info("Downloading plugin '$safeId' v${entry.version} from $jarUrl")
-            val partFile = File(pluginFolder, "$safeJarName.part")
-            try {
-                httpClient.downloadToFile(jarUrl, partFile)
-                val computedSha = computeSha256(partFile)
+            val localStagedJar = File(systemHomeDir, "downloads/plugins/$safeId/$safeJarName")
+            if (jarUrl == null && localStagedJar.exists() && localStagedJar.isFile) {
+                val computedSha = computeSha256(localStagedJar)
                 if (!entry.sha256.isNullOrBlank() && !computedSha.equals(entry.sha256.trim(), ignoreCase = true)) {
-                    partFile.delete()
                     throw SecurityException(
-                        "SHA-256 verification failed for plugin '$safeId': expected ${entry.sha256}, got $computedSha"
+                        "SHA-256 verification failed for local plugin '$safeId': expected ${entry.sha256}, got $computedSha"
                     )
                 }
-                if (targetJar.exists()) {
-                    targetJar.delete()
-                }
-                if (!partFile.renameTo(targetJar)) {
-                    partFile.copyTo(targetJar, overwrite = true)
-                    partFile.delete()
-                }
+                localStagedJar.copyTo(targetJar, overwrite = true)
                 finalSha = computedSha
                 downloaded = true
-            } catch (e: Exception) {
-                partFile.delete()
-                throw e
+            } else {
+                val resolvedJarUrl = jarUrl
+                    ?: throw IllegalStateException(
+                        "Cannot resolve download URL for plugin '$safeId'. Configure '${Constants.DOWNLOAD_BASE_URL}', pair with a Cluster Lead, or stage in downloads/plugins/$safeId/$safeJarName."
+                    )
+
+                logger?.info("Downloading plugin '$safeId' v${entry.version} from $resolvedJarUrl")
+                val partFile = File(pluginFolder, "$safeJarName.part")
+                try {
+                    httpClient.downloadToFile(resolvedJarUrl, partFile)
+                    val computedSha = computeSha256(partFile)
+                    if (!entry.sha256.isNullOrBlank() && !computedSha.equals(entry.sha256.trim(), ignoreCase = true)) {
+                        partFile.delete()
+                        throw SecurityException(
+                            "SHA-256 verification failed for plugin '$safeId': expected ${entry.sha256}, got $computedSha"
+                        )
+                    }
+                    if (targetJar.exists()) {
+                        targetJar.delete()
+                    }
+                    if (!partFile.renameTo(targetJar)) {
+                        partFile.copyTo(targetJar, overwrite = true)
+                        partFile.delete()
+                    }
+                    finalSha = computedSha
+                    downloaded = true
+                } catch (e: Exception) {
+                    partFile.delete()
+                    throw e
+                }
             }
 
             installed[safeId.lowercase()] = InstalledPluginRecord(
@@ -380,15 +408,14 @@ class PluginProvisioner(
 
     private fun buildCatalogCandidateUrls(): List<String> {
         val urls = LinkedHashSet<String>()
-        poolUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            val normalized = raw.trimEnd('/')
-            urls.add(if (normalized.endsWith(".json", ignoreCase = true)) normalized else "$normalized/catalog.json")
-        }
+        // 1. Dedicated host (download.base.url) takes precedence
         downloadBaseUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { base ->
             urls.add("${base.trimEnd('/')}/plugins/catalog.json")
         }
+        // 2. Cluster Lead Node unified downloads endpoint
         clusterLeaderUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { leader ->
-            urls.add("${leader.trimEnd('/')}/api/cluster/plugins/catalog")
+            val cleanLeader = leader.trimEnd('/')
+            urls.add("$cleanLeader/api/cluster/downloads/plugins/catalog.json")
         }
         return urls.toList()
     }
@@ -409,19 +436,11 @@ class PluginProvisioner(
     }
 
     private fun deriveArtifactBaseUrl(): String? {
-        poolUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            val trimmed = raw.trimEnd('/')
-            return if (trimmed.endsWith(".json", ignoreCase = true)) {
-                trimmed.substringBeforeLast('/', trimmed)
-            } else {
-                trimmed
-            }
-        }
         downloadBaseUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { base ->
             return "${base.trimEnd('/')}/plugins"
         }
         clusterLeaderUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { leader ->
-            return "${leader.trimEnd('/')}/api/cluster/plugins/files"
+            return "${leader.trimEnd('/')}/api/cluster/downloads/plugins"
         }
         return null
     }

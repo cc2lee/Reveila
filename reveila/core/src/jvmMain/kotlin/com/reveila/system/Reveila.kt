@@ -42,6 +42,14 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
     private val localhostUrlString: String = "http://localhost/"
     private var clusterPluginPulseListener: com.reveila.cluster.ClusterPulseListener? = null
 
+    /**
+     * Optional callback invoked on Worker nodes when the Cluster Lead pushes a lightweight
+     * [Constants.CLUSTER_CHANNEL_UPDATES] notification (category, version, manifestSha256).
+     * Hosts (Desktop/Server) use this to trigger an immediate pull check via the 3-tier download path.
+     */
+    @Volatile
+    var clusterUpdateNotificationListener: ((category: String, version: String, manifestSha256: String) -> Unit)? = null
+
     override fun isRunning(): Boolean = isRunningFlag.get()
 
     override fun getVersion(): String {
@@ -634,9 +642,12 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
         val sysHome = this.properties.getProperty(Constants.SYSTEM_HOME)?.takeIf { it.isNotBlank() } ?: "."
         val libsDir = File(sysHome, Constants.LIB_DIR_NAME)
         val downloadBaseUrl = this.properties.getProperty(Constants.DOWNLOAD_BASE_URL)?.takeIf { it.isNotBlank() }
+        val leaderUrl = getClusterService()?.leaderUrl?.takeIf { it.isNotBlank() }
+            ?: this.properties.getProperty(Constants.CLUSTER_LEADER_URL)?.takeIf { it.isNotBlank() }
         return LibraryProvisioner(
             libsDir = libsDir,
             downloadBaseUrl = downloadBaseUrl,
+            clusterLeaderUrl = leaderUrl,
             logger = logger
         )
     }
@@ -644,7 +655,6 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
     open fun createPluginProvisioner(overrideLeaderUrl: String? = null): PluginProvisioner {
         val sysHome = this.properties.getProperty(Constants.SYSTEM_HOME)?.takeIf { it.isNotBlank() } ?: "."
         val pluginsDir = PluginProvisioner.resolvePluginsDir(this.properties)
-        val poolUrl = this.properties.getProperty(Constants.PLUGIN_POOL_URL)?.takeIf { it.isNotBlank() }
         val downloadBaseUrl = this.properties.getProperty(Constants.DOWNLOAD_BASE_URL)?.takeIf { it.isNotBlank() }
         val leaderUrl = overrideLeaderUrl?.takeIf { it.isNotBlank() }
             ?: getClusterService()?.leaderUrl?.takeIf { it.isNotBlank() }
@@ -652,7 +662,6 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
         return PluginProvisioner(
             systemHomeDir = File(sysHome),
             pluginsDir = pluginsDir,
-            poolUrl = poolUrl,
             downloadBaseUrl = downloadBaseUrl,
             clusterLeaderUrl = leaderUrl,
             logger = logger
@@ -723,17 +732,45 @@ open class Reveila : AutoCloseable, EventConsumer, ReveilaEngine {
         if (clusterSvc == null) return
         val listener = object : com.reveila.cluster.ClusterPulseListener {
             override fun onPulse(pulse: com.reveila.cluster.ClusterPulse) {
-                if (pulse.channel != Constants.CLUSTER_CHANNEL_PLUGIN) return
                 if (!isRunningFlag.get()) return
                 if (clusterSvc.role != com.reveila.cluster.NodeRole.WORKER) return
                 val exec = startExecutor ?: return
-                exec.execute {
-                    reconcileClusterAssignedPlugins(clusterSvc)
+                when (pulse.channel) {
+                    Constants.CLUSTER_CHANNEL_PLUGIN -> {
+                        exec.execute {
+                            reconcileClusterAssignedPlugins(clusterSvc)
+                        }
+                    }
+                    Constants.CLUSTER_CHANNEL_UPDATES -> {
+                        exec.execute {
+                            handleClusterUpdatePulse(clusterSvc, pulse.payload)
+                        }
+                    }
                 }
             }
         }
         clusterPluginPulseListener = listener
         clusterSvc.addPulseListener(listener)
+    }
+
+    private fun handleClusterUpdatePulse(clusterSvc: ClusterService, rawPayload: String) {
+        val parsed = try {
+            com.reveila.util.json.JsonUtil.parseJsonStringToMap(rawPayload)
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        val category = parsed["category"]?.toString()?.trim()?.lowercase().orEmpty().ifBlank { "updates" }
+        val version = parsed["version"]?.toString()?.trim().orEmpty()
+        val manifestSha = parsed["manifestSha256"]?.toString()?.trim().orEmpty()
+        logger?.info("🔔 Received cluster update pulse [category=$category, version=$version] from Lead Node.")
+        if (category == "plugins") {
+            reconcileClusterAssignedPlugins(clusterSvc)
+        }
+        try {
+            clusterUpdateNotificationListener?.invoke(category, version, manifestSha)
+        } catch (e: Exception) {
+            logger?.warning("clusterUpdateNotificationListener failed for [$category/$version]: ${e.message}")
+        }
     }
 
     /**

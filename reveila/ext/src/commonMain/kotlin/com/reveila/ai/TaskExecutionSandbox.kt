@@ -107,6 +107,9 @@ class TaskExecutionSandbox(
                 currentStep = "Yielded to interactive chat — resuming shortly..."
                 LocalInferencePriorityGate.awaitNoInteractiveDemand()
             } else {
+                if (isGlobalSuspended() && state != STATE_SUSPENDED) {
+                    currentStep = "Paused (global safety pause active)..."
+                }
                 delay(250)
             }
         }

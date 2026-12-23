@@ -119,13 +119,13 @@ jobs:
           AEGIN_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           chmod +x gradlew
-          ./gradlew :apps:Aegin:publishReleaseBundle --no-daemon --stacktrace
+          ./gradlew :apps:Aegin:publishPlayReleaseBundle --no-daemon --stacktrace
 
       - name: Upload Signed AAB Artifact
         uses: actions/upload-artifact@v4
         with:
           name: aegin-release-aab-${{ steps.version.outputs.version_name }}
-          path: apps/Aegin/build/outputs/bundle/release/*.aab
+          path: apps/Aegin/build/outputs/bundle/playRelease/*.aab
           retention-days: 30
 
       - name: Clean Up Temporary Credentials

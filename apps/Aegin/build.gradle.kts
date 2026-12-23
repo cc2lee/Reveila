@@ -290,8 +290,27 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ALLOW_IN_APP_APK_UPDATE", "false")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
+        }
+        create("direct") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ALLOW_IN_APP_APK_UPDATE", "true")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"direct\"")
+        }
+    }
+
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/assets/androidMain"))
     sourceSets["main"].assets.srcDir("src/androidMain/assets")
+    sourceSets["direct"].manifest.srcFile("src/androidDirect/AndroidManifest.xml")
 
     val releaseKeystorePath = resolveReleaseSetting("aegin.keystore.file", "AEGIN_KEYSTORE_FILE")
     val releaseKeystorePassword = resolveReleaseSetting("aegin.keystore.password", "AEGIN_KEYSTORE_PASSWORD")

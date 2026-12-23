@@ -96,7 +96,7 @@ class PluginProvisionerTest {
             """.trimIndent()
 
             val http = FakePoolHttpClient()
-            http.textByUrl["$poolBase/catalog.json"] = """
+            http.textByUrl["$poolBase/plugins/catalog.json"] = """
                 {
                   "plugins": [
                     {
@@ -110,13 +110,13 @@ class PluginProvisionerTest {
                   ]
                 }
             """.trimIndent()
-            http.bytesByUrl["$poolBase/WeatherTool/weather-tool-1.0.0.jar"] = jarBytesV1
-            http.textByUrl["$poolBase/WeatherTool/WeatherTool.json"] = communityManifest
+            http.bytesByUrl["$poolBase/plugins/WeatherTool/weather-tool-1.0.0.jar"] = jarBytesV1
+            http.textByUrl["$poolBase/plugins/WeatherTool/WeatherTool.json"] = communityManifest
 
             val provisioner = PluginProvisioner(
                 systemHomeDir = tempHome,
                 pluginsDir = pluginsDir,
-                poolUrl = "$poolBase/catalog.json",
+                downloadBaseUrl = poolBase,
                 httpClient = http
             )
 
@@ -161,9 +161,9 @@ class PluginProvisionerTest {
     fun rejectsTamperedPluginJarWhenSha256Mismatches() {
         val tempHome = Files.createTempDirectory("reveila-plugin-tamper-test").toFile()
         try {
-            val poolBase = "https://plugins.reveila.org"
+            val poolBase = "https://downloads.reveila.org"
             val http = FakePoolHttpClient()
-            http.textByUrl["$poolBase/catalog.json"] = """
+            http.textByUrl["$poolBase/plugins/catalog.json"] = """
                 {
                   "plugins": [
                     {
@@ -175,12 +175,12 @@ class PluginProvisionerTest {
                   ]
                 }
             """.trimIndent()
-            http.bytesByUrl["$poolBase/TamperedPlugin/tampered.jar"] = "malicious-bytes".toByteArray()
+            http.bytesByUrl["$poolBase/plugins/TamperedPlugin/tampered.jar"] = "malicious-bytes".toByteArray()
 
             val provisioner = PluginProvisioner(
                 systemHomeDir = tempHome,
                 pluginsDir = File(tempHome, "plugins"),
-                poolUrl = "$poolBase/catalog.json",
+                downloadBaseUrl = poolBase,
                 httpClient = http
             )
 
@@ -202,7 +202,7 @@ class PluginProvisionerTest {
             val jarSha = sha256Hex(jarBytes)
 
             val http = FakePoolHttpClient()
-            http.textByUrl["$leader/api/cluster/plugins/catalog"] = """
+            http.textByUrl["$leader/api/cluster/downloads/plugins/catalog.json"] = """
                 {
                   "plugins": [
                     {
@@ -214,7 +214,7 @@ class PluginProvisionerTest {
                   ]
                 }
             """.trimIndent()
-            http.bytesByUrl["$leader/api/cluster/plugins/files/LanHelper/lan-helper.jar"] = jarBytes
+            http.bytesByUrl["$leader/api/cluster/downloads/plugins/LanHelper/lan-helper.jar"] = jarBytes
 
             val provisioner = PluginProvisioner(
                 systemHomeDir = tempHome,

@@ -220,6 +220,8 @@ actual object PlatformEngineBridge {
 
         val arch = System.getProperty("os.arch") ?: "x86_64"
         val gpuInfo = com.reveila.aegin.model.DesktopHardwareProbe.detectGpu(totalRamGb)
+        val manifest = readDesktopModelManifest()
+        val desktopPolicy = AeginBridge.resolveHardwarePolicy(manifest, "desktop")
         val recommendation = ModelTierCatalog.recommendModel(
             EnvironmentProfile(
                 target = "desktop",
@@ -230,7 +232,10 @@ actual object PlatformEngineBridge {
                 hasDiscreteGpu = gpuInfo.hasDiscreteGpu,
                 hasUnifiedMemoryGpu = gpuInfo.hasUnifiedMemoryGpu,
                 cpuCores = cpuCores,
-                isLowMemory = availRamGb < 1.0
+                isLowMemory = availRamGb < 1.0,
+                diskBufferGb = desktopPolicy.minDiskBufferGb,
+                hardwarePolicy = desktopPolicy,
+                manifestModels = manifest.models
             )
         )
         val tier = recommendation.hardwareTier
@@ -244,15 +249,20 @@ actual object PlatformEngineBridge {
             .orEmpty()
 
         val runtimeAvailable = desktopLlamaServer.isRuntimeAvailable(activeSystemHome)
-        val canRunLocal = totalRamGb >= 5.5 && hasEnoughDisk && runtimeAvailable
+        val canRunLocal = desktopPolicy.enabled && totalRamGb >= desktopPolicy.minUsableRamGb && hasEnoughDisk && runtimeAvailable
         val gpuLabel = when {
             gpuInfo.hasDiscreteGpu && gpuInfo.gpuName.isNotBlank() -> "GPU: ${gpuInfo.gpuName} (${gpuInfo.vramGb} GB VRAM)"
             gpuInfo.hasUnifiedMemoryGpu -> "GPU: ${gpuInfo.gpuName} (${gpuInfo.vramGb} GB Unified)"
             else -> "CPU-only ($cpuCores cores)"
         }
         val summary = when {
-            totalRamGb < 5.5 -> "Desktop ($arch) has < 6 GB RAM ($tier). Use a Self-Hosted or Cloud AI."
-            !hasEnoughDisk -> "Insufficient disk space (${kotlin.math.round(freeDiskGb * 10.0) / 10.0} GB free) even for compact $recModel (~$recSizeMb MB + 1.5 GB buffer)."
+            !desktopPolicy.enabled -> desktopPolicy.unsupportedMessage.ifBlank {
+                "On-device AI is disabled in models/manifest.json. Use a Self-Hosted or Cloud AI."
+            }
+            totalRamGb < desktopPolicy.minUsableRamGb -> desktopPolicy.unsupportedMessage.ifBlank {
+                "Desktop ($arch) has < ${desktopPolicy.minPhysicalRamGb.toInt()} GB RAM ($tier). Use a Self-Hosted or Cloud AI."
+            }
+            !hasEnoughDisk -> "Insufficient disk space (${kotlin.math.round(freeDiskGb * 10.0) / 10.0} GB free) even for compact $recModel (~$recSizeMb MB + ${desktopPolicy.minDiskBufferGb} GB buffer)."
             !runtimeAvailable -> "Local GGUF runtime (llama-server) is not installed yet. Place llama-server in ~/.reveila/aegin-home/bin (or PATH) to run offline models, or use a Self-Hosted / Cloud AI."
             recommendation.downgradedReason.isNotBlank() -> "Desktop ($arch, $gpuLabel). Recommended: $recModel (~$recSizeMb MB). ${recommendation.downgradedReason}."
             else -> "Desktop ($arch, $gpuLabel) verified ($tier). Recommended model: $recModel (~$recSizeMb MB)."
@@ -922,16 +932,20 @@ actual object PlatformEngineBridge {
         }
 
     private fun readDesktopModelManifest(): LocalModelManifest {
+        val downloadsOverride = File(activeSystemHome, "downloads/manifest.json")
         val file = File(activeSystemHome, "models/manifest.json")
         val raw = try {
-            if (file.exists()) {
-                file.readText(Charsets.UTF_8)
-            } else {
-                PlatformEngineBridge::class.java.classLoader
-                    ?.getResourceAsStream("reveila/models/manifest.json")
-                    ?.bufferedReader()
-                    ?.use { it.readText() }
-                    ?: "{}"
+            when {
+                downloadsOverride.exists() && downloadsOverride.length() > 0L ->
+                    downloadsOverride.readText(Charsets.UTF_8)
+                file.exists() && file.length() > 0L ->
+                    file.readText(Charsets.UTF_8)
+                else ->
+                    PlatformEngineBridge::class.java.classLoader
+                        ?.getResourceAsStream("reveila/models/manifest.json")
+                        ?.bufferedReader()
+                        ?.use { it.readText() }
+                        ?: "{}"
             }
         } catch (_: Exception) {
             "{}"
@@ -967,13 +981,16 @@ actual object PlatformEngineBridge {
                 entry?.effectiveFilename() ?: ModelTierCatalog.MODEL_GEMMA_2B
             }
             val modelsDir = File(activeSystemHome, "models").apply { mkdirs() }
-            val exact = File(modelsDir, effectiveName)
-            val matched = if (ResumableModelDownloader.hasValidGgufHeader(exact)) {
-                exact
-            } else {
-                modelsDir.listFiles { _, n -> n.equals(effectiveName, ignoreCase = true) }
+            val llmsSubPath = AeginBridge.resolveDownloadSubPath(manifest, "llms")
+            val localDownloadsLlms = File(activeSystemHome, "downloads/$llmsSubPath")
+            val candidateDirs = listOf(modelsDir, localDownloadsLlms)
+            val matched = candidateDirs.asSequence().mapNotNull { dir ->
+                if (!dir.exists() || !dir.isDirectory) return@mapNotNull null
+                val exact = File(dir, effectiveName)
+                if (ResumableModelDownloader.hasValidGgufHeader(exact)) exact
+                else dir.listFiles { _, n -> n.equals(effectiveName, ignoreCase = true) }
                     ?.firstOrNull { ResumableModelDownloader.hasValidGgufHeader(it) }
-            }
+            }.firstOrNull()
             val partFile = File(modelsDir, "$effectiveName.part")
             val partialBytes = if (partFile.exists()) partFile.length() else 0L
             val manifestUrl = entry?.let { AeginBridge.buildManifestDownloadUrl(manifest, it) }.orEmpty()
@@ -1013,15 +1030,34 @@ actual object PlatformEngineBridge {
             deleteOtherGgufs = false,
             deleteOtherParts = true
         )
+        val manifest = readDesktopModelManifest()
+        val llmsSubPath = AeginBridge.resolveDownloadSubPath(manifest, "llms")
         val targetFile = File(modelsDir, check.modelName)
-        val candidateUrls = buildList {
-            if (check.downloadUrl.isNotBlank()) add(check.downloadUrl)
-            val base = readDesktopDownloadBaseUrl().trimEnd('/')
-            if (base.isNotEmpty()) add("$base/llms/${check.modelName}")
-            if (check.downloadUrl.isBlank() && base.isEmpty()) {
-                add("http://127.0.0.1:8000/llms/${check.modelName}")
+        // Single-device local downloads folder check (<systemHome>/downloads/<subPath>) — zero network!
+        val localDownloadFile = File(activeSystemHome, "downloads/$llmsSubPath/${check.modelName}")
+        if (localDownloadFile.exists() && ResumableModelDownloader.hasValidGgufHeader(localDownloadFile)) {
+            withContext(Dispatchers.IO) {
+                if (!targetFile.exists()) {
+                    localDownloadFile.copyTo(targetFile, overwrite = true)
+                }
+                if (desktopLlamaServer.isRuntimeAvailable(activeSystemHome)) {
+                    desktopLlamaServer.startOrReload(activeSystemHome, targetFile, forceReload = true)
+                }
             }
-        }.distinct()
+            return true
+        }
+        // Unified 3-tier resolution:
+        // 1. Dedicated host: ${download.base.url}/<subPath>/<fileName> (precedence)
+        // 2. Cluster Lead:   ${cluster.leader.url}/api/cluster/downloads/<subPath>/<fileName> (when non-lead member)
+        // 3. Manifest entry: models/manifest.json upstream URL
+        val candidateUrls = AeginBridge.resolveDownloadUrls(
+            manifest = manifest,
+            category = "llms",
+            fileName = check.modelName,
+            downloadBaseUrl = readDesktopDownloadBaseUrl(),
+            clusterLeaderUrl = null,
+            upstreamUrl = check.downloadUrl
+        )
 
         val ok = desktopDownloadManager.downloadAndAwait(
             modelName = check.modelName,
@@ -1319,6 +1355,93 @@ actual object PlatformEngineBridge {
 
         detected
     }
+
+    actual suspend fun checkForAppUpdate(): AppUpdateStatus = withContext(Dispatchers.IO) {
+        val currentVer = runCatching { engine.getVersion() }.getOrDefault("1.0.0").ifBlank { "1.0.0" }
+        val props = java.util.Properties()
+        val propFile = File(activeSystemHome, "configs/reveila.properties")
+        if (propFile.exists()) {
+            runCatching { propFile.inputStream().use { props.load(it) } }
+        }
+        val baseUrl = props.getProperty("download.base.url")?.trim().orEmpty()
+        val trustedKey = props.getProperty("updates.trusted.public.key")?.trim().orEmpty().ifBlank { null }
+        val clusterLead = props.getProperty("cluster.leader.url")?.trim().orEmpty()
+            .takeIf { !props.getProperty("system.standalone", "true").equals("true", ignoreCase = true) }
+        val clusterSecret = props.getProperty("cluster.secret")?.trim().orEmpty().ifBlank { null }
+
+        val res = com.reveila.aegin.updates.AeginUpdateClient.checkForUpdate(
+            currentVersion = currentVer,
+            downloadBaseUrl = baseUrl.ifBlank { null },
+            clusterLeadUrl = clusterLead,
+            clusterToken = clusterSecret,
+            localDownloadsDir = File(activeSystemHome, "downloads"),
+            trustedPublicKeyBase64 = trustedKey
+        )
+        val art = res.artifact
+        AppUpdateStatus(
+            updateAvailable = res.updateAvailable,
+            currentVersion = currentVer,
+            latestVersion = res.latestVersion,
+            distributionChannel = "desktop",
+            supportsInAppInstall = true,
+            source = res.source,
+            releaseNotes = res.releaseNotes,
+            signatureVerified = res.signatureVerified,
+            artifactFileName = art?.fileName.orEmpty(),
+            artifactDownloadUrl = art?.downloadUrl.orEmpty(),
+            artifactSha256 = art?.sha256.orEmpty(),
+            artifactSizeBytes = art?.sizeBytes ?: 0L,
+            error = res.error
+        )
+    }
+
+    actual suspend fun downloadAndInstallAppUpdate(status: AppUpdateStatus): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            if (status.artifactFileName.isBlank()) {
+                return@withContext false to "No installer artifact available in update manifest."
+            }
+            if (!com.reveila.aegin.updates.AeginUpdateVerifier.isSafeArtifactFileName(status.artifactFileName)) {
+                return@withContext false to "Rejected invalid artifact name: ${status.artifactFileName}"
+            }
+            val destDir = File(activeSystemHome, "downloads/updates").apply { mkdirs() }
+            val destFile = File(destDir, status.artifactFileName)
+            try {
+                val alreadyValid = destFile.exists() && destFile.isFile &&
+                    (status.artifactSha256.isBlank() ||
+                        com.reveila.aegin.updates.AeginUpdateVerifier.verifyArtifactChecksum(destFile, status.artifactSha256))
+                if (!alreadyValid) {
+                    if (status.artifactDownloadUrl.isBlank()) {
+                        return@withContext false to "Update artifact download URL is missing."
+                    }
+                    val props = java.util.Properties()
+                    val propFile = File(activeSystemHome, "configs/reveila.properties")
+                    if (propFile.exists()) {
+                        runCatching { propFile.inputStream().use { props.load(it) } }
+                    }
+                    val clusterSecret = props.getProperty("cluster.secret")?.trim().orEmpty().ifBlank { null }
+                    val artifact = com.reveila.aegin.updates.AeginUpdateArtifact(
+                        platform = com.reveila.aegin.updates.AeginUpdateVerifier.currentJvmPlatformKey(),
+                        fileName = status.artifactFileName,
+                        sha256 = status.artifactSha256,
+                        sizeBytes = status.artifactSizeBytes,
+                        downloadUrl = status.artifactDownloadUrl
+                    )
+                    com.reveila.aegin.updates.AeginUpdateClient.downloadAndVerifyArtifact(
+                        artifact = artifact,
+                        destinationFile = destFile,
+                        clusterToken = clusterSecret
+                    )
+                }
+                if (java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop.getDesktop().open(destFile)
+                    true to "Verified update downloaded and launched (${destFile.name})."
+                } else {
+                    true to "Verified update downloaded to ${destFile.absolutePath}."
+                }
+            } catch (e: Exception) {
+                false to "Update failed: ${e.message ?: "unable to verify or launch installer"}"
+            }
+        }
 
     private fun probeLocalJson(url: String): String? {
         return try {

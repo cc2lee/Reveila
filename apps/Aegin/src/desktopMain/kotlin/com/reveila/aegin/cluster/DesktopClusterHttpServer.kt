@@ -95,17 +95,43 @@ class DesktopClusterHttpServer(
         httpServer.createContext("/api/cluster/plugins/files/") { exchange ->
             handlePluginArtifactDownload(exchange)
         }
+        httpServer.createContext("/api/cluster/downloads/manifest") { exchange ->
+            handleDownloadsManifest(exchange)
+        }
+        httpServer.createContext("/api/cluster/downloads/") { exchange ->
+            handleDownloadsFileRequest(exchange)
+        }
         httpServer.createContext("/") { exchange ->
             handleStaticWebUi(exchange)
         }
 
         patchRepository.ensureInitialized()
+        patchRepository.onManifestStaged = { manifest ->
+            publishUpdateNotification(
+                category = "updates",
+                version = manifest.version
+            )
+        }
         httpServer.start()
         this.server = httpServer
         this.httpExecutor = exec
         running.set(true)
 
         startLanDiscoveryResponder()
+    }
+
+    /**
+     * Broadcasts a lightweight push notification (`ClusterPulse` on `reveila_component_updates`)
+     * to connected cluster workers whenever the Lead stages a new plugin, library, manifest, or update.
+     */
+    fun publishUpdateNotification(
+        category: String,
+        version: String,
+        manifestSha256: String = ""
+    ): Boolean {
+        return runCatching {
+            engine.getClusterService()?.notifyUpdateAvailable(category, version, manifestSha256) == true
+        }.getOrDefault(false)
     }
 
     @Synchronized
@@ -387,6 +413,150 @@ class DesktopClusterHttpServer(
             }
         } catch (e: Exception) {
             sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Artifact download failed"))))
+        }
+    }
+
+    /**
+     * Serves `<systemHome>/models/manifest.json` so paired cluster edge nodes (tablets/phones)
+     * resolve model/voice/runtime metadata directly from their own Cluster Lead Node instead
+     * of external third-party hosts.
+     */
+    private fun handleDownloadsManifest(exchange: HttpExchange) {
+        try {
+            if (!"GET".equals(exchange.requestMethod, ignoreCase = true)) {
+                sendJson(exchange, 405, """{"error":"Method not allowed"}""")
+                return
+            }
+            if (!verifyClusterToken(exchange)) {
+                sendJson(exchange, 403, """{"error":"Forbidden: invalid cluster token"}""")
+                return
+            }
+            val homeDir = resolveSystemHomeDir()
+            val downloadsOverride = File(homeDir, "downloads/manifest.json")
+            val manifestFile = if (downloadsOverride.exists() && downloadsOverride.isFile) {
+                downloadsOverride
+            } else {
+                File(homeDir, "models/manifest.json")
+            }
+            if (!manifestFile.exists() || !manifestFile.isFile) {
+                sendJson(exchange, 404, """{"error":"Model manifest not staged on Cluster Lead"}""")
+                return
+            }
+            exchange.responseHeaders.set("X-Reveila-Download-Server", "cluster-lead")
+            sendJson(exchange, 200, manifestFile.readText(Charsets.UTF_8))
+        } catch (e: Exception) {
+            sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Failed to read manifest"))))
+        }
+    }
+
+    /**
+     * Serves downloadable artifacts housed on the Cluster Lead Node under the unified path:
+     *   GET /api/cluster/downloads/{subPath}/{fileName}
+     * (Also accepts `/api/cluster/downloads/files/{subPath}/{fileName}` for compatibility.)
+     * Supported subPaths: `llms`, `whisper`, `runtimes`, `plugins`, `libs` (plus any subPath mapped
+     * in `<systemHome>/models/manifest.json#downloadPaths`).
+     * Searches `<systemHome>/downloads/{subPath}` first, then canonical staging directories.
+     */
+    private fun handleDownloadsFileRequest(exchange: HttpExchange) {
+        try {
+            if (!"GET".equals(exchange.requestMethod, ignoreCase = true)) {
+                sendJson(exchange, 405, """{"error":"Method not allowed"}""")
+                return
+            }
+            if (!verifyClusterToken(exchange)) {
+                sendJson(exchange, 403, """{"error":"Forbidden: invalid cluster token"}""")
+                return
+            }
+            val rawPath = exchange.requestURI.rawPath ?: exchange.requestURI.path ?: ""
+            val rel = rawPath
+                .removePrefix("/api/cluster/downloads/files/")
+                .removePrefix("/api/cluster/downloads/")
+                .trim()
+                .trimStart('/')
+            val slashIdx = rel.indexOf('/')
+            if (slashIdx <= 0 || slashIdx == rel.lastIndex) {
+                sendJson(exchange, 400, """{"error":"Expected /api/cluster/downloads/{subPath}/{fileName}"}""")
+                return
+            }
+            val subPath = rel.substring(0, slashIdx).lowercase()
+            val filePath = rel.substring(slashIdx + 1)
+            if (subPath.contains("..") || subPath.contains('\\') || filePath.contains("..") || filePath.contains('\\')) {
+                sendJson(exchange, 400, """{"error":"Invalid subPath or file path"}""")
+                return
+            }
+            val fileName = filePath.substringAfterLast('/')
+            if (!AeginUpdateVerifier.isSafeArtifactFileName(fileName)) {
+                sendJson(exchange, 400, """{"error":"Invalid file name"}""")
+                return
+            }
+
+            val homeDir = resolveSystemHomeDir()
+            val manifestFile = File(homeDir, "downloads/manifest.json").takeIf { it.exists() }
+                ?: File(homeDir, "models/manifest.json")
+            val manifest = if (manifestFile.exists()) {
+                runCatching { com.reveila.aegin.bridge.AeginBridge.parseModelManifest(manifestFile.readText(Charsets.UTF_8)) }.getOrNull()
+            } else null
+            val allowedSubPaths = buildSet {
+                addAll(setOf("llms", "whisper", "runtimes", "plugins", "libs", "updates"))
+                manifest?.downloadPaths?.values?.forEach { add(it.trim().trim('/').lowercase()) }
+            }
+            if (subPath !in allowedSubPaths) {
+                sendJson(exchange, 400, """{"error":"Unsupported download subPath '$subPath'"}""")
+                return
+            }
+
+            // Delegate /api/cluster/downloads/updates/manifest.json to handleUpdateManifest so artifact
+            // downloadUrls are rewritten to this Cluster Lead's LAN address while preserving Ed25519 signatures.
+            if (subPath == "updates" && filePath.equals("manifest.json", ignoreCase = true)) {
+                handleUpdateManifest(exchange)
+                return
+            }
+
+            // Dynamic plugin catalog synthesis if /api/cluster/downloads/plugins/catalog.json is requested
+            // and no static file is staged yet.
+            if (subPath == "plugins" && filePath.equals("catalog.json", ignoreCase = true)) {
+                val stagedCatalog = File(homeDir, "downloads/plugins/catalog.json")
+                if (!stagedCatalog.exists()) {
+                    handlePluginCatalog(exchange)
+                    return
+                }
+            }
+
+            val searchDirs = buildList {
+                add(File(homeDir, "downloads/$subPath"))
+                if (subPath == "llms") add(File(homeDir, "models"))
+                if (subPath == "whisper") add(File(homeDir, "models/whisper"))
+                if (subPath == "runtimes") add(File(homeDir, "bin"))
+                if (subPath == "plugins") add(File(homeDir, "plugins"))
+                if (subPath == "libs") add(File(homeDir, "libs"))
+                if (subPath == "updates") add(patchRepository.updatesDir)
+            }
+            val file = searchDirs.asSequence()
+                .mapNotNull { dir ->
+                    if (!dir.exists() || !dir.isDirectory) return@mapNotNull null
+                    val canonDir = dir.canonicalFile
+                    val cand = File(canonDir, filePath).canonicalFile
+                    if (cand.path.startsWith(canonDir.path) && cand.exists() && cand.isFile) cand else null
+                }
+                .firstOrNull()
+
+            if (file == null) {
+                sendJson(exchange, 404, """{"error":"Downloadable '$subPath/$filePath' not found on Cluster Lead"}""")
+                return
+            }
+            val sha256 = AeginUpdateVerifier.computeFileSha256(file)
+            exchange.responseHeaders.set("Content-Type", "application/octet-stream")
+            exchange.responseHeaders.set("Content-Disposition", "attachment; filename=\"$fileName\"")
+            exchange.responseHeaders.set("X-Reveila-SHA256", sha256)
+            exchange.responseHeaders.set("X-Reveila-Download-Server", "cluster-lead")
+            exchange.sendResponseHeaders(200, file.length())
+            exchange.responseBody.use { out ->
+                file.inputStream().use { input ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
+            }
+        } catch (e: Exception) {
+            sendJson(exchange, 500, JsonUtil.toJsonString(mapOf("error" to (e.message ?: "Download failed"))))
         }
     }
 

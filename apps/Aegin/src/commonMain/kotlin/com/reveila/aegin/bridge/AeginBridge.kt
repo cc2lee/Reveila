@@ -427,10 +427,42 @@ data class LocalModelManifestEntry(
 }
 
 @Serializable
+data class VoiceModelManifestEntry(
+    val modelId: String = "",
+    val displayName: String = "",
+    val filename: String = "",
+    val language: String = "en",
+    val multilingual: Boolean = false,
+    val repoPath: String = "",
+    val approxSizeBytes: Long = 0L,
+    val sha256: String = ""
+)
+
+@Serializable
+data class RuntimeManifestEntry(
+    val runtimeId: String = "",
+    val displayName: String = "",
+    val localSubdir: String = "runtimes",
+    val releasesApiUrl: String = "",
+    val directUrls: Map<String, String> = emptyMap()
+)
+
+@Serializable
 data class LocalModelManifest(
     val schemaVersion: Int = 1,
     val downloadBaseUrl: String = "https://huggingface.co",
-    val models: List<LocalModelManifestEntry> = emptyList()
+    val downloadPaths: Map<String, String> = mapOf(
+        "llms" to "llms",
+        "whisper" to "whisper",
+        "runtimes" to "runtimes",
+        "plugins" to "plugins",
+        "libs" to "libs",
+        "updates" to "updates"
+    ),
+    val hardwareRequirements: HardwareRequirementsConfig = HardwareRequirementsConfig(),
+    val models: List<LocalModelManifestEntry> = emptyList(),
+    val voiceModels: List<VoiceModelManifestEntry> = emptyList(),
+    val runtimes: List<RuntimeManifestEntry> = emptyList()
 )
 
 data class CustomGgufSpec(
@@ -624,6 +656,23 @@ data class AeginPairingPayload(
 )
 
 @Serializable
+data class AppUpdateStatus(
+    val updateAvailable: Boolean = false,
+    val currentVersion: String = "1.0.0",
+    val latestVersion: String = "",
+    val distributionChannel: String = "direct",
+    val supportsInAppInstall: Boolean = false,
+    val source: String = "",
+    val releaseNotes: String = "",
+    val signatureVerified: Boolean = false,
+    val artifactFileName: String = "",
+    val artifactDownloadUrl: String = "",
+    val artifactSha256: String = "",
+    val artifactSizeBytes: Long = 0L,
+    val error: String = ""
+)
+
+@Serializable
 data class PairedClusterStatus(
     val mode: String = "STANDALONE", // "STANDALONE" | "DESKTOP_LEAD" | "MOBILE_PAIRED"
     val isDesktopHost: Boolean = false,
@@ -702,6 +751,8 @@ expect object PlatformEngineBridge {
     suspend fun discoverLanDesktopLeads(): List<String>
     suspend fun installLocalRuntime(): Pair<Boolean, String>
     suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp>
+    suspend fun checkForAppUpdate(): AppUpdateStatus
+    suspend fun downloadAndInstallAppUpdate(status: AppUpdateStatus): Pair<Boolean, String>
     fun cancelActiveInference()
 }
 
@@ -891,6 +942,74 @@ object AeginBridge {
             ?: eligible.maxByOrNull { it.recommendedRamGb }
     }
 
+    fun resolveVoiceModelEntry(manifest: LocalModelManifest, multilingual: Boolean): VoiceModelManifestEntry? {
+        return manifest.voiceModels.firstOrNull { it.multilingual == multilingual }
+            ?: manifest.voiceModels.firstOrNull()
+    }
+
+    fun buildVoiceModelDownloadUrl(manifest: LocalModelManifest, entry: VoiceModelManifestEntry): String {
+        val repoPath = entry.repoPath.trim()
+        val rawUrl = if (repoPath.startsWith("http://", ignoreCase = true) || repoPath.startsWith("https://", ignoreCase = true)) {
+            repoPath
+        } else {
+            val base = manifest.downloadBaseUrl.trim().trimEnd('/')
+            val path = repoPath.trimStart('/')
+            if (base.isNotEmpty() && path.isNotEmpty()) "$base/$path" else ""
+        }
+        return rawUrl
+    }
+
+    fun resolveHardwarePolicy(manifest: LocalModelManifest, target: String): TargetHardwarePolicy {
+        return manifest.hardwareRequirements.forTarget(target)
+    }
+
+    /**
+     * Resolves the canonical sub-folder / URL sub-path for a downloadable category
+     * (e.g., `llms`, `whisper`, `runtimes`, `plugins`, `libs`) from `models/manifest.json`.
+     */
+    fun resolveDownloadSubPath(manifest: LocalModelManifest, category: String): String {
+        val norm = category.trim().lowercase()
+        val mapped = manifest.downloadPaths[norm]?.trim()?.trim('/')
+        return mapped?.takeIf { it.isNotEmpty() && !it.contains("..") && !it.contains('\\') } ?: norm
+    }
+
+    /**
+     * Unified 3-tier remote download URL resolver (after checking local `${system.home}/downloads/<subPath>/<fileName>`):
+     * 1. Dedicated host: `${download.base.url}/<subPath>/<fileName>` (takes precedence when configured)
+     * 2. Cluster Lead:   `${cluster.leader.url}/api/cluster/downloads/<subPath>/<fileName>`
+     * 3. Upstream entry: `upstreamUrl` from `models/manifest.json` (when standalone with no dedicated host)
+     */
+    fun resolveDownloadUrls(
+        manifest: LocalModelManifest,
+        category: String,
+        fileName: String,
+        downloadBaseUrl: String? = null,
+        clusterLeaderUrl: String? = null,
+        upstreamUrl: String? = null
+    ): List<String> {
+        val cleanFile = fileName.trim().trimStart('/')
+        if (cleanFile.isEmpty()) return emptyList()
+        val subPath = resolveDownloadSubPath(manifest, category)
+        return buildList {
+            val dedicated = downloadBaseUrl?.trim()?.trimEnd('/').orEmpty()
+            if (dedicated.isNotEmpty()) {
+                add("$dedicated/$subPath/$cleanFile")
+            }
+            val leader = clusterLeaderUrl?.trim()?.trimEnd('/').orEmpty()
+            if (leader.isNotEmpty()) {
+                add("$leader/api/cluster/downloads/$subPath/$cleanFile")
+            }
+            val upstream = upstreamUrl?.trim().orEmpty()
+            if (upstream.isNotEmpty()) {
+                add(upstream)
+            }
+        }.distinct()
+    }
+
+    fun resolveRuntimeEntry(manifest: LocalModelManifest, runtimeId: String): RuntimeManifestEntry? {
+        return manifest.runtimes.firstOrNull { it.runtimeId.equals(runtimeId, ignoreCase = true) }
+    }
+
     fun buildManifestDownloadUrl(manifest: LocalModelManifest, entry: LocalModelManifestEntry): String {
         val repoPath = entry.repoPath.trim()
         val rawUrl = if (repoPath.startsWith("http://", ignoreCase = true) || repoPath.startsWith("https://", ignoreCase = true)) {
@@ -921,6 +1040,14 @@ object AeginBridge {
 
     suspend fun releaseLocalModel() {
         PlatformEngineBridge.releaseLocalModel()
+    }
+
+    suspend fun checkForAppUpdate(): AppUpdateStatus {
+        return PlatformEngineBridge.checkForAppUpdate()
+    }
+
+    suspend fun downloadAndInstallAppUpdate(status: AppUpdateStatus): Pair<Boolean, String> {
+        return PlatformEngineBridge.downloadAndInstallAppUpdate(status)
     }
 
     suspend fun invoke(component: String, method: String, params: List<String> = emptyList()): String {

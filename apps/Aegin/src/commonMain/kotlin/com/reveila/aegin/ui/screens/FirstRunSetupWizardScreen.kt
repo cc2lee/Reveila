@@ -100,6 +100,7 @@ fun FirstRunSetupWizardScreen(
     var quickApiKey by remember { mutableStateOf("") }
     var isTestingQuickModel by remember { mutableStateOf(false) }
     var quickModelFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var canRunOnDevice by remember { mutableStateOf(false) }
 
     suspend fun refreshReadiness() {
         isChecking = true
@@ -127,22 +128,37 @@ fun FirstRunSetupWizardScreen(
             workerProvider = wProv
             governanceProvider = gProv
 
-            // 1. Check On-Device Model readiness
-            val localCfg = providers.firstOrNull {
-                it.name.equals("On-Device Model", ignoreCase = true) || it.type.equals("Local", ignoreCase = true)
-            }
-            val localCheck = try {
-                AeginBridge.checkLocalModelAvailability(localCfg?.model.orEmpty())
+            // 1. Check On-Device Model readiness (only on hardware-eligible 12 GB+ / desktop devices)
+            val deviceCaps = try {
+                AeginBridge.getDeviceCapabilities()
             } catch (_: Exception) {
                 null
             }
-            val localBackendTested = try {
-                AeginBridge.invoke("LlmProviderFactory", "isProviderTested", listOf("On-Device Model"))
-                    .trim().equals("true", ignoreCase = true)
-            } catch (_: Exception) {
-                localCfg?.tested == true
+            canRunOnDevice = deviceCaps?.canRunLocalGguf ?: false
+
+            val localCfg = providers.firstOrNull {
+                it.name.equals("On-Device Model", ignoreCase = true) || it.type.equals("Local", ignoreCase = true)
             }
-            val localReady = localCheck?.existsLocally == true && (localCfg?.tested == true || localBackendTested)
+            val localCheck = if (canRunOnDevice) {
+                try {
+                    AeginBridge.checkLocalModelAvailability(localCfg?.model.orEmpty())
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+            val localBackendTested = if (canRunOnDevice) {
+                try {
+                    AeginBridge.invoke("LlmProviderFactory", "isProviderTested", listOf("On-Device Model"))
+                        .trim().equals("true", ignoreCase = true)
+                } catch (_: Exception) {
+                    localCfg?.tested == true
+                }
+            } else {
+                false
+            }
+            val localReady = canRunOnDevice && localCheck?.existsLocally == true && (localCfg?.tested == true || localBackendTested)
 
             // 2. Check Cloud / Self-Hosted readiness (supports vaulted REF: API keys via backend isProviderConfigured)
             var foundReadyName: String? = null
@@ -621,7 +637,7 @@ fun FirstRunSetupWizardScreen(
                     ) {
                         TextButton(onClick = onOpenFullSettings) {
                             Text(
-                                text = strings.wizardOnDeviceOrOllama,
+                                text = if (canRunOnDevice) strings.wizardOnDeviceOrOllama else "Self-Hosted / Cluster",
                                 color = theme.subText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold

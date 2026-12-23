@@ -1,6 +1,41 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "downloadBaseUrl": "https://huggingface.co",
+  "downloadPaths": {
+    "llms": "llms",
+    "whisper": "whisper",
+    "runtimes": "runtimes",
+    "plugins": "plugins",
+    "libs": "libs",
+    "updates": "updates"
+  },
+  "hardwareRequirements": {
+    "mobile": {
+      "enabled": true,
+      "optInOnly": true,
+      "minPhysicalRamGb": 12.0,
+      "minUsableRamGb": 10.5,
+      "minDiskBufferGb": 1.5,
+      "requireArm64DotProd": true,
+      "requireArm64Fp16": true,
+      "unsupportedMessage": "On-device AI requires a 12 GB+ high-memory device. Connect a Cloud AI or pair with Aegin Desktop on your LAN.",
+      "contextSizeByUsableRamGb": [
+        { "minUsableRamGb": 11.5, "contextSize": 4096 },
+        { "minUsableRamGb": 10.5, "contextSize": 3072 },
+        { "minUsableRamGb": 0.0, "contextSize": 2048 }
+      ]
+    },
+    "desktop": {
+      "enabled": true,
+      "optInOnly": false,
+      "minPhysicalRamGb": 6.0,
+      "minUsableRamGb": 5.5,
+      "minDiskBufferGb": 1.5,
+      "requireArm64DotProd": false,
+      "requireArm64Fp16": false,
+      "unsupportedMessage": "Insufficient system RAM (< 6 GB) for local GGUF inference. Connect a Cloud or Self-Hosted AI."
+    }
+  },
   "models": [
     {
       "modelId": "qwen2.5-0.5b-instruct-q4_k_m",
@@ -8,7 +43,7 @@
       "filename": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
       "format": "gguf",
       "role": "preprocessor-router",
-      "targets": ["android"],
+      "targets": ["desktop"],
       "isDefaultFor": [],
       "minRamGb": 4,
       "recommendedRamGb": 6,
@@ -22,12 +57,12 @@
     },
     {
       "modelId": "qwen2.5-1.5b-instruct-q4_k_m",
-      "displayName": "Qwen 2.5 1.5B (Mobile Default)",
+      "displayName": "Qwen 2.5 1.5B (Compact)",
       "filename": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
       "format": "gguf",
       "role": "local-executor",
-      "targets": ["android"],
-      "isDefaultFor": ["android"],
+      "targets": ["desktop"],
+      "isDefaultFor": [],
       "minRamGb": 6,
       "recommendedRamGb": 8,
       "capabilityTier": "tiny",
@@ -40,11 +75,11 @@
     },
     {
       "modelId": "gemma-2-2b-it-Q4_K_M",
-      "displayName": "Gemma 2 2B (Balanced Mobile)",
+      "displayName": "Gemma 2 2B (Light Desktop)",
       "filename": "gemma-2-2b-it-Q4_K_M.gguf",
       "format": "gguf",
       "role": "local-executor",
-      "targets": ["android", "desktop"],
+      "targets": ["desktop"],
       "isDefaultFor": [],
       "minRamGb": 6,
       "recommendedRamGb": 8,
@@ -58,17 +93,17 @@
     },
     {
       "modelId": "qwen2.5-3b-instruct-q4_k_m",
-      "displayName": "Qwen 2.5 3B (Flagship Mobile / Light Desktop)",
+      "displayName": "Qwen 2.5 3B (High-Memory Tablet / Light Desktop)",
       "filename": "qwen2.5-3b-instruct-q4_k_m.gguf",
       "format": "gguf",
       "role": "local-executor",
-      "targets": ["android", "desktop"],
-      "isDefaultFor": [],
-      "minRamGb": 8,
+      "targets": ["android", "ios", "desktop"],
+      "isDefaultFor": ["android", "ios"],
+      "minRamGb": 12,
       "recommendedRamGb": 12,
       "capabilityTier": "standard",
       "safetyReviewCapable": false,
-      "cautionMessage": "",
+      "cautionMessage": "Opt-in on-device model for 12 GB+ high-memory tablets/flagships and light desktops. Best for offline Q&A and summaries; use Cloud AI or a Paired Desktop for complex tasks.",
       "repoPath": "Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
       "approxSizeBytes": 2104932736,
       "sha256": "",
@@ -127,6 +162,37 @@
       "approxSizeBytes": 40061306470,
       "sha256": "",
       "requiresAuthToken": false
+    }
+  ],
+  "voiceModels": [
+    {
+      "modelId": "whisper-tiny-en",
+      "displayName": "Whisper Tiny (English)",
+      "filename": "ggml-tiny.en.bin",
+      "language": "en",
+      "multilingual": false,
+      "repoPath": "ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin",
+      "approxSizeBytes": 77704715,
+      "sha256": ""
+    },
+    {
+      "modelId": "whisper-base-multilingual",
+      "displayName": "Whisper Base (Multilingual)",
+      "filename": "ggml-base.bin",
+      "language": "multilingual",
+      "multilingual": true,
+      "repoPath": "ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+      "approxSizeBytes": 147964211,
+      "sha256": ""
+    }
+  ],
+  "runtimes": [
+    {
+      "runtimeId": "llama-server",
+      "displayName": "Local GGUF Runtime (llama-server)",
+      "localSubdir": "runtimes",
+      "releasesApiUrl": "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10",
+      "directUrls": {}
     }
   ]
 }

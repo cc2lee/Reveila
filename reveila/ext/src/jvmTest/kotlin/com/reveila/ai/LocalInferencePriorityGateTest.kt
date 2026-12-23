@@ -3,9 +3,13 @@ package com.reveila.ai
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -119,6 +123,85 @@ class LocalInferencePriorityGateTest {
             assertTrue(sandbox.isKilled())
         } finally {
             LocalInferencePriorityGate.endInteractive()
+        }
+    }
+
+    @Test
+    fun `sandbox reports global safety pause instead of hanging silently at Initializing sandbox`() = runBlocking {
+        val sandbox = TaskExecutionSandbox(
+            sandboxId = "sb-global-pause-1",
+            taskId = "task-global-pause-1",
+            title = "Moon Distance",
+            session = AgentSession(sessionId = "sess-global-pause-1", parentTraceId = "trace-gp-1")
+        )
+        val globallySuspended = AtomicBoolean(true)
+        val passed = CompletableDeferred<Unit>()
+        val job = launch(Dispatchers.Default) {
+            sandbox.checkExecutionGate(
+                stepLabel = "Stage 1/3 • Preparing task...",
+                isGlobalSuspended = { globallySuspended.get() }
+            )
+            passed.complete(Unit)
+        }
+
+        withTimeout(2_000L) {
+            while (!sandbox.currentStep.contains("global safety pause", ignoreCase = true)) {
+                delay(10)
+            }
+        }
+        assertFalse(passed.isCompleted)
+
+        globallySuspended.set(false)
+        withTimeout(2_000L) {
+            passed.await()
+            job.join()
+        }
+        assertEquals("Stage 1/3 • Preparing task...", sandbox.currentStep)
+    }
+
+    @Test
+    fun `LocalLlamaProvider lazily reloads native delegate after memory release`() {
+        val prevDelegate = LocalLlamaProvider.nativeDelegate
+        val prevLoader = LocalLlamaProvider.onDemandModelLoader
+        val loaded = AtomicBoolean(false)
+        val reloadCalls = AtomicInteger(0)
+
+        val fakeDelegate = object : OnDeviceInferenceDelegate {
+            override fun isModelLoaded(): Boolean = loaded.get()
+            override fun getLoadedModelPath(): String = "/models/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+            override fun generateBlocking(formattedPrompt: String, stopToken: String, maxTokens: Int): String =
+                "The Moon is about 384,400 km from Earth."
+            override fun generateStream(formattedPrompt: String, stopToken: String, maxTokens: Int): Flow<String> =
+                emptyFlow()
+            override fun scheduleRelease() {
+                loaded.set(false)
+                LocalLlamaProvider.registerNativeDelegate(null)
+            }
+        }
+
+        try {
+            // Simulate released native delegate after app backgrounding / task kill
+            LocalLlamaProvider.registerNativeDelegate(null)
+            LocalLlamaProvider.onDemandModelLoader = {
+                reloadCalls.incrementAndGet()
+                loaded.set(true)
+                LocalLlamaProvider.registerNativeDelegate(fakeDelegate)
+                true
+            }
+
+            val provider = LocalLlamaProvider().apply {
+                model = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+            }
+            val req = LlmRequest.builder()
+                .messages(listOf(ReveilaMessage.user("how far is the Moon from the Earth")))
+                .build()
+            val resp = provider.invoke(req)
+
+            assertEquals(1, reloadCalls.get(), "Expected onDemandModelLoader to reload the released model once")
+            assertTrue(resp.content.orEmpty().contains("384,400 km"), "Expected response from reloaded native delegate: ${resp.content}")
+        } finally {
+            LocalLlamaProvider.registerNativeDelegate(prevDelegate)
+            LocalLlamaProvider.onDemandModelLoader = prevLoader
         }
     }
 }

@@ -1,6 +1,82 @@
 package com.reveila.aegin.bridge
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
+
+/**
+ * Config-driven context window sizing tier for on-device inference (configured in `models/manifest.json`).
+ */
+@Serializable
+data class ContextSizeTier(
+    val minUsableRamGb: Double = 0.0,
+    val contextSize: Int = 2048
+)
+
+/**
+ * Externalized hardware gating policy per platform (`mobile` or `desktop`) loaded from
+ * `<systemHome>/models/manifest.json` so system requirements can be adjusted as models become
+ * smaller and more efficient without changing application code.
+ */
+@Serializable
+data class TargetHardwarePolicy(
+    val enabled: Boolean = true,
+    val optInOnly: Boolean = false,
+    val minPhysicalRamGb: Double = 6.0,
+    val minUsableRamGb: Double = 5.5,
+    val minDiskBufferGb: Double = 1.5,
+    val requireArm64DotProd: Boolean = false,
+    val requireArm64Fp16: Boolean = false,
+    val unsupportedMessage: String = "",
+    val contextSizeByUsableRamGb: List<ContextSizeTier> = emptyList()
+) {
+    fun resolveContextSize(usableRamGb: Double, fallback: Int = 2048): Int {
+        if (contextSizeByUsableRamGb.isEmpty()) return fallback
+        return contextSizeByUsableRamGb
+            .sortedByDescending { it.minUsableRamGb }
+            .firstOrNull { usableRamGb >= it.minUsableRamGb }
+            ?.contextSize
+            ?.coerceIn(512, 32768)
+            ?: fallback
+    }
+
+    companion object {
+        val DEFAULT_MOBILE = TargetHardwarePolicy(
+            enabled = true,
+            optInOnly = true,
+            minPhysicalRamGb = 12.0,
+            minUsableRamGb = 10.5,
+            minDiskBufferGb = 1.5,
+            requireArm64DotProd = true,
+            requireArm64Fp16 = true,
+            unsupportedMessage = "On-device AI requires a 12 GB+ high-memory device. Connect a Cloud AI or pair with Aegin Desktop on your LAN.",
+            contextSizeByUsableRamGb = listOf(
+                ContextSizeTier(11.5, 4096),
+                ContextSizeTier(10.5, 3072),
+                ContextSizeTier(0.0, 2048)
+            )
+        )
+
+        val DEFAULT_DESKTOP = TargetHardwarePolicy(
+            enabled = true,
+            optInOnly = false,
+            minPhysicalRamGb = 6.0,
+            minUsableRamGb = 5.5,
+            minDiskBufferGb = 1.5,
+            requireArm64DotProd = false,
+            requireArm64Fp16 = false,
+            unsupportedMessage = "Insufficient system RAM (< 6 GB) for local GGUF inference. Connect a Cloud or Self-Hosted AI."
+        )
+    }
+}
+
+@Serializable
+data class HardwareRequirementsConfig(
+    val mobile: TargetHardwarePolicy = TargetHardwarePolicy.DEFAULT_MOBILE,
+    val desktop: TargetHardwarePolicy = TargetHardwarePolicy.DEFAULT_DESKTOP
+) {
+    fun forTarget(target: String): TargetHardwarePolicy =
+        if (target.equals("desktop", ignoreCase = true)) desktop else mobile
+}
 
 /**
  * Hardware and storage preflight verification outcome prior to loading a local GGUF model.
@@ -25,7 +101,9 @@ data class EnvironmentProfile(
     val hasUnifiedMemoryGpu: Boolean = false,
     val cpuCores: Int = 0,
     val isLowMemory: Boolean = false,
-    val diskBufferGb: Double = 1.5
+    val diskBufferGb: Double = 1.5,
+    val hardwarePolicy: TargetHardwarePolicy? = null,
+    val manifestModels: List<LocalModelManifestEntry> = emptyList()
 )
 
 /**
@@ -91,16 +169,57 @@ object ModelTierCatalog {
      */
     fun recommendModel(profile: EnvironmentProfile): ModelRecommendation {
         val isDesktop = profile.target.equals("desktop", ignoreCase = true)
-        if (profile.totalRamGb < 5.5) {
+        val policy = profile.hardwarePolicy
+            ?: if (isDesktop) TargetHardwarePolicy.DEFAULT_DESKTOP else TargetHardwarePolicy.DEFAULT_MOBILE
+        val effectiveDiskBufferGb = policy.minDiskBufferGb.coerceAtLeast(0.0)
+        val minRequiredRamGb = policy.minUsableRamGb
+        val minDisplayRamGb = policy.minPhysicalRamGb.toInt().coerceAtLeast(1)
+
+        if (!policy.enabled || profile.totalRamGb < minRequiredRamGb) {
             return ModelRecommendation(
-                hardwareTier = "BLOCKED (< 6 GB RAM)",
-                recommendedModel = "Cloud / Self-Hosted Fallback Required",
+                hardwareTier = if (!policy.enabled) {
+                    "DISABLED BY CONFIG"
+                } else if (isDesktop) {
+                    "BLOCKED (< $minDisplayRamGb GB RAM)"
+                } else {
+                    "CLOUD / CLUSTER RECOMMENDED (< $minDisplayRamGb GB RAM)"
+                },
+                recommendedModel = "Cloud / Paired Desktop Recommended",
                 recommendedModelSizeMb = 0,
                 hasEnoughStorage = false
             )
         }
 
-        val candidates = if (isDesktop) {
+        // If manifest models are supplied for this target, derive candidate tiers directly from config
+        // so lowering hardwareRequirements + adding efficient models in manifest.json requires zero code changes.
+        val manifestCandidates = profile.manifestModels
+            .filter { it.supportsTarget(profile.target) && !it.capabilityTier.equals("workstation", ignoreCase = true) }
+            .sortedWith(compareByDescending<LocalModelManifestEntry> { it.approxSizeBytes }.thenByDescending { it.recommendedRamGb })
+            .map { entry ->
+                val sizeMb = ((entry.approxSizeBytes + (512L * 1024L)) / (1024L * 1024L)).toInt().coerceAtLeast(128)
+                val entryMinUsableRam = if (entry.minRamGb > 0.0) {
+                    // Physical RAM in manifest (e.g. 12 GB) maps to usable OS MemTotal (~1.5 GB reserved on mobile, ~0.5 GB on desktop)
+                    val reserve = if (isDesktop) 0.5 else 1.5
+                    (entry.minRamGb - reserve).coerceAtLeast(minRequiredRamGb)
+                } else {
+                    minRequiredRamGb
+                }
+                val minAvailRam = ((sizeMb / 1024.0) * 1.35).coerceAtLeast(0.8)
+                val tierLabel = if (isDesktop) {
+                    "DESKTOP (${entry.recommendedRamGb.toInt().coerceAtLeast(minDisplayRamGb)} GB+ RAM)"
+                } else {
+                    "HIGH-MEMORY MOBILE / TABLET ($minDisplayRamGb GB+ RAM)"
+                }
+                CandidateSpec(
+                    model = entry.effectiveFilename(),
+                    sizeMb = sizeMb,
+                    minRamGb = entryMinUsableRam,
+                    minAvailRamGb = minAvailRam,
+                    tierLabel = tierLabel
+                )
+            }
+
+        val builtInCandidates = if (isDesktop) {
             listOf(
                 CandidateSpec(MODEL_14B, 8570, 23.0, 10.5, "POWER DESKTOP (24 GB+ RAM)"),
                 CandidateSpec(MODEL_7B, 4470, 11.5, 5.5, "STANDARD DESKTOP (12 – 24 GB RAM)"),
@@ -109,16 +228,23 @@ object ModelTierCatalog {
                 CandidateSpec(MODEL_1_5B, 1070, 5.5, 1.5, "COMPACT DESKTOP (Storage/RAM Constrained)"),
                 CandidateSpec(MODEL_0_5B, 470, 5.5, 0.9, "MINIMAL DESKTOP (Ultra-Low Storage/RAM)")
             )
+        } else if (minRequiredRamGb >= 10.5) {
+            listOf(
+                CandidateSpec(MODEL_3B, 2010, minRequiredRamGb, 3.0, "HIGH-MEMORY MOBILE / TABLET ($minDisplayRamGb GB+ RAM)"),
+                CandidateSpec(MODEL_GEMMA_2B, 1630, minRequiredRamGb, 2.2, "HIGH-MEMORY MOBILE / TABLET ($minDisplayRamGb GB+ RAM)")
+            )
         } else {
             listOf(
-                CandidateSpec(MODEL_3B, 2010, 11.5, 3.0, "FLAGSHIP MOBILE (12 GB+ RAM)"),
-                CandidateSpec(MODEL_GEMMA_2B, 1630, 7.6, 2.2, "STANDARD MOBILE (8 – 12 GB RAM)"),
-                CandidateSpec(MODEL_1_5B, 1070, 5.5, 1.5, "ENTRY MOBILE (6 – 8 GB RAM)"),
-                CandidateSpec(MODEL_0_5B, 470, 5.5, 0.9, "COMPACT MOBILE (Storage/RAM Constrained)")
+                CandidateSpec(MODEL_3B, 2010, 10.5, 3.0, "HIGH-MEMORY MOBILE / TABLET (12 GB+ RAM)"),
+                CandidateSpec(MODEL_GEMMA_2B, 1630, 7.6, 2.2, "STANDARD MOBILE (8 GB+ RAM)"),
+                CandidateSpec(MODEL_1_5B, 1070, 5.5, 1.5, "COMPACT MOBILE ($minDisplayRamGb GB+ RAM)"),
+                CandidateSpec(MODEL_0_5B, 470, 3.5, 0.9, "ULTRA-LIGHT MOBILE ($minDisplayRamGb GB+ RAM)")
             )
         }
 
+        val candidates = manifestCandidates.ifEmpty { builtInCandidates }
         val ramEligible = candidates.filter { profile.totalRamGb >= it.minRamGb }
+            .ifEmpty { listOf(candidates.last()) }
         val idealByRam = ramEligible.first()
 
         fun isAcceleratorSuitable(spec: CandidateSpec): Pair<Boolean, String?> {
@@ -146,7 +272,7 @@ object ModelTierCatalog {
 
         fun hasEnoughDisk(spec: CandidateSpec): Boolean {
             val freeGb = profile.freeDiskGb ?: return true
-            val requiredGb = (spec.sizeMb / 1024.0) + profile.diskBufferGb
+            val requiredGb = (spec.sizeMb / 1024.0) + effectiveDiskBufferGb
             return freeGb >= requiredGb
         }
 
@@ -168,7 +294,7 @@ object ModelTierCatalog {
             if (!hasEnoughDisk(spec)) {
                 if (reasons.none { it.contains("disk", ignoreCase = true) }) {
                     val freeRounded = profile.freeDiskGb?.let { (kotlin.math.round(it * 10.0) / 10.0) }
-                    reasons.add("Free disk space (${freeRounded} GB) below ${spec.sizeMb} MB + ${profile.diskBufferGb} GB buffer")
+                    reasons.add("Free disk space (${freeRounded} GB) below ${spec.sizeMb} MB + ${effectiveDiskBufferGb} GB buffer")
                 }
                 continue
             }

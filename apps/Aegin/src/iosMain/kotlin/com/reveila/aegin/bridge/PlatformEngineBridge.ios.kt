@@ -270,5 +270,12 @@ actual object PlatformEngineBridge {
     actual suspend fun discoverLanDesktopLeads(): List<String> = emptyList()
     actual suspend fun installLocalRuntime(): Pair<Boolean, String> = true to "Built-in runtime."
     actual suspend fun detectLocalDesktopLlmApps(): List<DetectedLocalLlmApp> = emptyList()
+    actual suspend fun checkForAppUpdate(): AppUpdateStatus = AppUpdateStatus(
+        distributionChannel = "appstore",
+        supportsInAppInstall = false,
+        error = "iOS app updates are delivered through the Apple App Store."
+    )
+    actual suspend fun downloadAndInstallAppUpdate(status: AppUpdateStatus): Pair<Boolean, String> =
+        false to "Please update Aegin via the Apple App Store."
     actual fun cancelActiveInference() {}
 }

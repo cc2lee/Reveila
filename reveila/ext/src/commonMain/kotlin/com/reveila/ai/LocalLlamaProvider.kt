@@ -18,6 +18,14 @@ open class LocalLlamaProvider : BaseLlmProvider() {
         @Volatile
         var nativeDelegate: OnDeviceInferenceDelegate? = null
 
+        /**
+         * Optional platform hook (e.g. Android [PlatformEngineBridge.ensureLocalModelLoadedBlocking])
+         * to lazily reload the on-device GGUF model after it was released for memory savings
+         * (app backgrounding, OS memory trim, or task kill).
+         */
+        @Volatile
+        var onDemandModelLoader: (() -> Boolean)? = null
+
         fun registerNativeDelegate(delegate: OnDeviceInferenceDelegate?) {
             nativeDelegate = delegate
         }
@@ -242,8 +250,19 @@ open class LocalLlamaProvider : BaseLlmProvider() {
 
     @Throws(LlmException::class)
     override fun invoke(request: LlmRequest): LlmResponse {
-        // 1. Primary path: In-process native JNI engine (zero HTTP overhead)
-        val delegate = nativeDelegate
+        // 1. Primary path: In-process native JNI engine (zero HTTP overhead).
+        // If previously unloaded due to Android memory trim / backgrounding / task kill, lazily reload.
+        var delegate = nativeDelegate
+        if (delegate == null || !delegate.isModelLoaded()) {
+            val reloaded = try {
+                onDemandModelLoader?.invoke() == true
+            } catch (_: Exception) {
+                false
+            }
+            if (reloaded) {
+                delegate = nativeDelegate
+            }
+        }
         if (delegate != null && delegate.isModelLoaded()) {
             try {
                 val (formattedPrompt, stopToken) = formatMessages(request.messages, model, resolveSystemHome(request))

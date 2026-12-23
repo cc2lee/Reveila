@@ -708,5 +708,17 @@ class ClusterServiceTest {
             assigned.toSet()
         )
         assertTrue(receivedChannels.contains(Constants.CLUSTER_CHANNEL_PLUGIN))
+
+        // Verify lightweight component/app update push pulse propagates to connected workers
+        val updatePayloads = mutableListOf<String>()
+        workerHigh.addPulseListener(object : ClusterPulseListener {
+            override fun onPulse(pulse: ClusterPulse) {
+                if (pulse.channel == Constants.CLUSTER_CHANNEL_UPDATES) {
+                    updatePayloads.add(pulse.payload)
+                }
+            }
+        })
+        assertTrue(lead.notifyUpdateAvailable(category = "updates", version = "1.3.0", manifestSha256 = "abc123"))
+        assertTrue(updatePayloads.any { it.contains("1.3.0") && it.contains("updates") })
     }
 }

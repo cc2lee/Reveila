@@ -441,5 +441,12 @@ actual object PlatformEngineBridge {
         }
     }
 
+    actual suspend fun checkForAppUpdate(): AppUpdateStatus = AppUpdateStatus(
+        distributionChannel = "web",
+        supportsInAppInstall = false,
+        error = "Web UI updates automatically when you refresh the page."
+    )
+    actual suspend fun downloadAndInstallAppUpdate(status: AppUpdateStatus): Pair<Boolean, String> =
+        false to "Refresh the browser tab to load the latest web version."
     actual fun cancelActiveInference() {}
 }

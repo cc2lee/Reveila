@@ -3,4 +3,7 @@
     <cache-path
         name="support_diagnostics"
         path="support/" />
+    <cache-path
+        name="app_updates"
+        path="updates/" />
 </paths>

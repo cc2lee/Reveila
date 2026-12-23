@@ -1341,6 +1341,33 @@ open class ClusterService @kotlin.jvm.JvmOverloads constructor(
     }
 
     /**
+     * Lead Node API: Broadcasts a lightweight push notification (`ClusterPulse`) telling
+     * connected worker nodes that a new component, plugin, library, model manifest, or app
+     * update is staged for pull via the unified 3-tier download path.
+     * Never sends large binaries over RPC; workers pull verified artifacts on receipt.
+     */
+    @kotlin.jvm.JvmOverloads
+    fun notifyUpdateAvailable(
+        category: String,
+        version: String,
+        manifestSha256: String = ""
+    ): Boolean {
+        val cleanCategory = category.trim().lowercase().ifBlank { "updates" }
+        val payload = com.reveila.util.json.JsonUtil.toJsonString(
+            linkedMapOf(
+                "category" to cleanCategory,
+                "version" to version.trim(),
+                "manifestSha256" to manifestSha256.trim()
+            )
+        )
+        val res = publishPulse(
+            channel = Constants.CLUSTER_CHANNEL_UPDATES,
+            payload = payload
+        )
+        return res["error"] == null
+    }
+
+    /**
      * Returns all plugin IDs assigned by this Lead Node to a requesting worker matching
      * its [targetNodeId], [targetClusterRole], and [targetComputePower] (plus global `"ALL"` assignments).
      */
