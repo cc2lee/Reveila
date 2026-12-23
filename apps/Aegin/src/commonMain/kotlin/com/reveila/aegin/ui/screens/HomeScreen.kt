@@ -1094,11 +1094,16 @@ fun HomeScreen(
                     }
                 }
                 val promotedText = "Moved to Background Task. Keep chatting here — I'll post the result when it finishes, or check Tasks anytime."
+                val promotedTs = turn.completedAtMs.takeIf { it > 0L }
+                    ?: turn.createdAtMs.takeIf { it > 0L }
+                    ?: Clock.System.now().toEpochMilliseconds()
                 val updated = ChatMessage(
                     id = turn.agentMsgId,
                     sender = "agent",
                     text = promotedText,
                     modeBadge = "Background Task • Running",
+                    timestampLabel = formatChatTimestampLabel(promotedTs),
+                    timestampMs = promotedTs,
                     turnId = turn.turnId,
                     turnStatus = turn.status,
                     promotedTaskId = turn.promotedTaskId,
@@ -1200,8 +1205,14 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(spaceTurns) {
-        spaceTurns.forEach { applyTurnStateToMessages(it) }
+    LaunchedEffect(spaceTurns, ui.hydratedSpaceId.value, normalizedSpaceId) {
+        val isSpaceHydrated = ui.hydratedSpaceId.value == normalizedSpaceId
+        spaceTurns.forEach { turn ->
+            // Avoid inserting a promoted task card before DB history hydrates on screen re-entry;
+            // once hydrated, it anchors at the bottom right after its user prompt.
+            if (turn.status == TurnStatus.PROMOTED_TO_TASK && !isSpaceHydrated) return@forEach
+            applyTurnStateToMessages(turn)
+        }
         val active = spaceTurns.firstOrNull { it.status.isActive() }
         if (active != null && active.stepLabel.isNotBlank()) {
             activeInferenceStepLabel = active.stepLabel
@@ -2169,7 +2180,7 @@ fun HomeScreen(
                     .associateBy { it.taskId }
                 val promotedTaskIdsInActiveThread = messages
                     .mapNotNull { m ->
-                        if (m.sender == "agent" && !m.isBackgroundTaskResult) m.promotedTaskId else null
+                        if (m.sender == "agent") m.promotedTaskId else null
                     }
                     .toSet()
 
@@ -3277,7 +3288,8 @@ fun HomeScreen(
                     }
                 } else {
                     // Full-width Assistant / System / Background Task Result Card
-                    val isTaskResultCard = msg.isBackgroundTaskResult
+                    val isTaskResultCard = msg.isBackgroundTaskResult ||
+                        (msg.promotedTaskId != null && isPromotedTaskTerminalStatus(msg.promotedTaskStatus))
                     val taskStatusAccent = when (msg.promotedTaskStatus?.uppercase()) {
                         PROMOTED_TASK_STATUS_COMPLETED -> theme.success
                         PROMOTED_TASK_STATUS_WAITING_APPROVAL -> theme.warning

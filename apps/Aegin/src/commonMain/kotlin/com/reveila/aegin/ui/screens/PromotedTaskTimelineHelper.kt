@@ -130,7 +130,8 @@ internal fun mergeHydratedMessagesPreservingEphemeral(
     val merged = hydrated.toMutableList()
     var lastMatchedMergedIdx = -1
 
-    for (msg in previous) {
+    for (prevIdx in previous.indices) {
+        val msg = previous[prevIdx]
         val alreadyInHydratedIdx = merged.withIndex()
             .firstOrNull { (idx, candidate) -> idx > lastMatchedMergedIdx && matchesMessage(candidate, msg) }
             ?.index
@@ -154,16 +155,39 @@ internal fun mergeHydratedMessagesPreservingEphemeral(
             continue
         }
 
-        // If this is an anchor card for a promoted task, ensure it stays directly after its user prompt.
+        // If this is an anchor card for a promoted task, prefer placing it right after the newest
+        // matching user prompt (never an older duplicate at the top of chat history).
+        var anchorIdx: Int? = null
         if (!msg.isBackgroundTaskResult && msg.sender == "agent" && !msg.promotedTaskPrompt.isNullOrBlank()) {
             val promptNorm = msg.promotedTaskPrompt.trim()
-            val promptIdx = merged.indexOfFirst { it.sender == "user" && it.text.trim() == promptNorm }
-            if (promptIdx >= 0 && promptIdx >= lastMatchedMergedIdx) {
-                lastMatchedMergedIdx = promptIdx
+            val promptIdx = merged.indexOfLast { it.sender == "user" && it.text.trim() == promptNorm }
+            if (promptIdx >= 0 && (lastMatchedMergedIdx < 0 || promptIdx >= lastMatchedMergedIdx)) {
+                anchorIdx = promptIdx
             }
         }
 
-        val insertIdx = (lastMatchedMergedIdx + 1).coerceIn(0, merged.size)
+        val insertIdx = when {
+            anchorIdx != null -> (anchorIdx + 1).coerceIn(0, merged.size)
+            lastMatchedMergedIdx >= 0 -> (lastMatchedMergedIdx + 1).coerceIn(0, merged.size)
+            else -> {
+                // No preceding message in `previous` matched `hydrated` yet.
+                // If a later message in `previous` matches `hydrated`, insert right before that match
+                // (preserving unpersisted ephemeral turns that preceded newer DB messages).
+                val nextHydratedMatchIdx = ((prevIdx + 1) until previous.size)
+                    .firstNotNullOfOrNull { futureIdx ->
+                        val futureMsg = previous[futureIdx]
+                        merged.indexOfFirst { matchesMessage(it, futureMsg) }.takeIf { it >= 0 }
+                    }
+                when {
+                    nextHydratedMatchIdx != null -> nextHydratedMatchIdx
+                    msg.timestampMs > 0L -> {
+                        val afterOlder = merged.indexOfLast { it.timestampMs in 1L..msg.timestampMs }
+                        if (afterOlder >= 0) afterOlder + 1 else merged.size
+                    }
+                    else -> merged.size
+                }
+            }
+        }
         merged.add(insertIdx, msg)
         lastMatchedMergedIdx = insertIdx
     }

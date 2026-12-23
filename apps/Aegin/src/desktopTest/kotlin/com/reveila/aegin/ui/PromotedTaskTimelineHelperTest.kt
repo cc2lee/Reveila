@@ -268,4 +268,69 @@ class PromotedTaskTimelineHelperTest {
         assertEquals("local-notice-vault-user-1000", merged[2].id)
         assertEquals("local-notice-vault-agent-1001", merged[3].id)
     }
+
+    @Test
+    fun mergeDoesNotJumpPromotedCardToTopWhenPreviousOnlyHadInitAndPromotedCard() {
+        val hydratedFromDb = listOf(
+            ChatMessage(id = "db-u1", sender = "user", text = "Earlier question 1", timestampMs = 1000L),
+            ChatMessage(id = "db-a1", sender = "agent", text = "Earlier answer 1", timestampMs = 1500L),
+            ChatMessage(id = "db-u2", sender = "user", text = "Earlier question 2", timestampMs = 2000L),
+            ChatMessage(id = "db-a2", sender = "agent", text = "Earlier answer 2", timestampMs = 2500L)
+        )
+        // Simulates returning from TasksScreen when threadMessagesMap was reset to [init-main, promotedAnchor]
+        val previous = listOf(
+            ChatMessage(id = "init-main", sender = "agent", text = "Welcome"),
+            ChatMessage(
+                id = "a-promoted",
+                sender = "agent",
+                text = "Moved to Background Task.",
+                modeBadge = "Background Task • Running",
+                timestampMs = 5000L,
+                turnStatus = TurnStatus.PROMOTED_TO_TASK,
+                promotedTaskId = "task-99",
+                promotedTaskPrompt = "Summarize the key insights, main points, and decisions across my Knowledge Vault.",
+                promotedTaskStatus = PROMOTED_TASK_STATUS_RUNNING
+            )
+        )
+
+        val merged = mergeHydratedMessagesPreservingEphemeral(hydratedFromDb, previous)
+
+        assertEquals(5, merged.size)
+        assertEquals("db-u1", merged[0].id)
+        assertEquals("a-promoted", merged.last().id)
+    }
+
+    @Test
+    fun mergeAnchorsRepeatedQuickChipPromptToNewestOccurrenceNotTopOfHistory() {
+        val repeatedPrompt = "Summarize the key insights, main points, and decisions across my Knowledge Vault."
+        val hydratedFromDb = listOf(
+            ChatMessage(id = "db-old-u", sender = "user", text = repeatedPrompt, timestampMs = 1000L),
+            ChatMessage(id = "db-old-a", sender = "agent", text = "Old summary", timestampMs = 1500L),
+            ChatMessage(id = "db-mid-u", sender = "user", text = "Another chat", timestampMs = 2000L),
+            ChatMessage(id = "db-mid-a", sender = "agent", text = "Another reply", timestampMs = 2500L),
+            ChatMessage(id = "db-new-u", sender = "user", text = repeatedPrompt, timestampMs = 5000L)
+        )
+        val previous = listOf(
+            ChatMessage(id = "init-main", sender = "agent", text = "Welcome"),
+            ChatMessage(
+                id = "a-promoted-new",
+                sender = "agent",
+                text = "Moved to Background Task.",
+                modeBadge = "Background Task • Running",
+                timestampMs = 5100L,
+                turnStatus = TurnStatus.PROMOTED_TO_TASK,
+                promotedTaskId = "task-100",
+                promotedTaskPrompt = repeatedPrompt,
+                promotedTaskStatus = PROMOTED_TASK_STATUS_RUNNING
+            )
+        )
+
+        val merged = mergeHydratedMessagesPreservingEphemeral(hydratedFromDb, previous)
+
+        assertEquals(6, merged.size)
+        assertEquals("db-old-u", merged[0].id)
+        assertEquals("db-old-a", merged[1].id)
+        assertEquals("db-new-u", merged[4].id)
+        assertEquals("a-promoted-new", merged[5].id)
+    }
 }

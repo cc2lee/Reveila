@@ -1393,11 +1393,13 @@ private fun TaskControlCard(
     val isWaitingApproval = task.status == "WAITING_APPROVAL"
     val isRunningInSandbox = task.status == "RUNNING"
     val isSuspendedInSandbox = task.status == "SUSPENDED"
+    val isPausedTask = task.status.equals("PAUSED", ignoreCase = true) || isSuspendedInSandbox
     val isActiveGroup = task.status == "RUNNING" ||
         task.status == "SUSPENDED" ||
         task.status == "QUEUED" ||
         task.status == "SCHEDULED" ||
         task.status == "ACTIVE"
+    val canPauseOrResume = isActiveGroup || isPausedTask
 
     val frequencyLabel = AeginDisplayMapper.taskFrequency(task.frequency)
     val routeLabel = AeginDisplayMapper.routeTarget(task.routeTarget)
@@ -1755,20 +1757,22 @@ private fun TaskControlCard(
                     Text("Edit", color = theme.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(theme.inputBg)
-                        .border(1.dp, theme.glassBorder, CircleShape)
-                        .clickable { onPauseOrResume() }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        text = if (isActiveGroup) "Pause" else "Resume",
-                        color = if (isActiveGroup) theme.warning else theme.success,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
-                    )
+                if (canPauseOrResume) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.inputBg)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable { onPauseOrResume() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = if (isActiveGroup && !isPausedTask) "Pause" else "Resume",
+                            color = if (isActiveGroup && !isPausedTask) theme.warning else theme.success,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
