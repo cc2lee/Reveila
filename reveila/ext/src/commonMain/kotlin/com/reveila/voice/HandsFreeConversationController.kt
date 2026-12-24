@@ -29,6 +29,12 @@ data class HandsFreeUiState(
     val busySpeechWarning: String = "",
     /** Short non-verbal audio cues (earcons) on turn transitions. */
     val audioCuesEnabled: Boolean = true,
+    /**
+     * When true (default), a finished spoken transcript is submitted automatically.
+     * When false, the transcript is placed into the editable composer so the user can review, correct,
+     * or extend it (especially useful for non-native speakers) and submit it manually with Send.
+     */
+    val autoSendEnabled: Boolean = true,
     /** Number of completed user prompts in this session (used to fade out first-turn pacing hints). */
     val completedTurns: Int = 0,
     /** Sub-status shown during [HandsFreePhase.THINKING] (e.g. "Routing request…", "Drafting reply…"). */
@@ -204,6 +210,18 @@ class HandsFreeConversationController(
         onAudioCuesSettingChanged?.invoke(enabled)
     }
 
+    /** Invoked when the manual/auto send setting changes (persist it from the host). */
+    var onAutoSendSettingChanged: ((Boolean) -> Unit)? = null
+
+    /**
+     * Switches between auto-send (default: a finished spoken transcript is submitted immediately) and
+     * manual-send (the transcript stays in the editable composer until the user taps Send).
+     */
+    fun setAutoSendEnabled(enabled: Boolean) {
+        update { it.copy(autoSendEnabled = enabled) }
+        onAutoSendSettingChanged?.invoke(enabled)
+    }
+
     fun setVoiceLanguage(language: VoiceLanguage) {
         if (_state.value.voiceLanguage != language) {
             update { it.copy(voiceLanguage = language) }
@@ -360,7 +378,8 @@ class HandsFreeConversationController(
             syncHeadsetWakeWord(platform.isHeadsetConnected)
         }
         update { it.copy(isReadingPaused = false) }
-        submitRecognizedPrompt(clean)
+        // Explicit manual submission (Send button) must always submit, regardless of the auto-send setting.
+        submitRecognizedPrompt(clean, autoSubmit = false)
     }
 
     private fun acquireHandsFreeAudioHooks() {
@@ -859,8 +878,13 @@ class HandsFreeConversationController(
         submitRecognizedPrompt(combinedPrompt)
     }
 
-    /** Common tail for an accepted spoken request: exit command check, then submit to the chat engine. */
-    private fun submitRecognizedPrompt(effectivePrompt: String) {
+    /**
+     * Common tail for an accepted spoken request: exit command check, then submit to the chat engine.
+     *
+     * @param autoSubmit true for a finished spoken transcript (honours the Auto Send setting),
+     *   false when the user explicitly submitted the draft via Send.
+     */
+    private fun submitRecognizedPrompt(effectivePrompt: String, autoSubmit: Boolean = true) {
         stopContinuous()
         clearBusySpeechWarning()
         _silenceProgress.value = 0f
@@ -870,6 +894,13 @@ class HandsFreeConversationController(
             setPhase(HandsFreePhase.SPEAKING)
             setCaption(exitMsg)
             platform.speak(exitMsg) { stop() }
+            return
+        }
+        if (autoSubmit && !_state.value.autoSendEnabled) {
+            // Manual-send mode: keep the finished transcript in the editable composer so the user can
+            // review, correct, or extend it and submit it themselves with Send (or tap Resume to talk again).
+            onDraftTextChanged?.invoke(effectivePrompt)
+            pause(if (isMandarin) "可编辑后点击发送" else "Review or edit, then tap Send")
             return
         }
         chunker.reset()

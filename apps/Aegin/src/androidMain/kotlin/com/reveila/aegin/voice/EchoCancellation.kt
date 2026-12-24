@@ -473,6 +473,8 @@ internal class TtsPcmPlayer(
         const val INTER_SENTENCE_PAUSE_MS = 220L
         /** Keep the continuous 10 ms AudioTrack stream alive between turns so AEC3 stays locked from syllable #1. */
         const val KEEP_WARM_IDLE_MS = 25_000L
+        /** Max time release() waits for the render-clock worker to leave loop() (the worker owns AudioTrack teardown). */
+        const val WORKER_JOIN_TIMEOUT_MS = 750L
     }
 
     private var smoothDuckGain = 1.0f
@@ -506,7 +508,7 @@ internal class TtsPcmPlayer(
     @Volatile private var track: AudioTrack? = null
     @Volatile private var trackRate = 0
     @Volatile private var stopRequested = false
-    private var worker: Thread? = null
+    @Volatile private var worker: Thread? = null
     private val signal = Object()
 
     fun isSynthesisId(utteranceId: String?): Boolean = utteranceId?.startsWith(SYNTH_PREFIX) == true
@@ -547,22 +549,50 @@ internal class TtsPcmPlayer(
         notifyWorker()
     }
 
+    /**
+     * Stops playback and shuts the render-clock worker down.
+     *
+     * The [AudioTrack] is owned by the worker thread. Releasing it from this (main) thread while the worker
+     * is mid-iteration makes `AudioTrack.playbackHeadPosition` throw `IllegalStateException: Unable to
+     * retrieve AudioTrack pointer for getPosition()` on the worker thread, which is an uncaught fatal
+     * exception (the app closes when the user taps Pause / Resume / Speak during voice chat). So we only
+     * signal the worker and wait for it to exit; the worker releases the track in [loop]'s finally block.
+     */
     fun release() {
         stopAll()
         running.set(false)
         notifyWorker()
-        runCatching { track?.release() }
-        track = null
-        trackRate = 0
+        val w = worker
+        if (w != null && w !== Thread.currentThread()) {
+            runCatching { w.join(WORKER_JOIN_TIMEOUT_MS) }
+        }
+        if (w == null || !w.isAlive) {
+            // Worker never started or has already exited (and released the track itself): safe to clean up here.
+            runCatching { track?.release() }
+            track = null
+            trackRate = 0
+            if (worker === w) worker = null
+        }
+        // If the worker is somehow still alive it retains ownership of the track and releases it on exit.
     }
 
     private fun notifyWorker() = synchronized(signal) { signal.notifyAll() }
 
     private fun ensureWorker() {
         if (running.get() && worker?.isAlive == true) return
+        val previous = worker
+        if (previous != null && previous !== Thread.currentThread() && previous.isAlive) {
+            // A prior worker is still winding down after release(); never let two render clocks share one track.
+            runCatching { previous.join(WORKER_JOIN_TIMEOUT_MS) }
+            if (previous.isAlive) return
+        }
         running.set(true)
         worker = thread(name = "aegin-tts-pcm-player", isDaemon = true) { loop() }
     }
+
+    /** Reads the AudioTrack playback head defensively: a released track throws IllegalStateException. */
+    private fun safePlaybackHeadPosition(t: AudioTrack): Long =
+        runCatching { t.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
 
     /**
      * Single continuous 10 ms render clock:
@@ -592,7 +622,8 @@ internal class TtsPcmPlayer(
 
         fun updateHardwareRenderLatency(t: AudioTrack, rate: Int, writtenPos: Long) {
             if (ticksSinceStart < 25L) return // let first 250 ms settle
-            if (!t.getTimestamp(ts)) return
+            val hasTimestamp = runCatching { t.getTimestamp(ts) }.getOrDefault(false)
+            if (!hasTimestamp) return
             val nowNs = System.nanoTime()
             val elapsedSinceTsMs = (nowNs - ts.nanoTime) / 1_000_000.0
             val presentedFrameNow = ts.framePosition + (elapsedSinceTsMs * rate / 1000.0)
@@ -610,12 +641,10 @@ internal class TtsPcmPlayer(
                     closeActive(deleteFile = true)
                     breathTicksRemaining = 0
                     track?.let { t ->
-                        runCatching {
-                            t.pause()
-                            t.flush()
-                            t.play()
-                            trackFramesWritten = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                        }
+                        runCatching { t.pause() }
+                        runCatching { t.flush() }
+                        runCatching { t.play() }
+                        trackFramesWritten = safePlaybackHeadPosition(t)
                     }
                     EchoReference.clear()
                     nextTickNs = System.nanoTime()
@@ -653,7 +682,7 @@ internal class TtsPcmPlayer(
                             continue
                         }
                         if (prevRate != rate || nextTickNs == 0L) {
-                            trackFramesWritten = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                            trackFramesWritten = safePlaybackHeadPosition(t)
                             nextTickNs = System.nanoTime()
                             ticksSinceStart = 0L
                         }
@@ -688,7 +717,7 @@ internal class TtsPcmPlayer(
                 // Pace strictly on a monotonic 10 ms grid ONCE the AudioTrack DAC has started moving.
                 // On cold start (curHead == 0), Android's MODE_STREAM AudioTrack does not start playback until
                 // its internal buffer reaches its start threshold (~bufferSizeInFrames), so never stall below it!
-                val curHead = activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                val curHead = safePlaybackHeadPosition(activeTrack)
                 if (trackFramesWritten < curHead) trackFramesWritten = curHead
                 val targetCushionFrames = (rate * PACING_CUSHION_MS) / 1000L
                 val bufferedInTrack = trackFramesWritten - curHead
@@ -745,7 +774,7 @@ internal class TtsPcmPlayer(
                         }
                     } else {
                         // EOF reached: continue streaming silence until hardware DAC finishes presenting endFrame
-                        val headNow = activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        val headNow = safePlaybackHeadPosition(activeTrack)
                         if (headNow >= cur.endFrame || nowMs - lastAudioMs > 500L) {
                             val uid = cur.item.uid
                             val gen = cur.gen
@@ -784,8 +813,15 @@ internal class TtsPcmPlayer(
                     updateHardwareRenderLatency(activeTrack, rate, trackFramesWritten)
                 }
             }
+        } catch (t: Throwable) {
+            // Never let an AudioTrack / IO race on the render-clock thread kill the whole app.
+            Log.e(TAG, "TTS PCM player worker stopped: ${t.message}", t)
         } finally {
             closeActive(deleteFile = true)
+            // The worker owns the AudioTrack; release it here rather than from release()'s caller thread.
+            runCatching { track?.release() }
+            track = null
+            trackRate = 0
         }
     }
 

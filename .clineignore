@@ -1,0 +1,75 @@
+# ==========================================
+# Gradle, Java & Kotlin Multiplatform (KMP)
+# ==========================================
+.gradle/
+.kotlin/
+build/
+**/build/
+!**/src/**/build/
+bin/
+**/bin/
+out/
+**/out/
+*.class
+*.jar
+*.war
+*.ear
+*.apk
+*.aab
+*.dex
+
+# ==========================================
+# Android, C++ JNI, NDK & CMake Build Outputs
+# ==========================================
+.cxx/
+**/.cxx/
+.externalNativeBuild/
+**/.externalNativeBuild/
+cmake-build-*/
+**/cmake-build-*/
+CMakeFiles/
+**/CMakeFiles/
+CMakeCache.txt
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.pdb
+
+# ==========================================
+# Local LLM Model Weights & Large Data
+# ==========================================
+*.gguf
+*.bin
+*.safetensors
+*.onnx
+*.pt
+*.pth
+
+# ==========================================
+# Databases, Infrastructure & Local Volumes
+# ==========================================
+**/infrastructure/data/postgres/
+**/data/postgres/
+*.db
+*.sqlite
+*.sqlite3
+
+# ==========================================
+# Logs, Scratch Files & Temp Artifacts
+# ==========================================
+scratch/
+build_log.txt
+*.log
+npm-debug.log*
+.vscode-logs/
+
+# ==========================================
+# IDE & OS Metadata
+# ==========================================
+.idea*/
+.vscode/
+.DS_Store
+Thumbs.db

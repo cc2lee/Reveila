@@ -638,6 +638,124 @@ class TaskCapabilityRouterTest {
     }
 
     @Test
+    fun testAutoFallsBackToCloudWhenLoopbackLocalEndpointHasNoDownloadedModel() {
+        // Reproduces Aegin Mobile: the bundled llm.json leaves On-Device Model with
+        // Endpoint=http://127.0.0.1:8888/completion, but no GGUF model is downloaded on the device.
+        val emptySysHome = "/tmp/reveila-test-no-local-models-loopback-${kotlin.random.Random.nextInt(100000, 999999)}"
+        val testProps = com.reveila.system.Properties().apply {
+            setProperty("system.home", emptySysHome)
+        }
+        val testContext = object : com.reveila.system.Context {
+            override fun getLogger(): com.reveila.system.logging.PlatformLogger? = null
+            override fun getProxy(name: String): com.reveila.system.Proxy = throw IllegalArgumentException("No proxy: $name")
+            override val properties: com.reveila.system.Properties = testProps
+            override val platformAdapter: com.reveila.system.PlatformAdapter? = null
+        }
+        val factory = object : LlmProviderFactory() {
+            override fun getConfiguredWorkerName(): String = "Auto"
+            override fun getConfiguredGovernanceName(): String = "Disable"
+            override fun getSettings(tab: String): String = """
+                {
+                  "ai.worker.llm": "Auto",
+                  "ai.governance.llm": "Disable",
+                  "onboarded.providers": [
+                    {
+                      "Name": "On-Device Model",
+                      "Type": "Local",
+                      "Endpoint": "http://127.0.0.1:8888/completion",
+                      "Model": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                      "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION"]
+                    },
+                    {
+                      "Name": "DeepSeek",
+                      "Type": "Cloud",
+                      "Provider": "DeepSeek",
+                      "Endpoint": "https://api.deepseek.com/chat/completions",
+                      "Model": "deepseek-chat",
+                      "api.key": "sk-test-deepseek",
+                      "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION", "CLOUD_LIVE_RETRIEVAL", "CLOUD_DEEP_REASONING", "CLOUD_MULTI_STEP_AGENT"]
+                    }
+                  ]
+                }
+            """.trimIndent()
+        }.apply {
+            context = testContext
+        }
+        factory.loadProviders()
+
+        // No GGUF file exists and the loopback llama-server isn't running -> On-Device Model is NOT configured
+        assertFalse(factory.getProvider("On-Device Model")!!.isConfigured())
+
+        // Auto must skip the unavailable on-device model and route LOCAL_* tasks to DeepSeek
+        assertEquals("DeepSeek", factory.getProviderForIntent("LOCAL_TEXT_TRANSFORM")?.getName())
+        assertEquals("DeepSeek", factory.resolveWorkerProviderForIntent("LOCAL_DEVICE_ACTION").providerName)
+    }
+
+    @Test
+    fun testAutoGuardSkipsLocalWhenConfiguredModelFileMissingEvenIfStrayGgufExists() {
+        // Defensive router guard: LocalLlamaProvider.isConfigured() accepts any .gguf in models/,
+        // but the Auto router must only choose On-Device Model when the exact configured GGUF is present.
+        val fs = com.reveila.system.io.PlatformFileSystem()
+        val sysHome = "build/tmp/reveila-guard-stray-gguf-${kotlin.random.Random.nextInt(100000, 999999)}"
+        fs.createDirectories(fs.resolve(sysHome, "models"))
+        fs.writeBytes(fs.resolve(sysHome, "models/unrelated-other-model.gguf"), ByteArray(1))
+
+        val prevDelegate = LocalLlamaProvider.nativeDelegate
+        LocalLlamaProvider.registerNativeDelegate(null)
+        try {
+            val testProps = com.reveila.system.Properties().apply {
+                setProperty("system.home", sysHome)
+            }
+            val testContext = object : com.reveila.system.Context {
+                override fun getLogger(): com.reveila.system.logging.PlatformLogger? = null
+                override fun getProxy(name: String): com.reveila.system.Proxy = throw IllegalArgumentException("No proxy: $name")
+                override val properties: com.reveila.system.Properties = testProps
+                override val platformAdapter: com.reveila.system.PlatformAdapter? = null
+            }
+            val factory = object : LlmProviderFactory() {
+                override fun getConfiguredWorkerName(): String = "Auto"
+                override fun getConfiguredGovernanceName(): String = "Disable"
+                override fun getSettings(tab: String): String = """
+                    {
+                      "ai.worker.llm": "Auto",
+                      "ai.governance.llm": "Disable",
+                      "onboarded.providers": [
+                        {
+                          "Name": "On-Device Model",
+                          "Type": "Local",
+                          "Endpoint": "http://127.0.0.1:8888/completion",
+                          "Model": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                          "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION"]
+                        },
+                        {
+                          "Name": "DeepSeek",
+                          "Type": "Cloud",
+                          "Provider": "DeepSeek",
+                          "Endpoint": "https://api.deepseek.com/chat/completions",
+                          "Model": "deepseek-chat",
+                          "api.key": "sk-test-deepseek",
+                          "Intent.Options": ["LOCAL_TEXT_TRANSFORM", "LOCAL_STRUCTURED_EXTRACT", "LOCAL_DEVICE_ACTION", "CLOUD_LIVE_RETRIEVAL", "CLOUD_DEEP_REASONING", "CLOUD_MULTI_STEP_AGENT"]
+                        }
+                      ]
+                    }
+                """.trimIndent()
+            }.apply {
+                context = testContext
+            }
+            factory.loadProviders()
+
+            // The lenient configuration check sees the stray .gguf and treats On-Device Model as configured...
+            assertTrue(factory.getProvider("On-Device Model")!!.isConfigured())
+            // ...but the Auto guard skips it because the exact configured model file is missing.
+            assertEquals("DeepSeek", factory.getProviderForIntent("LOCAL_TEXT_TRANSFORM")?.getName())
+            assertEquals("DeepSeek", factory.resolveWorkerProviderForIntent("LOCAL_DEVICE_ACTION").providerName)
+        } finally {
+            LocalLlamaProvider.registerNativeDelegate(prevDelegate)
+            runCatching { fs.delete(sysHome, recursive = true) }
+        }
+    }
+
+    @Test
     fun testLegacyCloudOnlyIntentsUpgradeAllowsExplicitDeepSeekForLocalTextTransform() {
         val factory = object : LlmProviderFactory() {
             override fun getConfiguredWorkerName(): String = "DeepSeek"

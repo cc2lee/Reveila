@@ -740,6 +740,33 @@ open class LlmProviderFactory : SystemComponent() {
         }
     }
 
+    /**
+     * Defensive readiness gate for the Auto router — an independent second line of defence on top
+     * of [LocalLlamaProvider.isConfigured].
+     *
+     * A Local (on-device) provider is only selectable by `"Auto"` when its model is genuinely
+     * usable on this device: either a native JNI model is loaded, or the exact configured GGUF
+     * file exists under `system.home/models`. This blocks Auto from choosing On-Device Model when
+     * only an unrelated/stale `.gguf` is on disk, or when the model file disappears after the
+     * provider was loaded. Context-less unit tests (no attached `system.home`) cannot be verified
+     * and are therefore treated as available to preserve local-first expectations.
+     */
+    private fun isLocalModelActuallyAvailable(provider: LlmProvider): Boolean {
+        if (!isLocalProvider(provider)) return true
+        if (LocalLlamaProvider.nativeDelegate?.isModelLoaded() == true) return true
+
+        val sysHome = context?.properties?.getProperty("system.home")?.trim().orEmpty()
+        if (sysHome.isEmpty()) return true
+
+        val fs = com.reveila.system.io.PlatformFileSystem()
+        val modelName = effectiveLocalModelName(provider)
+        if (modelName.isNotEmpty() && !modelName.equals("auto", ignoreCase = true)) {
+            return fs.exists(fs.resolve(sysHome, "models/$modelName"))
+        }
+        val modelsDir = fs.resolve(sysHome, "models")
+        return fs.exists(modelsDir) && fs.listRelativePaths(modelsDir, ".gguf").isNotEmpty()
+    }
+
     open fun isSafetyReviewCapableProvider(provider: LlmProvider): Boolean {
         if (!provider.isEnabled() || !provider.isConfigured()) return false
         if (isLocalProvider(provider)) {
@@ -829,6 +856,15 @@ open class LlmProviderFactory : SystemComponent() {
         val category = TaskRoutingCategory.fromRawOrSafeDefault(intentCategory)
         val targetCategory = category.name
         val capableCandidates = getConfiguredProvidersForCapability(targetCategory)
+            .filter { provider ->
+                val available = isLocalModelActuallyAvailable(provider)
+                if (!available) {
+                    logger.info(
+                        "AutoModelRouter skipped unavailable local provider '${provider.getName()}' for ${category.name}"
+                    )
+                }
+                available
+            }
             .map { buildRoutingCandidate(it) }
         return AutoModelRouter.rankCandidates(capableCandidates, category)
     }
@@ -846,6 +882,7 @@ open class LlmProviderFactory : SystemComponent() {
         val rawCat = intentCategory?.trim().orEmpty()
         if (rawCat.isNotEmpty() && !isBuiltInCapability(rawCat)) {
             val customProviders = getConfiguredProvidersForCapability(rawCat)
+                .filter { isLocalModelActuallyAvailable(it) }
             if (customProviders.isNotEmpty()) {
                 val rankedCustom = AutoModelRouter.rankCandidates(
                     customProviders.map { buildRoutingCandidate(it) },
@@ -867,14 +904,27 @@ open class LlmProviderFactory : SystemComponent() {
 
         // Fallback if no provider explicitly declares support for targetCategory in Intent.Options
         val fallbackCandidates = providers.values
-            .filter { it.isEnabled() && it.isConfigured() && (!category.isCloudRoute || !isLocalProvider(it)) }
+            .filter {
+                it.isEnabled() && it.isConfigured() &&
+                    (!category.isCloudRoute || !isLocalProvider(it)) &&
+                    isLocalModelActuallyAvailable(it)
+            }
             .map { buildRoutingCandidate(it) }
         val fallbackWinner = AutoModelRouter.rankCandidates(fallbackCandidates, category).firstOrNull()
         if (fallbackWinner != null) {
             logger.info("AutoModelRouter fallback selected ${fallbackWinner.reason} for ${category.name}")
             return providers[fallbackWinner.candidate.name.lowercase()]
         }
-        return getProvider("On-Device Model") ?: getActiveProvider()
+        // Last-resort fallback: never hand back an unusable local model when a configured
+        // cloud/self-hosted provider exists; fall back to On-Device Model only if nothing else.
+        val onDevice = getProvider("On-Device Model")
+        if (onDevice != null && isLocalModelActuallyAvailable(onDevice)) return onDevice
+        val configuredRemote = providers.values
+            .filter { it.isEnabled() && it.isConfigured() && !isLocalProvider(it) }
+            .sortedByDescending { isProviderTested(it.getName()) }
+            .firstOrNull()
+        if (configuredRemote != null) return configuredRemote
+        return onDevice ?: getActiveProvider()
     }
 
     open fun getProviderNameForIntent(intentCategory: String?): String {

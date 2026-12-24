@@ -1060,6 +1060,9 @@ actual object PlatformVoiceController {
         ).also { pcmPlayer = it }
 
     private fun releaseSoftwareAec() {
+        // The legacy wake-word barge-in thread may still be inside the shared Speex canceller: wait for it
+        // to exit before destroying the native handle (nativeEchoDestroy on an in-flight handle = SIGSEGV).
+        stopBargeInMonitor(waitForRelease = true)
         pcmPlayer?.release()
         pcmPlayer = null
         echoCanceller?.release()

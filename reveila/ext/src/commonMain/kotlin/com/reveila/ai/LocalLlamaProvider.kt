@@ -610,14 +610,34 @@ open class LocalLlamaProvider : BaseLlmProvider() {
         val ep = endpoint?.trim().orEmpty()
         if (ep.isEmpty()) return false
         if (nativeDelegate?.isModelLoaded() == true) return true
-        if (ep.startsWith("http://", ignoreCase = true) || ep.startsWith("https://", ignoreCase = true)) {
-            return true
-        }
+
         val sysHome = context?.properties?.getProperty("system.home")?.trim().orEmpty()
+        val isHttpEndpoint = ep.startsWith("http://", ignoreCase = true) ||
+            ep.startsWith("https://", ignoreCase = true)
+        if (isHttpEndpoint) {
+            // A loopback llama-server endpoint only represents a usable on-device model when the
+            // GGUF it serves is actually present on this device (or a native JNI model is loaded).
+            // Otherwise "Auto" routing selects On-Device Model and inference fails with
+            // "model not found" (e.g. Aegin Mobile has no downloaded model but still carries
+            // Endpoint=http://127.0.0.1:8888/completion from the bundled llm.json).
+            val isLoopback = ep.contains("127.0.0.1", ignoreCase = true) ||
+                ep.contains("localhost", ignoreCase = true)
+            if (!isLoopback) return true
+            if (sysHome.isEmpty()) {
+                // Context-less unit tests without a system.home filesystem attached
+                return true
+            }
+            return hasLocalModelFile(sysHome)
+        }
+
         if (sysHome.isEmpty()) {
             // Context-less unit tests without a system.home filesystem attached
             return true
         }
+        return hasLocalModelFile(sysHome)
+    }
+
+    private fun hasLocalModelFile(sysHome: String): Boolean {
         val fs = com.reveila.system.io.PlatformFileSystem()
         val modelName = model?.trim().orEmpty()
         if (modelName.isNotEmpty() && !modelName.equals("auto", ignoreCase = true)) {

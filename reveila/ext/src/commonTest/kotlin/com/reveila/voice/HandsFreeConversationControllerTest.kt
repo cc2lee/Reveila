@@ -559,4 +559,64 @@ class HandsFreeConversationControllerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun autoSendDisabledKeepsTranscriptInEditableComposerUntilManualSend() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(continuousSupported = true)
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope)
+        try {
+            var persistedSetting: Boolean? = null
+            controller.onAutoSendSettingChanged = { persistedSetting = it }
+            assertTrue(controller.state.value.autoSendEnabled)
+
+            val drafts = mutableListOf<String>()
+            controller.onDraftTextChanged = { drafts.add(it) }
+            controller.setAutoSendEnabled(false)
+            assertEquals(false, persistedSetting)
+            assertFalse(controller.state.value.autoSendEnabled)
+
+            controller.start()
+            val listener = platform.continuousListener!!
+            listener.onUtterance("please check my calendar for today", wakeWordConfirmed = false)
+
+            // Manual-send mode: nothing is submitted automatically; the transcript stays editable in the composer.
+            assertTrue(host.submittedPrompts.isEmpty())
+            assertEquals(HandsFreePhase.PAUSED, controller.state.value.phase)
+            assertFalse(controller.state.value.isReadingPaused)
+            assertEquals("please check my calendar for today", drafts.last())
+            assertEquals("please check my calendar for today", controller.state.value.userTranscript)
+            assertFalse(platform.handsFreeActive)
+
+            // User edits the text and taps Send -> exactly the edited draft is submitted.
+            val edited = "please check my calendar for today, then summarize it"
+            controller.submitDraftPrompt(edited)
+            assertEquals(listOf(edited), host.submittedPrompts)
+            assertEquals(HandsFreePhase.THINKING, controller.state.value.phase)
+            assertEquals(edited, controller.state.value.userTranscript)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun autoSendEnabledByDefaultSubmitsFinishedTranscriptImmediately() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(continuousSupported = true)
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope)
+        try {
+            assertTrue(controller.state.value.autoSendEnabled)
+            controller.start()
+            val listener = platform.continuousListener!!
+            listener.onUtterance("what is the weather today", wakeWordConfirmed = false)
+            assertEquals(listOf("what is the weather today"), host.submittedPrompts)
+            assertEquals(HandsFreePhase.THINKING, controller.state.value.phase)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
 }

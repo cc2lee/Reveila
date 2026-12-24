@@ -376,6 +376,16 @@ fun HomeScreen(
                     }
                 }
             }
+            val savedAutoSend = AeginBridge.getStorageItem("hands_free_auto_send")
+            if (savedAutoSend != null) handsFree.setAutoSendEnabled(savedAutoSend != "false")
+            handsFree.onAutoSendSettingChanged = { on ->
+                scope.launch {
+                    try {
+                        AeginBridge.setStorageItem("hands_free_auto_send", on.toString())
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         } catch (_: Exception) {
         }
     }

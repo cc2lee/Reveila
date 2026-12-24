@@ -154,7 +154,8 @@ import com.reveila.voice.VoicePlatform
 /**
  * Integrated voice status header displayed at the top inside [HomeFloatingComposerBar] while voice chat
  * is active. Uses a single alternating status string (no fake stepper buttons), reserves "Speaking…" for
- * user speech, uses "Aegis is reading…" for TTS output, and hides the Wake toggle (auto-detected by headset).
+ * user speech, uses "Aegis is reading…" for TTS output, hides the Wake toggle (auto-detected by headset),
+ * and hosts the "Auto Send: On/Off" (auto-send vs. manual review/edit) and "Chimes: On/Off" toggles.
  */
 @Composable
 internal fun HandsFreeComposerHeader(
@@ -236,23 +237,21 @@ internal fun HandsFreeComposerHeader(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (hf.audioCuesEnabled) theme.success.copy(alpha = 0.14f) else theme.cardAlt)
-                    .border(
-                        1.dp,
-                        if (hf.audioCuesEnabled) theme.success.copy(alpha = 0.45f) else theme.glassBorder,
-                        CircleShape
-                    )
-                    .clickable { controller.setAudioCuesEnabled(!hf.audioCuesEnabled) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = if (hf.audioCuesEnabled) strings.chimesOn else strings.chimesOff,
-                    color = if (hf.audioCuesEnabled) theme.success else theme.subText,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold
+                VoiceHeaderTogglePill(
+                    label = if (hf.autoSendEnabled) strings.autoSendOn else strings.autoSendOff,
+                    enabled = hf.autoSendEnabled,
+                    theme = theme,
+                    onClick = { controller.setAutoSendEnabled(!hf.autoSendEnabled) }
+                )
+                VoiceHeaderTogglePill(
+                    label = if (hf.audioCuesEnabled) strings.chimesOn else strings.chimesOff,
+                    enabled = hf.audioCuesEnabled,
+                    theme = theme,
+                    onClick = { controller.setAudioCuesEnabled(!hf.audioCuesEnabled) }
                 )
             }
         }
@@ -282,6 +281,38 @@ internal fun HandsFreeComposerHeader(
                 .fillMaxWidth()
                 .height(1.dp)
                 .background(accent.copy(alpha = 0.22f))
+        )
+    }
+}
+
+/**
+ * Compact On/Off toggle pill used in the voice-chat header ("Auto Send: On/Off", "Chimes: On/Off").
+ * Green tint when enabled, muted when disabled.
+ */
+@Composable
+private fun VoiceHeaderTogglePill(
+    label: String,
+    enabled: Boolean,
+    theme: AeginColors,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (enabled) theme.success.copy(alpha = 0.14f) else theme.cardAlt)
+            .border(
+                1.dp,
+                if (enabled) theme.success.copy(alpha = 0.45f) else theme.glassBorder,
+                CircleShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (enabled) theme.success else theme.subText,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold
         )
     }
 }
