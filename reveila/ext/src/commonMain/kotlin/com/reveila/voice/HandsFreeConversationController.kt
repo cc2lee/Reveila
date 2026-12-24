@@ -249,11 +249,15 @@ class HandsFreeConversationController(
         }
     }
 
-    /** Automatically syncs wake-word mode with headset connection (headset = on, loudspeaker = off). */
-    private fun syncHeadsetWakeWord(connected: Boolean) {
-        val autoWake = connected && platform.isWakeWordKwsAvailable
-        if (_state.value.wakeWordEnabled != autoWake) {
-            setWakeWordEnabled(autoWake)
+    /**
+     * Wake commands (Reveila/Aegin/Aegis Listen | Stop | Resume) are the default in EVERY audio mode —
+     * built-in loudspeaker, wired headset, Bluetooth headset and car audio — whenever the keyword spotter
+     * is available. Headset connection no longer toggles wake mode.
+     */
+    private fun syncWakeWordMode() {
+        val enable = platform.isWakeWordKwsAvailable
+        if (_state.value.wakeWordEnabled != enable) {
+            setWakeWordEnabled(enable)
         }
     }
 
@@ -288,6 +292,14 @@ class HandsFreeConversationController(
         silenceTracker.reset()
         _rmsLevel.value = 0f
         _silenceProgress.value = 0f
+        // Tear down capture/speech/audio focus BEFORE flipping to PAUSED, so the PAUSED-state observer
+        // (which arms the paused command monitor) always runs after the teardown and never races it.
+        stopContinuous()
+        stopCommandMonitor()
+        platform.cancelListening()
+        platform.stopSpeaking()
+        // Release audio focus while paused; resume() re-acquires it.
+        platform.setHandsFreeActive(false)
         update {
             it.copy(
                 phase = HandsFreePhase.PAUSED,
@@ -298,12 +310,9 @@ class HandsFreeConversationController(
                 thinkingDetail = ""
             )
         }
-        stopContinuous()
-        platform.stopBargeInMonitor()
-        platform.cancelListening()
-        platform.stopSpeaking()
-        // Release audio focus while paused; resume() re-acquires it.
-        platform.setHandsFreeActive(false)
+        // In wake-word mode keep a KWS-only monitor armed so "Reveila/Aegin/Aegis Resume" (or Listen/Stop)
+        // can be spoken while paused.
+        syncBargeInMonitor()
     }
 
     /**
@@ -368,14 +377,14 @@ class HandsFreeConversationController(
         clearBusySpeechWarning()
         resetSpeechQueue()
         platform.cancelCurrentUtterance()
-        platform.stopBargeInMonitor()
+        stopCommandMonitor()
         platform.stopSpeaking()
         utteranceBaseDraft = ""
         onDraftTextChanged?.invoke("")
         if (phase == HandsFreePhase.PAUSED) {
             // Re-acquire audio focus/hands-free hooks if user tapped Send after Pause.
             acquireHandsFreeAudioHooks()
-            syncHeadsetWakeWord(platform.isHeadsetConnected)
+            syncWakeWordMode()
         }
         update { it.copy(isReadingPaused = false) }
         // Explicit manual submission (Send button) must always submit, regardless of the auto-send setting.
@@ -386,7 +395,7 @@ class HandsFreeConversationController(
         platform.setHandsFreeActive(true) {
             pauseForAudioInterruption()
         }
-        platform.setHeadsetConnectionListener { connected -> syncHeadsetWakeWord(connected) }
+        platform.setHeadsetConnectionListener { _ -> syncWakeWordMode() }
     }
 
     private fun pauseForAudioInterruption() {
@@ -506,11 +515,12 @@ class HandsFreeConversationController(
         utteranceBaseDraft = draftTextProvider?.invoke().orEmpty().trim()
         _silenceProgress.value = 0f
         clearBusySpeechWarning()
-        val autoWake = platform.isHeadsetConnected && platform.isWakeWordKwsAvailable
+        // Wake commands are the default in every audio mode (loudspeaker, wired, Bluetooth) when KWS is available.
+        val wakeCommandsEnabled = platform.isWakeWordKwsAvailable
         update {
             it.copy(
                 phase = HandsFreePhase.LISTENING,
-                wakeWordEnabled = autoWake,
+                wakeWordEnabled = wakeCommandsEnabled,
                 awaitingFollowUp = false,
                 isCapturingSpeech = false,
                 completedTurns = 0,
@@ -520,7 +530,7 @@ class HandsFreeConversationController(
         }
         acquireHandsFreeAudioHooks()
         prepareNeuralVadSilently()
-        startListeningCycle(announceReadyCue = !autoWake)
+        startListeningCycle(announceReadyCue = !wakeCommandsEnabled)
         return null
     }
 
@@ -554,7 +564,8 @@ class HandsFreeConversationController(
         }
         stopContinuous()
         platform.setHeadsetConnectionListener(null)
-        platform.stopBargeInMonitor()
+        commandMonitorMode = CommandMonitorMode.NONE
+        stopCommandMonitor()
         platform.cancelListening()
         platform.stopSpeaking()
         platform.setHandsFreeActive(false)
@@ -570,7 +581,8 @@ class HandsFreeConversationController(
         observers?.cancel()
         stopContinuous()
         platform.setHeadsetConnectionListener(null)
-        platform.stopBargeInMonitor()
+        commandMonitorMode = CommandMonitorMode.NONE
+        stopCommandMonitor()
         platform.cancelListening()
         platform.stopSpeaking()
         platform.setHandsFreeActive(false)
@@ -585,6 +597,14 @@ class HandsFreeConversationController(
         silenceTracker.reset()
         _rmsLevel.value = 0f
         _silenceProgress.value = 0f
+        // Tear down capture/speech/audio focus BEFORE flipping to PAUSED, so the PAUSED-state observer
+        // (which arms the paused command monitor) always runs after the teardown and never races it.
+        stopContinuous()
+        stopCommandMonitor()
+        platform.cancelListening()
+        platform.stopSpeaking()
+        // Release the microphone and audio focus while paused; resume() re-acquires them.
+        platform.setHandsFreeActive(false)
         update {
             it.copy(
                 phase = HandsFreePhase.PAUSED,
@@ -595,12 +615,9 @@ class HandsFreeConversationController(
                 thinkingDetail = ""
             )
         }
-        stopContinuous()
-        platform.stopBargeInMonitor()
-        platform.cancelListening()
-        platform.stopSpeaking()
-        // Release the microphone and audio focus while paused; resume() re-acquires them.
-        platform.setHandsFreeActive(false)
+        // In wake-word mode keep a KWS-only monitor armed so "Reveila/Aegin/Aegis Resume" (or Listen/Stop)
+        // can be spoken while paused.
+        syncBargeInMonitor()
     }
 
     /** Resume from [HandsFreePhase.PAUSED]. Continues reading aloud if paused mid-reply, or resumes listening. */
@@ -612,7 +629,8 @@ class HandsFreeConversationController(
         osErrorStreak = 0
         val wasSpeechPaused = speechPaused
         speechPaused = false
-        val autoWake = platform.isHeadsetConnected && platform.isWakeWordKwsAvailable
+        // Wake commands stay enabled in every audio mode (loudspeaker, wired, Bluetooth) when KWS is available.
+        val wakeCommandsEnabled = platform.isWakeWordKwsAvailable
         acquireHandsFreeAudioHooks()
         prepareNeuralVadSilently()
         if (wasSpeechPaused) {
@@ -622,7 +640,7 @@ class HandsFreeConversationController(
                     it.copy(
                         phase = HandsFreePhase.SPEAKING,
                         isReadingPaused = false,
-                        wakeWordEnabled = autoWake,
+                        wakeWordEnabled = wakeCommandsEnabled,
                         thinkingDetail = ""
                     )
                 }
@@ -634,11 +652,11 @@ class HandsFreeConversationController(
         update {
             it.copy(
                 isReadingPaused = false,
-                wakeWordEnabled = autoWake,
-                awaitingFollowUp = utteranceBaseDraft.isNotEmpty() && autoWake
+                wakeWordEnabled = wakeCommandsEnabled,
+                awaitingFollowUp = utteranceBaseDraft.isNotEmpty() && wakeCommandsEnabled
             )
         }
-        startListeningCycle(announceReadyCue = !autoWake || utteranceBaseDraft.isNotEmpty())
+        startListeningCycle(announceReadyCue = !wakeCommandsEnabled || utteranceBaseDraft.isNotEmpty())
     }
 
     /** The app needs on-screen confirmation (e.g. model switch) while a turn is being submitted. */
@@ -664,7 +682,7 @@ class HandsFreeConversationController(
             phase == HandsFreePhase.SPEAKING
         cancelPendingTransition()
         resetSpeechQueue()
-        platform.stopBargeInMonitor()
+        stopCommandMonitor()
         platform.stopSpeaking()
         if (shouldCancelTurn) {
             host.cancelTurn(activeTurnId)
@@ -680,7 +698,7 @@ class HandsFreeConversationController(
         activeTurnId = null
         if (wasPaused) {
             acquireHandsFreeAudioHooks()
-            syncHeadsetWakeWord(platform.isHeadsetConnected)
+            syncWakeWordMode()
             prepareNeuralVadSilently()
         }
         // Enter wake-free listening immediately (WAKE_CONFIRMED if wake word is on, OPEN_MIC if off).
@@ -754,7 +772,7 @@ class HandsFreeConversationController(
         }
         cancelPendingTransition()
         clearBusySpeechWarning()
-        platform.stopBargeInMonitor()
+        stopCommandMonitor()
         platform.stopSpeaking()
         awaitingTurnResponse = false
         _rmsLevel.value = 0f
@@ -833,6 +851,14 @@ class HandsFreeConversationController(
         }
         setTimeouts(0)
         silenceTracker.reset()
+        // Pure voice command recognised from the STT transcript (KWS-miss fallback): "<Brand> Listen/Stop/Resume".
+        if (wakeWordEnabled) {
+            val transcriptCommand = voiceCommandFromTranscript(cleaned)
+            if (transcriptCommand != null) {
+                executeVoiceCommand(transcriptCommand)
+                return
+            }
+        }
         val effectivePrompt: String
         if (wakeWordEnabled && !awaitingFollowUp) {
             when (val wakeMatch = matchHandsFreeWakeWord(cleaned)) {
@@ -845,7 +871,7 @@ class HandsFreeConversationController(
                             phase = HandsFreePhase.LISTENING,
                             isCapturingSpeech = false,
                             userTranscript = cleaned,
-                            spokenCaption = "Ignored: \"$heardPreview\" • Start with \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\""
+                            spokenCaption = "Ignored: \"$heardPreview\" • Say \"$wakeWordPhrase Listen\" to talk"
                         )
                     }
                     restartListeningLater(450L, preserveCaption = true, clearTranscript = false)
@@ -971,22 +997,31 @@ class HandsFreeConversationController(
         }
     }
 
-    private fun wakeListeningCaption() = "Listening • Say \"Hey Aegis\", \"Reveila\", or \"$wakeWordPhrase\""
+    private fun wakeListeningCaption() =
+        "Listening • Say \"$wakeWordPhrase Listen\", \"$wakeWordPhrase Stop\", or \"$wakeWordPhrase Resume\""
 
     private val continuousListener = object : ContinuousListeningListener {
         override fun onWakeWordDetected(keyword: String) {
             if (phase != HandsFreePhase.LISTENING) return
-            clearBusySpeechWarning()
-            _silenceProgress.value = 0f
-            followUpDeadlineMs = 0L
-            playCue(VoiceCue.READY)
-            update {
-                it.copy(
-                    awaitingFollowUp = true,
-                    isCapturingSpeech = false,
-                    userTranscript = "",
-                    spokenCaption = "Heard \"${keyword.replace('_', ' ')}\" — listening, go ahead…"
-                )
+            when (voiceCommandFromKeyword(keyword)) {
+                VoiceCommand.LISTEN -> {
+                    // Activation command ("Reveila/Aegin/Aegis Listen"): arm wake-free listening for the request.
+                    clearBusySpeechWarning()
+                    _silenceProgress.value = 0f
+                    followUpDeadlineMs = 0L
+                    playCue(VoiceCue.READY)
+                    update {
+                        it.copy(
+                            awaitingFollowUp = true,
+                            isCapturingSpeech = false,
+                            userTranscript = "",
+                            spokenCaption = "Listening — go ahead…"
+                        )
+                    }
+                }
+                VoiceCommand.STOP -> pause("Paused — say \"Resume\" or tap Resume")
+                VoiceCommand.RESUME -> { /* Nothing is paused while listening: no-op. */ }
+                null -> { /* Bare/legacy labels are no longer wake words: ignore. */ }
             }
         }
 
@@ -1166,36 +1201,108 @@ class HandsFreeConversationController(
 
     // ------------------------------------------------------------------ barge-in
 
-    // Full-duplex wake-word barge-in while Aegis is reading: enabled automatically when a headset is
-    // connected (wakeWordEnabled == true -> zero acoustic echo); disabled on loudspeaker where users tap "Speak".
+    /** Which voice-command monitor is currently armed, so repeated sync calls never restart a live one. */
+    private enum class CommandMonitorMode { NONE, SPEAKING, PAUSED }
+    private var commandMonitorMode = CommandMonitorMode.NONE
+    /** Bumped every time a monitor is actually armed; lets a command handler detect whether it re-armed. */
+    private var commandMonitorGeneration = 0L
+
+    /** Stops the command monitor and clears the armed-state cache so the next syncBargeInMonitor() re-arms. */
+    private fun stopCommandMonitor() {
+        commandMonitorMode = CommandMonitorMode.NONE
+        platform.stopBargeInMonitor()
+    }
+
+    // Full-duplex voice-command monitor: armed while Aegis is reading aloud (barge-in) and while the
+    // session is paused, whenever the keyword spotter is available (any audio output — loudspeaker,
+    // wired, Bluetooth or car audio). It hears the three wake commands: Listen (stop reading + listen),
+    // Stop (pause), Resume (resume the paused state).
     private fun syncBargeInMonitor() {
         val s = _state.value
         val speaking = s.phase == HandsFreePhase.SPEAKING
-        val useKws = speaking && platform.isWakeWordInterruptSupported && s.wakeWordEnabled
-        if (useKws) {
+        val paused = s.phase == HandsFreePhase.PAUSED
+        val supported = if (speaking) platform.isWakeWordInterruptSupported else platform.isWakeWordKwsAvailable
+        val desired = when {
+            (speaking || paused) && s.wakeWordEnabled && supported ->
+                if (speaking) CommandMonitorMode.SPEAKING else CommandMonitorMode.PAUSED
+            else -> CommandMonitorMode.NONE
+        }
+        // Never restart a monitor that is already armed for the same phase: restarts create a deaf gap
+        // (e.g. when the state observer and pause()/resume() both sync right after a transition).
+        if (desired == commandMonitorMode) return
+        commandMonitorMode = desired
+        if (desired != CommandMonitorMode.NONE) {
+            commandMonitorGeneration++
             var lastSpottedKeyword = ""
             platform.startBargeInMonitor(
                 requireWakeWord = true,
                 onBargeInDetected = {
-                    if (phase == HandsFreePhase.SPEAKING) {
-                        val caption = if (lastSpottedKeyword.isNotEmpty()) {
-                            "Heard \"${lastSpottedKeyword.replace('_', ' ')}\" — listening…"
-                        } else {
-                            "Listening for your request…"
+                    val genBefore = commandMonitorGeneration
+                    if (lastSpottedKeyword.isEmpty()) {
+                        // Open-mic (energy) barge-in carries no command keyword: keep legacy interrupt-and-listen.
+                        if (phase == HandsFreePhase.SPEAKING) {
+                            interruptAndListen(triggeredByWakeWord = true, customCaption = "Listening…")
                         }
-                        interruptAndListen(triggeredByWakeWord = true, customCaption = caption)
+                    } else {
+                        voiceCommandFromKeyword(lastSpottedKeyword)?.let { executeVoiceCommand(it) }
+                    }
+                    // The detector disarms itself after any keyword hit. If the command was a no-op (e.g.
+                    // "Resume" while already reading, "Stop" while already paused, or an ignored label) and
+                    // no new monitor was armed by the action, force a re-arm for the current phase.
+                    if ((phase == HandsFreePhase.SPEAKING || phase == HandsFreePhase.PAUSED) &&
+                        commandMonitorGeneration == genBefore
+                    ) {
+                        commandMonitorMode = CommandMonitorMode.NONE
+                        syncBargeInMonitor()
                     }
                 },
                 onWakeWordDetected = { kw ->
                     lastSpottedKeyword = kw
-                    setCaption("Heard \"${kw.replace('_', ' ')}\" — listening…")
+                    val suffix = when (voiceCommandFromKeyword(kw)) {
+                        VoiceCommand.LISTEN -> "listening…"
+                        VoiceCommand.STOP -> "pausing…"
+                        VoiceCommand.RESUME -> "resuming…"
+                        null -> null
+                    }
+                    if (suffix != null) setCaption("Heard \"${kw.replace('_', ' ')}\" — $suffix")
                 },
                 onRmsLevel = { level ->
                     if (phase == HandsFreePhase.SPEAKING) _rmsLevel.value = level
                 }
             )
         } else {
-            platform.stopBargeInMonitor()
+            stopCommandMonitor()
+        }
+    }
+
+    /**
+     * Executes one of the three wake commands:
+     *  - [VoiceCommand.LISTEN]: stop reading aloud (if reading) and activate listening.
+     *  - [VoiceCommand.STOP]: pause the voice chat (not ending the session).
+     *  - [VoiceCommand.RESUME]: resume the previously paused state (no-op when nothing is paused).
+     */
+    private fun executeVoiceCommand(command: VoiceCommand) {
+        when (command) {
+            VoiceCommand.LISTEN -> when (phase) {
+                HandsFreePhase.SPEAKING, HandsFreePhase.PAUSED ->
+                    interruptAndListen(triggeredByWakeWord = true, customCaption = "Listening…")
+                HandsFreePhase.LISTENING -> update {
+                    it.copy(
+                        awaitingFollowUp = true,
+                        isCapturingSpeech = false,
+                        spokenCaption = "Listening — go ahead…"
+                    )
+                }
+                else -> {}
+            }
+            VoiceCommand.STOP -> when (phase) {
+                HandsFreePhase.SPEAKING -> pauseReading()
+                HandsFreePhase.INACTIVE, HandsFreePhase.PAUSED -> {}
+                else -> pause("Paused — say \"Resume\" or tap Resume")
+            }
+            VoiceCommand.RESUME -> {
+                if (phase == HandsFreePhase.PAUSED) resume()
+            }
         }
     }
 

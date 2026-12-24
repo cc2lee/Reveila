@@ -2568,7 +2568,6 @@ fun SettingsScreen(
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
-                    AdaptiveWakeWordTrainerSection(theme = theme)
                 }
                 Column(
                     modifier = Modifier

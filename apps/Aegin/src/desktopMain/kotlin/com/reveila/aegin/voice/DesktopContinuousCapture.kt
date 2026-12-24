@@ -222,7 +222,6 @@ internal class DesktopContinuousCapture(
             }
             var kwsStream: com.k2fsa.sherpa.onnx.OnlineStream? = null
             var owwStream: OpenWakeWordStream? = null
-            var kwsAppliedVersion = -1L
             var kwsActive = false
             var afterWake = false
             var awaitingPostWakeSpeech = false
@@ -347,13 +346,8 @@ internal class DesktopContinuousCapture(
                     if (kwsActive) {
                         if (owwStream == null) owwStream = DesktopOpenWakeWord.createStream()
                         else owwStream?.reset()
-                        if (DesktopWakeWordSpotter.isAvailable) {
-                            val curVer = com.reveila.voice.PersonalWakeWordAdapter.version
-                            if (kwsStream == null || kwsAppliedVersion != curVer) {
-                                DesktopWakeWordSpotter.release(kwsStream)
-                                kwsStream = DesktopWakeWordSpotter.createStream().also { kwsStreamRef = it }
-                                kwsAppliedVersion = curVer
-                            }
+                        if (DesktopWakeWordSpotter.isAvailable && kwsStream == null) {
+                            kwsStream = DesktopWakeWordSpotter.createStream().also { kwsStreamRef = it }
                         }
                         if (owwStream == null && kwsStream == null) kwsActive = false
                     } else {
@@ -442,14 +436,6 @@ internal class DesktopContinuousCapture(
                             beginCapture(frameStart - onsetSamples - SAMPLE_RATE * PRE_ROLL_MS / 1000L)
                         }
                     } else {
-                        if (DesktopWakeWordSpotter.isAvailable) {
-                            val curVer = com.reveila.voice.PersonalWakeWordAdapter.version
-                            if (kwsAppliedVersion != curVer) {
-                                DesktopWakeWordSpotter.release(kwsStream)
-                                kwsStream = DesktopWakeWordSpotter.createStream().also { kwsStreamRef = it }
-                                kwsAppliedVersion = curVer
-                            }
-                        }
                         if (endpointer.inUtterance || rms >= 0.015f) {
                             standbySawSpeech = true
                             standbyQuietMs = 0L
@@ -470,8 +456,6 @@ internal class DesktopContinuousCapture(
                             standbySawSpeech = false
                             standbyQuietMs = 0L
                             wakeConfirmed = true
-                            val wakeClip = readFrom(total - SAMPLE_RATE * 1400L / 1000L)
-                            DesktopWakeWordSpotter.observeConfirmedWakeAudio(wakeClip, spotted)
                             post(s) { it.onWakeWordDetected(spotted) }
                             if (endpointer.inUtterance && standbyOnset >= 0) {
                                 beginCapture(standbyOnset - SAMPLE_RATE / 5L, isWakeTail = true)

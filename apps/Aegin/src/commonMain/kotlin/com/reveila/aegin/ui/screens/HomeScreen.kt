@@ -361,9 +361,8 @@ fun HomeScreen(
     val isHandsFreeActive by remember { derivedStateOf { handsFreeStateRef.value.isActive } }
     LaunchedEffect(Unit) {
         try {
-            PlatformVoiceController.warmUpPersonalWakeWords()
-            // Wake word is automatically enabled when a headset is connected and disabled on loudspeaker.
-            handsFree.setWakeWordEnabled(PlatformVoiceController.isHeadsetConnected && PlatformVoiceController.isWakeWordKwsAvailable)
+            // Wake commands are enabled by default on every audio output (loudspeaker, wired, Bluetooth) when KWS is available.
+            handsFree.setWakeWordEnabled(PlatformVoiceController.isWakeWordKwsAvailable)
             // Neural (Silero) VAD is enabled automatically in the background (silent fallback to energy VAD if offline).
             handsFree.prepareNeuralVadSilently()
             val savedCues = AeginBridge.getStorageItem("hands_free_audio_cues")

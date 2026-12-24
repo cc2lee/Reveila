@@ -1,18 +1,32 @@
 package com.reveila.voice
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Pure-Kotlin, platform-independent audio earcon synthesizer for [VoiceCue] turn-taking cues.
  *
- * Synthesizes a soft, shimmering "celesta / space bell" triad with gently detuned twin chorus voices
- * and a warm 6-tap low-passed hall reverb tail so every Reveila app (Android, Desktop, iOS, Web)
- * shares identical non-verbal audio feedback.
+ * Produces a soft felt-mallet "kalimba / marimba" motif (warm detuned twin fundamentals, gently decaying
+ * upper partials, a short low-passed room tail) — deliberately mellow rather than a bright "ding".
+ *
+ * Every cue is loudness-normalized to the same gentle level (well below the TTS voice) with a hard peak
+ * ceiling, so the chime sits naturally inside the phone's media volume at any slider position and never
+ * clips or spikes above Aegis's speech. All Reveila apps (Android, Desktop, iOS, Web) therefore share
+ * identical, balanced non-verbal audio feedback.
  */
 object VoiceCueSynthesizer {
+
+    /** Loudness every cue is normalized to (active RMS, dBFS). About 3-6 dB under typical TTS speech. */
+    internal const val TARGET_RMS_DB = -23.0
+
+    /** Hard ceiling (peak, dBFS) so a cue can never clip or jump out above the voice. */
+    internal const val PEAK_CEILING_DB = -6.0
 
     /** Renders [cue] as 16-bit mono signed PCM samples at [sampleRate] Hz. */
     fun synthesizePcm16(
@@ -20,7 +34,7 @@ object VoiceCueSynthesizer {
         sampleRate: Int = 48_000,
         leadMs: Int = 25
     ): ShortArray {
-        fun mixSpaceBellNote(
+        fun mixSoftMalletNote(
             buf: DoubleArray,
             startMs: Int,
             durationMs: Int,
@@ -30,8 +44,9 @@ object VoiceCueSynthesizer {
         ) {
             val startIdx = (sampleRate * startMs) / 1000
             val count = (sampleRate * durationMs) / 1000
-            val attackSamples = maxOf(1, (sampleRate * 5) / 1000)
-            val releaseSamples = maxOf(1, (sampleRate * 45) / 1000)
+            // Soft felt-mallet attack (4 ms) removes the click/"beep" edge of the old bright bell.
+            val attackSamples = maxOf(1, (sampleRate * 4) / 1000)
+            val releaseSamples = maxOf(1, (sampleRate * 40) / 1000)
             val twoPi = 2.0 * PI
             for (i in 0 until count) {
                 val idx = startIdx + i
@@ -42,65 +57,62 @@ object VoiceCueSynthesizer {
                 val tailFade = if (i >= count - releaseSamples) {
                     0.5 - 0.5 * cos(PI * (count - 1 - i) / releaseSamples)
                 } else 1.0
-                val env1 = exp(-tMs / decayMs)
-                val env2 = exp(-tMs / (decayMs * 0.72))
-                val env3 = exp(-tMs / (decayMs * 0.52))
-                val envSparkle = exp(-tMs / (decayMs * 0.30))
+                val envFund = exp(-tMs / decayMs)
+                // Upper partials die faster than the fundamental -> warm, wooden, never shrill.
+                val envHarm = exp(-tMs / (decayMs * 0.55))
+                val envBody = exp(-tMs / (decayMs * 0.30))
                 val w = freqHz * twoPi * tSec
-                // Twin gently detuned voices give the warm spreading bell bloom
-                val fund = (sin(w * 0.9986) + sin(w * 1.0016)) * 0.5
-                val oct = (sin(w * 1.9990) + sin(w * 2.0022)) * 0.5
-                val twelfth = sin(w * 3.0012)
-                val sparkle = sin(w * 4.0055)
+                // Twin gently detuned voices on the fundamental give a soft natural bloom (no chorus wobble).
+                val fund = (sin(w * 0.9988) + sin(w * 1.0013)) * 0.5
+                val second = (sin(w * 2.0) + sin(w * 2.0016)) * 0.5
+                val third = sin(w * 3.0)
+                // Half-octave resonator body (marimba tube) adds warmth without mud.
+                val body = sin(w * 0.5)
                 val sample = (
-                    fund * 0.54 * env1 +
-                        oct * 0.28 * env2 +
-                        twelfth * 0.12 * env3 +
-                        sparkle * 0.06 * envSparkle
+                    fund * 0.74 * envFund +
+                        second * 0.20 * envHarm +
+                        third * 0.05 * envHarm +
+                        body * 0.11 * envBody
                     ) * amp * attack * tailFade
                 buf[idx] += sample
             }
         }
 
         val totalMs = when (cue) {
-            VoiceCue.READY -> 740
-            VoiceCue.CAPTURED -> 520
-            VoiceCue.BUSY -> 460
+            VoiceCue.READY -> 680
+            VoiceCue.CAPTURED -> 540
+            VoiceCue.BUSY -> 420
         }
         val dry = DoubleArray((sampleRate * totalMs) / 1000)
         when (cue) {
             VoiceCue.READY -> {
-                // Soft shimmering ascending celesta triad bloom: C6 -> E6 -> G6
-                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 460, freqHz = 1046.50, amp = 0.22, decayMs = 155.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 62, durationMs = 480, freqHz = 1318.51, amp = 0.21, decayMs = 175.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 124, durationMs = 540, freqHz = 1567.98, amp = 0.24, decayMs = 220.0)
+                // Warm rising perfect fifth (A4 -> E5): "I'm listening / your turn".
+                mixSoftMalletNote(dry, startMs = leadMs, durationMs = 340, freqHz = 440.00, amp = 0.85, decayMs = 140.0)
+                mixSoftMalletNote(dry, startMs = leadMs + 92, durationMs = 470, freqHz = 659.25, amp = 1.00, decayMs = 205.0)
             }
             VoiceCue.CAPTURED -> {
-                // Gentle descending shimmer: G6 -> D6
-                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 300, freqHz = 1567.98, amp = 0.19, decayMs = 110.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 64, durationMs = 360, freqHz = 1174.66, amp = 0.20, decayMs = 145.0)
+                // Gentle falling major third (E5 -> C5): "got it — processing".
+                mixSoftMalletNote(dry, startMs = leadMs, durationMs = 300, freqHz = 659.25, amp = 0.95, decayMs = 130.0)
+                mixSoftMalletNote(dry, startMs = leadMs + 86, durationMs = 380, freqHz = 523.25, amp = 0.90, decayMs = 165.0)
             }
             VoiceCue.BUSY -> {
-                // Soft airy space double-bell: A5 -> E5
-                mixSpaceBellNote(dry, startMs = leadMs, durationMs = 240, freqHz = 880.00, amp = 0.17, decayMs = 95.0)
-                mixSpaceBellNote(dry, startMs = leadMs + 80, durationMs = 280, freqHz = 659.25, amp = 0.16, decayMs = 115.0)
+                // Quiet soft double-tap on one note (C5 -> C5): "hold on a moment" — neutral, never scolding.
+                mixSoftMalletNote(dry, startMs = leadMs, durationMs = 200, freqHz = 523.25, amp = 0.80, decayMs = 85.0)
+                mixSoftMalletNote(dry, startMs = leadMs + 125, durationMs = 220, freqHz = 523.25, amp = 0.68, decayMs = 95.0)
             }
         }
 
-        // Lush 6-tap spreading hall reverb tail with gentle warm damping
+        // Short, soft room tail (3 low-passed taps) — adds air without smearing the notes or ringing on.
         val wet = dry.copyOf()
         val taps = arrayOf(
-            37 to 0.34,
-            67 to 0.28,
-            103 to 0.22,
-            149 to 0.16,
-            203 to 0.11,
-            269 to 0.07
+            29 to 0.16,
+            47 to 0.10,
+            79 to 0.06
         )
         for ((delayMs, gain) in taps) {
             val d = (sampleRate * delayMs) / 1000
             var lp = 0.0
-            val lpAlpha = 0.22
+            val lpAlpha = 0.18
             for (i in d until wet.size) {
                 lp += lpAlpha * (dry[i - d] - lp)
                 wet[i] += lp * gain
@@ -111,8 +123,28 @@ object VoiceCueSynthesizer {
             val idx = wet.size - 1 - i
             wet[idx] *= 0.5 - 0.5 * cos(PI * i / endFade)
         }
+
+        // Loudness normalization: measure the active (audible) body, scale it to TARGET_RMS_DB, then apply the
+        // PEAK_CEILING_DB limiter so every cue sounds equally gentle and can never clip or spike above speech.
+        val activeFrom = (sampleRate * leadMs) / 1000
+        var sumSq = 0.0
+        var activeCount = 0
+        for (i in activeFrom until wet.size) {
+            val v = wet[i]
+            if (abs(v) > 0.002) {
+                sumSq += v * v
+                activeCount++
+            }
+        }
+        val activeRms = sqrt(sumSq / maxOf(1, activeCount))
+        val targetRms = 10.0.pow(TARGET_RMS_DB / 20.0)
+        val peakAmplitude = wet.maxOf { abs(it) }
+        val ceiling = 10.0.pow(PEAK_CEILING_DB / 20.0)
+        var gain = if (activeRms > 1e-6) targetRms / activeRms else 1.0
+        if (peakAmplitude * gain > ceiling) gain = ceiling / maxOf(peakAmplitude, 1e-6)
+        val limit = 0.98
         return ShortArray(wet.size) { i ->
-            val v = wet[i].coerceIn(-0.85, 0.85)
+            val v = (wet[i] * gain).coerceIn(-limit, limit)
             (v * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
     }

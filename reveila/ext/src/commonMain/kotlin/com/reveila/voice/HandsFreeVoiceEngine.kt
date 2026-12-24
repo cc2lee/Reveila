@@ -609,26 +609,6 @@ fun matchHandsFreeWakeWord(transcript: String): WakeWordMatch {
         val polished = remainder.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         return WakeWordMatch.MatchedWithPrompt(polished)
     }
-    // Check user-learned personal wake-word aliases (from on-device accent training / passive adaptation)
-    val learned = PersonalWakeWordAdapter.learnedSttAliases()
-    if (learned.isNotEmpty()) {
-        val words = trimmed.split(Regex("\\s+"))
-        val w0 = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
-        if (words.size >= 2) {
-            val w1 = words[1].lowercase().trim(',', '.', '!', '?', ':', ';', '-')
-            val firstTwo = "$w0 $w1"
-            if (firstTwo in learned || (w0 in setOf("hey", "hi", "ok", "okay", "yo", "hello", "listen") && w1 in learned)) {
-                val rest = words.drop(2).joinToString(" ").trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—').trim()
-                return if (rest.isEmpty()) WakeWordMatch.WakeWordOnly
-                else WakeWordMatch.MatchedWithPrompt(rest.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() })
-            }
-        }
-        if (w0 in learned) {
-            val rest = words.drop(1).joinToString(" ").trimStart(' ', '\t', ',', '.', ':', ';', '!', '?', '-', '—').trim()
-            return if (rest.isEmpty()) WakeWordMatch.WakeWordOnly
-            else WakeWordMatch.MatchedWithPrompt(rest.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() })
-        }
-    }
     return WakeWordMatch.NoMatch
 }
 

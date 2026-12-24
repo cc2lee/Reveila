@@ -4,23 +4,18 @@ import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
-import com.k2fsa.sherpa.onnx.OnlineRecognizer
-import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
-import com.reveila.voice.PersonalWakeWordAdapter
-import com.reveila.voice.WakeAdaptationOutcome
 import java.io.File
-import java.util.concurrent.Executors
 
 private fun aeginHome(): File = File(System.getProperty("user.home"), ".aegin").apply { mkdirs() }
 
 /**
- * On-device wake-word spotting (Sherpa-ONNX streaming keyword spotter) on the desktop JVM,
- * with on-device speaker accent adaptation via the same bundled Zipformer model's BPE decoder.
+ * On-device wake-word spotting (Sherpa-ONNX streaming keyword spotter) on the desktop JVM
+ * for the three fixed voice-command wake words (Reveila/Aegin/Aegis Listen | Stop | Resume).
  */
 internal object DesktopWakeWordSpotter {
     private const val RES = "/kws/"
@@ -36,16 +31,8 @@ internal object DesktopWakeWordSpotter {
     }
 
     @Volatile private var spotter: KeywordSpotter? = null
-    @Volatile private var bpeRecognizer: OnlineRecognizer? = null
     @Volatile private var failed = false
-    @Volatile private var personalLoaded = false
-    @Volatile private var validTokens: Set<String> = emptySet()
-    @Volatile private var builtInBpeKeys: Set<String> = emptySet()
     private val lock = Any()
-    private val recLock = Any()
-    private val adaptExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "aegin-desktop-kws-adapt").apply { isDaemon = true }
-    }
 
     private fun modelDir(): File {
         val dir = File(aeginHome(), "models/kws-1.13.8").apply { mkdirs() }
@@ -63,82 +50,15 @@ internal object DesktopWakeWordSpotter {
         return dir
     }
 
-    private fun personalFile(): File = File(File(aeginHome(), "models/kws-1.13.8").apply { mkdirs() }, "personal_keywords.txt")
-
-    private fun ensureVocabAndPersonalLoaded(dir: File = modelDir()) {
-        if (validTokens.isEmpty()) {
-            val tf = File(dir, "tokens.txt")
-            if (tf.exists()) {
-                validTokens = runCatching {
-                    tf.readLines(Charsets.UTF_8)
-                        .mapNotNull { it.trim().split(' ').firstOrNull()?.takeIf(String::isNotEmpty) }
-                        .toSet()
-                }.getOrDefault(emptySet())
-            }
-        }
-        if (builtInBpeKeys.isEmpty()) {
-            val kf = File(dir, "keywords.txt")
-            if (kf.exists()) {
-                builtInBpeKeys = runCatching {
-                    kf.readLines(Charsets.UTF_8)
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() && !it.startsWith("#") }
-                        .map { line ->
-                            line.split(' ')
-                                .filter { it.isNotEmpty() && !it.startsWith(":") && !it.startsWith("#") && !it.startsWith("@") }
-                                .joinToString(" ")
-                        }
-                        .filter { it.isNotEmpty() }
-                        .toSet()
-                }.getOrDefault(emptySet())
-            }
-        }
-        if (!personalLoaded && validTokens.isNotEmpty()) {
-            personalLoaded = true
-            val pf = personalFile()
-            if (pf.exists()) {
-                runCatching {
-                    PersonalWakeWordAdapter.loadSerialized(pf.readText(Charsets.UTF_8), validTokens)
-                }
-            }
-        }
-    }
-
-    fun warmUpPersonalProfile() {
-        if (!isAvailable) return
-        runCatching { ensureVocabAndPersonalLoaded() }
-    }
-
-    private fun persistPersonalProfile() {
-        runCatching {
-            val pf = personalFile()
-            val data = PersonalWakeWordAdapter.exportSerialized()
-            if (data.isBlank()) {
-                if (pf.exists()) pf.delete()
-            } else {
-                pf.writeText(data + "\n", Charsets.UTF_8)
-            }
-        }
-    }
-
-    fun clearPersonalProfile() {
-        PersonalWakeWordAdapter.clearAll()
-        runCatching { personalFile().delete() }
-    }
-
     /** Loads the model (≈1 s the first time). Safe to call repeatedly / from a background thread. */
     fun ensureLoaded(): Boolean {
-        if (spotter != null) {
-            ensureVocabAndPersonalLoaded()
-            return true
-        }
+        if (spotter != null) return true
         if (failed || !isAvailable) return false
         synchronized(lock) {
             if (spotter != null) return true
             if (failed) return false
             return try {
                 val dir = modelDir()
-                ensureVocabAndPersonalLoaded(dir)
                 val transducer = OnlineTransducerModelConfig.builder()
                     .setEncoder(File(dir, "encoder.int8.onnx").absolutePath)
                     .setDecoder(File(dir, "decoder.onnx").absolutePath)
@@ -170,98 +90,12 @@ internal object DesktopWakeWordSpotter {
         }
     }
 
-    private fun ensureBpeRecognizer(): OnlineRecognizer? {
-        bpeRecognizer?.let { return it }
-        if (!isAvailable) return null
-        synchronized(recLock) {
-            bpeRecognizer?.let { return it }
-            return runCatching {
-                val dir = modelDir()
-                ensureVocabAndPersonalLoaded(dir)
-                val transducer = OnlineTransducerModelConfig.builder()
-                    .setEncoder(File(dir, "encoder.int8.onnx").absolutePath)
-                    .setDecoder(File(dir, "decoder.onnx").absolutePath)
-                    .setJoiner(File(dir, "joiner.int8.onnx").absolutePath)
-                    .build()
-                val model = OnlineModelConfig.builder()
-                    .setTransducer(transducer)
-                    .setTokens(File(dir, "tokens.txt").absolutePath)
-                    .setNumThreads(2)
-                    .setProvider("cpu")
-                    .setDebug(false)
-                    .build()
-                OnlineRecognizer(
-                    OnlineRecognizerConfig.builder()
-                        .setFeatureConfig(FeatureConfig.builder().setSampleRate(16_000).setFeatureDim(80).build())
-                        .setOnlineModelConfig(model)
-                        .setDecodingMethod("greedy_search")
-                        .build()
-                ).also { bpeRecognizer = it }
-            }.getOrNull()
-        }
-    }
-
-    fun extractBpeTokens(pcm: FloatArray, sampleRate: Int = 16_000): List<String> {
-        if (pcm.size < sampleRate / 5) return emptyList()
-        val rec = ensureBpeRecognizer() ?: return emptyList()
-        return runCatching {
-            val stream = rec.createStream()
-            try {
-                stream.acceptWaveform(pcm, sampleRate)
-                stream.inputFinished()
-                while (rec.isReady(stream)) rec.decode(stream)
-                rec.getResult(stream).tokens.toList()
-            } finally {
-                runCatching { stream.release() }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    fun observeConfirmedWakeAudio(pcm: FloatArray, spottedLabel: String) {
-        if (pcm.isEmpty() || !isAvailable) return
-        val copy = pcm.copyOf()
-        adaptExecutor.execute {
-            runCatching {
-                ensureVocabAndPersonalLoaded()
-                if (validTokens.isEmpty()) return@runCatching
-                val tokens = extractBpeTokens(copy)
-                if (tokens.isEmpty()) return@runCatching
-                val outcome = PersonalWakeWordAdapter.observeConfirmedWakeTokens(
-                    rawTokens = tokens,
-                    validTokens = validTokens,
-                    spottedLabel = spottedLabel,
-                    builtInBpeKeys = builtInBpeKeys
-                )
-                if (outcome.newlyAdded) persistPersonalProfile()
-            }
-        }
-    }
-
-    fun enrollWakeWordAudio(pcm: FloatArray, targetLabel: String): WakeAdaptationOutcome {
-        if (!isAvailable) {
-            return WakeAdaptationOutcome(false, false, "", "", "Wake-word adaptation requires Windows x64 on desktop.", 0)
-        }
-        ensureVocabAndPersonalLoaded()
-        val tokens = extractBpeTokens(pcm)
-        val outcome = PersonalWakeWordAdapter.enrollFromRecognizerTokens(
-            rawTokens = tokens,
-            validTokens = validTokens,
-            targetLabel = targetLabel,
-            builtInBpeKeys = builtInBpeKeys
-        )
-        if (outcome.accepted) persistPersonalProfile()
-        return outcome
-    }
-
     fun createStream(): OnlineStream? {
         if (!ensureLoaded()) return null
-        val extra = PersonalWakeWordAdapter.buildExtraKwsString(validTokens, sensitive = false)
-        return runCatching {
-            if (extra.isEmpty()) spotter?.createStream() else spotter?.createStream(extra)
-        }.recoverCatching { spotter?.createStream() }.getOrNull()
+        return runCatching { spotter?.createStream() }.getOrNull()
     }
 
-    /** Feeds 16 kHz mono float samples; returns the matched keyword tag ("Aegis", "Hey_Aegis", …) or null. */
+    /** Feeds 16 kHz mono float samples; returns the matched command label ("Aegis_Listen", "Aegin_Stop", …) or null. */
     fun feed(stream: OnlineStream, samples: FloatArray): String? {
         val kws = spotter ?: return null
         return runCatching {

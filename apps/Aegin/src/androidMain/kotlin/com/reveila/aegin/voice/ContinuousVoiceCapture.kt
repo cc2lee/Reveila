@@ -25,11 +25,10 @@ import androidx.core.content.ContextCompat
 import com.reveila.voice.BargeInDetector
 import com.reveila.voice.ContinuousListenMode
 import com.reveila.voice.ContinuousListeningListener
+import com.reveila.voice.KwsNoiseSuppressor
 import com.reveila.voice.OpenWakeWordStream
 import com.reveila.voice.UtteranceEndpointer
 import com.reveila.voice.VoiceLanguage
-import com.reveila.voice.WakeWordMatch
-import com.reveila.voice.matchHandsFreeWakeWord
 import com.reveila.voice.resolveWakeConfirmedPrompt
 import com.reveila.voice.stripNonSpeechTranscriptArtifacts
 import java.io.File
@@ -55,7 +54,6 @@ import kotlin.math.sqrt
 internal class ContinuousVoiceCapture(
     private val ctx: Context,
     private val uiHandler: Handler,
-    private val handoffProvider: () -> FloatArray?,
     private val neuralVadEnabled: () -> Boolean = { false },
     /** True while the device is in voice-communication (call) mode: only the VOICE_COMMUNICATION source gets audio. */
     private val voiceCommMode: () -> Boolean = { false },
@@ -231,13 +229,21 @@ internal class ContinuousVoiceCapture(
         var ns: NoiseSuppressor? = null
         var kwsStream: com.k2fsa.sherpa.onnx.OnlineStream? = null
         var kwsStreamB: com.k2fsa.sherpa.onnx.OnlineStream? = null
-        var standbyOww: OpenWakeWordStream? = null
         var kwsStreamAAgeMs = 0L
         var kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
         var injector = DebugWavInjector.takeHandoff() ?: DebugWavInjector.openIfPresent(ctx, INJECT_FILE)
         var injectMix = false
         var bargeKwsA: com.k2fsa.sherpa.onnx.OnlineStream? = null
         var bargeKwsB: com.k2fsa.sherpa.onnx.OnlineStream? = null
+        // Extra-sensitive barge streams used while the echo risk is low (TTS silent/ducked, no un-converged AEC3).
+        var bargeKwsSensA: com.k2fsa.sherpa.onnx.OnlineStream? = null
+        var bargeKwsSensB: com.k2fsa.sherpa.onnx.OnlineStream? = null
+        var bargeKwsSensAAgeMs = 0L
+        var bargeKwsSensBAgeMs = 0L
+        var bargeKwsSensitive = false
+        // Adaptive spectral noise suppression for the KWS feeds (car cabin road/wind noise, residual echo).
+        val bargeNoise = KwsNoiseSuppressor()
+        val standbyNoise = KwsNoiseSuppressor()
         var bargeOww: OpenWakeWordStream? = null
         var bargeOwwPeak = 0f
         var bargeOwwPeakLabel = ""
@@ -403,20 +409,10 @@ internal class ContinuousVoiceCapture(
                 post(session) { it.onSilenceProgress(clamped) }
             }
 
-            var kwsAppliedVersion = -1L
-
             fun ensureKws(): com.k2fsa.sherpa.onnx.OnlineStream? {
-                val curVer = com.reveila.voice.PersonalWakeWordAdapter.version
-                if ((kwsStream != null || kwsStreamB != null) && kwsAppliedVersion != curVer) {
-                    SherpaWakeWordSpotter.releaseStream(kwsStream)
-                    SherpaWakeWordSpotter.releaseStream(kwsStreamB)
-                    kwsStream = null
-                    kwsStreamB = null
-                }
                 if (kwsStream == null) {
                     kwsStream = SherpaWakeWordSpotter.createStream(ctx)
                     kwsStreamAAgeMs = 0L
-                    kwsAppliedVersion = curVer
                 }
                 if (kwsStreamB == null) {
                     kwsStreamB = SherpaWakeWordSpotter.createStream(ctx)
@@ -447,7 +443,6 @@ internal class ContinuousVoiceCapture(
                         standbyQuietMs = 0L
                         SherpaWakeWordSpotter.resetStream(kwsStream)
                         SherpaWakeWordSpotter.resetStream(kwsStreamB)
-                        standbyOww?.reset()
                         kwsStreamAAgeMs = 0L
                         kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
                     }
@@ -633,25 +628,20 @@ internal class ContinuousVoiceCapture(
                             bargeTriggered = AtomicBoolean(false)
                             bargeKwsAAgeMs = 0L
                             bargeKwsBAgeMs = -BARGE_KWS_STAGGER_MS
+                            bargeKwsSensitive = false
+                            bargeNoise.reset()
                             bargeOwwPeak = 0f
                             bargeOwwPeakLabel = ""
                             if (bargeOww == null) bargeOww = AndroidOpenWakeWord.createBargeInStream(ctx)
                             else bargeOww?.reset()
-                            // OWW-only barge-in: disable Sherpa KWS and piped OS-STT whenever custom openWakeWord
-                            // is available (eliminates 100% of Sherpa single-word "Aegis" self-interrupts and OS-STT
-                            // Binder churn while Aegis is speaking). Keep Sherpa strictly as fallback if OWW failed.
-                            if (bargeOww != null) {
-                                SherpaWakeWordSpotter.releaseStream(bargeKwsA)
-                                SherpaWakeWordSpotter.releaseStream(bargeKwsB)
-                                bargeKwsA = null
-                                bargeKwsB = null
-                                activeBargeStt = null
-                            } else {
-                                if (bargeKwsA == null) bargeKwsA = SherpaWakeWordSpotter.createStream(ctx, sensitive = false)
-                                else SherpaWakeWordSpotter.resetStream(bargeKwsA)
-                                if (bargeKwsB == null) bargeKwsB = SherpaWakeWordSpotter.createStream(ctx, sensitive = false)
-                                else SherpaWakeWordSpotter.resetStream(bargeKwsB)
-                            }
+                            // The cleaned Sherpa command keywords (Listen/Stop/Resume × Reveila/Aegin/Aegis) are the
+                            // authoritative barge-in trigger. openWakeWord is kept only for neural Duck-to-Listen,
+                            // because its fixed 5-class model cannot express Resume / Reveila / Aegin commands.
+                            activeBargeStt = null
+                            if (bargeKwsA == null) bargeKwsA = SherpaWakeWordSpotter.createStream(ctx, sensitive = true)
+                            else SherpaWakeWordSpotter.resetStream(bargeKwsA)
+                            if (bargeKwsB == null) bargeKwsB = SherpaWakeWordSpotter.createStream(ctx, sensitive = true)
+                            else SherpaWakeWordSpotter.resetStream(bargeKwsB)
                             DebugWavInjector.openIfPresent(ctx, "voice_inject_bargein.wav")?.let {
                                 injector?.close()
                                 injector = it
@@ -683,7 +673,12 @@ internal class ContinuousVoiceCapture(
                         SherpaWakeWordSpotter.releaseStream(bargeKwsB)
                         bargeKwsA = null
                         bargeKwsB = null
+                        SherpaWakeWordSpotter.releaseStream(bargeKwsSensA)
+                        SherpaWakeWordSpotter.releaseStream(bargeKwsSensB)
+                        bargeKwsSensA = null
+                        bargeKwsSensB = null
                         openMicBargeDetector = null
+                        standbyNoise.reset()
                     }
                     listenReset = activity == Activity.LISTEN
                 }
@@ -721,7 +716,7 @@ internal class ContinuousVoiceCapture(
                                 } else ""
                                 Log.d(
                                     TAG,
-                                    "KWS barge-in mic level avg=${"%.4f".format(bargeLevelSum / bargeLevelFrames)} peak=${"%.4f".format(bargeLevelPeak)}$aecInfo$owwInfo tts=${cb.isTtsOutputActive()}"
+                                    "KWS barge-in mic level avg=${"%.4f".format(bargeLevelSum / bargeLevelFrames)} peak=${"%.4f".format(bargeLevelPeak)}$aecInfo$owwInfo tts=${cb.isTtsOutputActive()} kws=${if (bargeKwsSensitive) "sensitive" else "standard"}"
                                 )
                                 bargeLevelPeak = 0f
                                 bargeLevelSum = 0.0
@@ -776,6 +771,12 @@ internal class ContinuousVoiceCapture(
                                 }
                             }
 
+                            // Adaptive spectral noise suppression for the KWS feed only: lifts the effective
+                            // command SNR by ~8-10 dB in a loud car cabin (road/wind/engine noise) and also
+                            // attenuates residual speaker echo. OWW and the piped OS STT keep the un-filtered
+                            // stream (both are already noise-robust).
+                            val kwsClean = bargeNoise.process(kwsFloats)
+
                             val ttsPlayingNow = cb.isTtsOutputActive()
 
                             // Feed parallel piped OS STT with the exact same AEC3-cleaned audio (Android 13+):
@@ -783,16 +784,17 @@ internal class ContinuousVoiceCapture(
                             // running alongside openWakeWord and Sherpa KWS so whichever spots first interrupts.
                             bargeStt?.write(kwsFloats)
 
-                            // Custom-trained offline openWakeWord ONNX detector (trained on Aegin phrases + double-talk).
-                            // Also drives neural-only Duck-to-Listen: TTS volume stays 100% rock-steady during normal
-                            // speech (owwMax=0.00) and only dips -16 dB when a real wake-word onset crosses 0.28!
-                            val owwSpotted = bargeOww?.let { oww ->
-                                val hit = oww.acceptSamples(kwsFloats, read)
+                            // Custom-trained offline openWakeWord ONNX detector: drives neural Duck-to-Listen only
+                            // (TTS volume stays 100% rock-steady during normal speech and dips -16 dB when a real
+                            // wake-word onset crosses 0.24). It is NOT a command trigger: its fixed 5-class model
+                            // cannot express the Resume / Reveila / Aegin commands.
+                            bargeOww?.let { oww ->
+                                oww.acceptSamples(kwsFloats, read)
                                 if (oww.lastMaxProb > bargeOwwPeak) {
                                     bargeOwwPeak = oww.lastMaxProb
                                     bargeOwwPeakLabel = oww.lastTopLabel
                                 }
-                                if (hit == null && ttsPlayingNow && oww.lastMaxProb >= 0.24f && !cb.isSelfTrigger(oww.lastTopLabel)) {
+                                if (ttsPlayingNow && oww.lastMaxProb >= 0.24f && !cb.isSelfTrigger(oww.lastTopLabel)) {
                                     EchoReference.requestDuck(1_200L)
                                     if (nowMs >= bargeDuckLoggedUntilMs) {
                                         bargeDuckLoggedUntilMs = nowMs + 1_500L
@@ -802,45 +804,85 @@ internal class ContinuousVoiceCapture(
                                         )
                                     }
                                 }
-                                hit
                             }
+
+                            // Adaptive KWS sensitivity: when echo risk is low (TTS silent or ducked, or no
+                            // un-converged software AEC — the built-in loudspeaker relies on platform echo
+                            // suppression) switch to the extra-sensitive spotter (boost 3.2 / threshold 0.11)
+                            // so commands still land over speaker playback and in a loud cabin. While AEC3 is
+                            // still converging keep the echo-safe conservative spotter (2.5 / 0.18).
+                            val echoConverging = aecCanceller != null && !aecCanceller.isEchoLocked()
+                            val wantKwsSensitive = !ttsPlayingNow || isDuckedNow || !echoConverging
+                            if (wantKwsSensitive != bargeKwsSensitive) {
+                                bargeKwsSensitive = wantKwsSensitive
+                                if (bargeKwsSensitive) {
+                                    if (bargeKwsSensA == null) bargeKwsSensA = SherpaWakeWordSpotter.createSensitiveBargeStream(ctx)
+                                    else SherpaWakeWordSpotter.resetStream(bargeKwsSensA)
+                                    if (bargeKwsSensB == null) bargeKwsSensB = SherpaWakeWordSpotter.createSensitiveBargeStream(ctx)
+                                    else SherpaWakeWordSpotter.resetStream(bargeKwsSensB)
+                                    bargeKwsSensAAgeMs = 0L
+                                    bargeKwsSensBAgeMs = -BARGE_KWS_STAGGER_MS
+                                    Log.i(TAG, "KWS barge-in sensitivity -> sensitive (tts=$ttsPlayingNow ducked=$isDuckedNow echoConverging=$echoConverging)")
+                                } else {
+                                    SherpaWakeWordSpotter.resetStream(bargeKwsA)
+                                    SherpaWakeWordSpotter.resetStream(bargeKwsB)
+                                    bargeKwsAAgeMs = 0L
+                                    bargeKwsBAgeMs = -BARGE_KWS_STAGGER_MS
+                                    Log.i(TAG, "KWS barge-in sensitivity -> standard (AEC3 converging)")
+                                }
+                            }
+                            val activeKwsA = if (bargeKwsSensitive) bargeKwsSensA else bargeKwsA
+                            val activeKwsB = if (bargeKwsSensitive) bargeKwsSensB else bargeKwsB
 
                             // Dual staggered overlapping KWS streams eliminate long-TTS beam drift without boundary drops.
-                            bargeKwsAAgeMs += frameMs
-                            if (bargeKwsAAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
-                                SherpaWakeWordSpotter.resetStream(bargeKwsA)
-                                bargeKwsAAgeMs = 0L
-                            }
-                            val spottedA = bargeKwsA?.let { SherpaWakeWordSpotter.feedSamples(it, kwsFloats, SAMPLE_RATE) }
-
-                            bargeKwsBAgeMs += frameMs
-                            val spottedB = if (bargeKwsBAgeMs >= 0L) {
-                                if (bargeKwsBAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
-                                    SherpaWakeWordSpotter.resetStream(bargeKwsB)
-                                    bargeKwsBAgeMs = 0L
+                            val spottedA: String?
+                            val spottedB: String?
+                            if (bargeKwsSensitive) {
+                                bargeKwsSensAAgeMs += frameMs
+                                if (bargeKwsSensAAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
+                                    bargeKwsSensAAgeMs = 0L
                                 }
-                                bargeKwsB?.let { SherpaWakeWordSpotter.feedSamples(it, kwsFloats, SAMPLE_RATE) }
-                            } else null
-
-                            val spotted = owwSpotted ?: spottedA ?: spottedB
-                            val spotSource = when {
-                                owwSpotted != null -> "OWW(${"%.2f".format(bargeOww?.lastMaxProb ?: 0f)})"
-                                else -> "KWS"
+                                spottedA = activeKwsA?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                                bargeKwsSensBAgeMs += frameMs
+                                spottedB = if (bargeKwsSensBAgeMs >= 0L) {
+                                    if (bargeKwsSensBAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                                        SherpaWakeWordSpotter.resetStream(activeKwsB)
+                                        bargeKwsSensBAgeMs = 0L
+                                    }
+                                    activeKwsB?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                                } else null
+                            } else {
+                                bargeKwsAAgeMs += frameMs
+                                if (bargeKwsAAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
+                                    bargeKwsAAgeMs = 0L
+                                }
+                                spottedA = activeKwsA?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                                bargeKwsBAgeMs += frameMs
+                                spottedB = if (bargeKwsBAgeMs >= 0L) {
+                                    if (bargeKwsBAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                                        SherpaWakeWordSpotter.resetStream(activeKwsB)
+                                        bargeKwsBAgeMs = 0L
+                                    }
+                                    activeKwsB?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                                } else null
                             }
+
+                            val spotted = spottedA ?: spottedB
                             if (spotted != null) {
-                                val lowVolumeEchoOnly = owwSpotted == null && ttsPlayingNow &&
-                                    !isDuckedNow && bargeRecentSpeechPeak < 0.022f
+                                val lowVolumeEchoOnly = ttsPlayingNow && !isDuckedNow && bargeRecentSpeechPeak < 0.022f
                                 if (cb.isSelfTrigger(spotted)) {
-                                    Log.i(TAG, "$spotSource match '$spotted' suppressed (Aegis's own name being spoken)")
+                                    Log.i(TAG, "KWS match '$spotted' suppressed (Aegis's own name being spoken)")
                                 } else if (lowVolumeEchoOnly) {
-                                    Log.i(TAG, "$spotSource match '$spotted' suppressed (low-volume TTS echo peak=${"%.3f".format(bargeRecentSpeechPeak)})")
-                                    SherpaWakeWordSpotter.resetStream(bargeKwsA)
-                                    SherpaWakeWordSpotter.resetStream(bargeKwsB)
+                                    Log.i(TAG, "KWS match '$spotted' suppressed (low-volume TTS echo peak=${"%.3f".format(bargeRecentSpeechPeak)})")
+                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
+                                    SherpaWakeWordSpotter.resetStream(activeKwsB)
                                 } else if (bargeTriggered.compareAndSet(false, true)) {
-                                    Log.i(TAG, "$spotSource barge-in triggered on persistent stream: keyword=$spotted (${aecCanceller?.metricsSummary() ?: "hw-dsp"})")
+                                    Log.i(TAG, "KWS barge-in triggered on persistent stream: keyword=$spotted (${aecCanceller?.metricsSummary() ?: "hw-dsp"}, kws=${if (bargeKwsSensitive) "sensitive" else "standard"})")
                                     bargeOww?.reset()
-                                    SherpaWakeWordSpotter.resetStream(bargeKwsA)
-                                    SherpaWakeWordSpotter.resetStream(bargeKwsB)
+                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
+                                    SherpaWakeWordSpotter.resetStream(activeKwsB)
                                     val sttToClose = bargeStt ?: activeBargeStt
                                     bargeStt = null
                                     activeBargeStt = null
@@ -911,21 +953,18 @@ internal class ContinuousVoiceCapture(
                     pendingOnsetSample = -1L
                     val wakeFrom = pendingWakeFromSample
                     pendingWakeFromSample = -1L
+                    // NOTE: the separate barge-in monitor stream deliberately hands NO audio to this fresh
+                    // WAKE_CONFIRMED capture. KWS only matches complete command phrases ("<Brand> Listen"), so the
+                    // monitor fires at the END of the command: any hand-off pre-roll is the command itself (plus
+                    // preceding TTS echo), which the piped OS STT then transcribed as the user's prompt
+                    // (e.g. "Reveila Listen" → "Kayla Lisa"). enterIdleState() above already parked the stream in
+                    // FOLLOW_UP_WAIT; the real request is captured from the live ring with its onset pre-roll.
                     if (wakeFrom >= 0 && (requestedMode == ContinuousListenMode.WAKE_CONFIRMED || requestedMode == ContinuousListenMode.OPEN_MIC)) {
                         // Barge-in on this same stream: capture from just before the interrupting speech (already buffered).
-                        // In WAKE_CONFIRMED mode use wake-tail so a lone "Hey Aegis" barge-in transitions cleanly into
+                        // In WAKE_CONFIRMED mode use wake-tail so a lone "<Brand> Listen" barge-in transitions cleanly into
                         // green FOLLOW_UP_WAIT instead of transcribing/sending residual wake-word or TTS tail audio.
                         endpointer.forceStart()
                         beginUtterance(wakeFrom, isWakeTail = requestedMode == ContinuousListenMode.WAKE_CONFIRMED)
-                    } else if (requestedMode == ContinuousListenMode.WAKE_CONFIRMED) {
-                        // Barge-in hand-off from a separate monitor stream: seed its audio as pre-roll.
-                        val handoff = handoffProvider()
-                        if (handoff != null && handoff.isNotEmpty()) {
-                            val start = ring.totalSamples
-                            ring.write(handoff)
-                            endpointer.forceStart()
-                            beginUtterance(start)
-                        }
                     }
                 }
 
@@ -1001,10 +1040,11 @@ internal class ContinuousVoiceCapture(
                                 (g / (1f + 0.30f * kotlin.math.abs(g))).coerceIn(-0.95f, 0.95f)
                             }
                         } else floats
+                        // Spectral noise suppression so the wake command survives loud cabin / street noise.
+                        val standbyKwsClean = standbyNoise.process(standbyKwsFloats)
 
-                        // Custom-trained offline openWakeWord ONNX detector (standby wake listening).
-                        if (standbyOww == null) standbyOww = AndroidOpenWakeWord.createStandbyStream(ctx)
-                        val owwStandbySpotted = standbyOww?.acceptSamples(standbyKwsFloats, read)
+                        // Standby wake/command detection uses the cleaned Sherpa command keywords only
+                        // (Reveila/Aegin/Aegis Listen | Stop | Resume). openWakeWord is not a trigger.
 
                         // Dual staggered KWS streams guarantee standby RNN-T beam state never drifts across long idle periods.
                         val streamA = ensureKws()
@@ -1013,7 +1053,7 @@ internal class ContinuousVoiceCapture(
                             SherpaWakeWordSpotter.resetStream(streamA)
                             kwsStreamAAgeMs = 0L
                         }
-                        val spottedA = streamA?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsFloats, SAMPLE_RATE) }
+                        val spottedA = streamA?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsClean, SAMPLE_RATE) }
 
                         kwsStreamBAgeMs += frameMs
                         val spottedB = if (kwsStreamBAgeMs >= 0L) {
@@ -1021,15 +1061,12 @@ internal class ContinuousVoiceCapture(
                                 SherpaWakeWordSpotter.resetStream(kwsStreamB)
                                 kwsStreamBAgeMs = 0L
                             }
-                            kwsStreamB?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsFloats, SAMPLE_RATE) }
+                            kwsStreamB?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsClean, SAMPLE_RATE) }
                         } else null
 
-                        val spotted = owwStandbySpotted ?: spottedA ?: spottedB
+                        val spotted = spottedA ?: spottedB
                         if (spotted != null) {
-                            if (owwStandbySpotted != null) {
-                                Log.i(TAG, "OWW standby wake detected: keyword=$spotted prob=${"%.2f".format(standbyOww?.lastMaxProb ?: 0f)}")
-                            }
-                            standbyOww?.reset()
+                            Log.i(TAG, "Standby command detected: keyword=$spotted")
                             SherpaWakeWordSpotter.resetStream(kwsStream)
                             SherpaWakeWordSpotter.resetStream(kwsStreamB)
                             kwsStreamAAgeMs = 0L
@@ -1038,10 +1075,6 @@ internal class ContinuousVoiceCapture(
                             standbyQuietMs = 0L
                             wakeConfirmed = true
                             wakeAtSample = ring.totalSamples
-                            // Passive accent adaptation: decode the confirmed wake-word window on a background thread
-                            // to learn speaker-specific BPE variants automatically.
-                            val wakeClip = ring.readFrom(wakeAtSample - msToSamples(1_400L))
-                            SherpaWakeWordSpotter.observeConfirmedWakeAudio(ctx, wakeClip, spotted)
                             post(session) { it.onWakeWordDetected(spotted) }
                             if (endpointer.inUtterance) {
                                 // Speaking straight through ("Aegin, what's the weather") OR saying only "Aegin"
@@ -1150,6 +1183,8 @@ internal class ContinuousVoiceCapture(
             SherpaWakeWordSpotter.releaseStream(kwsStreamB)
             SherpaWakeWordSpotter.releaseStream(bargeKwsA)
             SherpaWakeWordSpotter.releaseStream(bargeKwsB)
+            SherpaWakeWordSpotter.releaseStream(bargeKwsSensA)
+            SherpaWakeWordSpotter.releaseStream(bargeKwsSensB)
             runCatching { aecCanceller?.release() }
             runCatching { vad?.release() }
             runCatching { ns?.release() }
@@ -1729,10 +1764,9 @@ internal class ContinuousVoiceCapture(
     }
 
     /**
-     * Echo-safe wake-word matcher for streaming OS-STT barge-in partials.
-     * Matches unambiguous single names ("aegis", "aegin", "reveila", "ravila", ...) anywhere in the
-     * recent tail, OR 2-word wake/command phrases ("hey ages", "aegis stop", "agent listen", ...),
-     * while rejecting bare common English homophones ("again", "agent", "ages", "edges") alone.
+     * Echo-safe voice-command matcher for streaming OS-STT barge-in partials.
+     * Recognises only the three wake commands — "<brand> listen|stop|resume" with brand
+     * Reveila / Aegin / Aegis — in the recent tail; bare names and greetings are never commands.
      */
     private fun matchBargeInSttWakeWord(transcript: String): String? {
         val rawWords = transcript.lowercase()
@@ -1742,47 +1776,27 @@ internal class ContinuousVoiceCapture(
         if (rawWords.isEmpty()) return null
         val tail = rawWords.takeLast(5)
 
-        val greetings = setOf("hey", "hi", "ok", "okay")
-        val stopCommands = setOf("stop", "quiet", "silence", "halt")
-        val listenCommands = setOf("listen", "lisa", "listening")
-        val unambiguousAegis = setOf("aegis", "egis", "eagis", "ajis", "ejis", "hiatus", "agents")
-        val unambiguousAegin = setOf("aegin", "aegean", "aegen", "agin", "agen", "eagin", "aiden", "aidan", "ayden", "aydan", "aden")
-        val unambiguousReveila = setOf("reveila", "ravila", "revela", "ravela", "revila", "ravella", "revella", "reveala", "revealers", "revealer")
-        val fuzzyAegisNames = unambiguousAegis + setOf("ages", "age", "edges", "agent", "agents", "egypt", "each", "eaches", "eat", "eats", "haties", "atheist", "aegis's", "youtube")
-        val fuzzyAeginNames = unambiguousAegin + setOf("aiden", "aiken", "hagen", "asian", "again", "agent", "agents", "bacon", "vegan", "eage")
-        val fuzzyReveilaNames = unambiguousReveila + setOf("reveal", "rebel", "revel", "ravel", "ravilla", "villa")
+        val commands = mapOf(
+            "listen" to "Listen",
+            "listening" to "Listen",
+            "lisa" to "Listen",
+            "stop" to "Stop",
+            "quiet" to "Stop",
+            "silence" to "Stop",
+            "resume" to "Resume",
+            "resumes" to "Resume"
+        )
+        val aegisNames = setOf("aegis", "egis", "eagis", "ajis", "ejis", "ages", "agent", "agents")
+        val aeginNames = setOf("aegin", "aegean", "aegen", "agin", "agen", "aiden", "aidan", "ayden", "aydan", "aden")
+        val reveilaNames = setOf("reveila", "ravila", "revela", "ravela", "revila", "revealer")
 
-        // 1. Check 2-word command phrases first ("Aegis stop", "Aegis listen", "Hagen Lisa", "Agent stop", ...).
+        // Only "<brand> listen|stop|resume" phrases are commands; bare names are no longer wake words.
         for (i in 0 until tail.size - 1) {
-            val w1 = tail[i]
-            val w2 = tail[i + 1]
-            if (w2 in stopCommands) {
-                if (w1 in fuzzyAegisNames) return "Aegis_Stop"
-                if (w1 in fuzzyAeginNames) return "Aegin_Stop"
-                if (w1 in fuzzyReveilaNames) return "Reveila_Stop"
-            }
-            if (w2 in listenCommands) {
-                if (w1 in fuzzyAegisNames) return "Aegis_Listen"
-                if (w1 in fuzzyAeginNames) return "Aegin_Listen"
-                if (w1 in fuzzyReveilaNames) return "Reveila_Listen"
-            }
-            if (w1 in greetings) {
-                if (w2 in fuzzyAegisNames) return "Hey_Aegis"
-                if (w2 in fuzzyAeginNames) return "Hey_Aegin"
-                if (w2 in fuzzyReveilaNames) return "Hey_Reveila"
-                // Also consult shared wake-word matcher for multi-word greeting aliases ("hey a g", "ok atheist").
-                val pair = tail.subList(i, minOf(tail.size, i + 3)).joinToString(" ")
-                if (matchHandsFreeWakeWord(pair) !is WakeWordMatch.NoMatch) {
-                    return "Hey_Aegis"
-                }
-            }
-        }
-
-        // 2. Check unambiguous single wake-word names (never bare "again"/"agent"/"ages"/"reveal").
-        for (w in tail.takeLast(3)) {
-            if (w in unambiguousReveila) return "Reveila"
-            if (w in unambiguousAegis) return "Aegis"
-            if (w in unambiguousAegin) return "Aegin"
+            val brand = tail[i]
+            val suffix = commands[tail[i + 1]] ?: continue
+            if (brand in aegisNames) return "Aegis_$suffix"
+            if (brand in aeginNames) return "Aegin_$suffix"
+            if (brand in reveilaNames) return "Reveila_$suffix"
         }
         return null
     }
@@ -1864,9 +1878,10 @@ internal class DebugWavInjector private constructor(private val raf: RandomAcces
                             break
                         }
                     }
+                    val injectedBytes = f.length()
                     raf.seek(dataStart.toLong())
                     f.delete() // consumed once: the open handle keeps reading, the file never replays
-                    Log.i(TAG, "Debug WAV injection active: ${f.length()} bytes (data@$dataStart)")
+                    Log.i(TAG, "Debug WAV injection active: $injectedBytes bytes (data@$dataStart)")
                     DebugWavInjector(raf, f)
                 }.getOrNull()
             }

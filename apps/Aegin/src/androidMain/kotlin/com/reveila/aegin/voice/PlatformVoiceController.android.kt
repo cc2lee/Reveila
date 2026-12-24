@@ -111,8 +111,6 @@ actual object PlatformVoiceController {
 
     /** Session-long continuous capture engine (lazily created). */
     private var continuousCapture: ContinuousVoiceCapture? = null
-    /** Audio captured by the wake-word barge-in monitor just before it fired: (samples, elapsedRealtime). */
-    @Volatile private var bargeInHandoff: Pair<FloatArray, Long>? = null
 
     @Volatile private var neuralVadOn = false
     @Volatile private var activeVoiceLanguage: VoiceLanguage = VoiceLanguage.ENGLISH
@@ -146,11 +144,6 @@ actual object PlatformVoiceController {
         continuousCapture ?: ContinuousVoiceCapture(
             ctx = ctx,
             uiHandler = uiHandler,
-            handoffProvider = {
-                val h = bargeInHandoff
-                bargeInHandoff = null
-                if (h != null && android.os.SystemClock.elapsedRealtime() - h.second <= 1_500L) h.first else null
-            },
             neuralVadEnabled = { neuralVadOn },
             voiceCommMode = { voiceCommModeActive },
             softwareAecEnabled = { useSoftwareAec(ctx) },
@@ -257,6 +250,21 @@ actual object PlatformVoiceController {
                     .setTransferMode(android.media.AudioTrack.MODE_STREAM)
                     .build()
                 try {
+                    // Normalize in the context of the phone's volume: the cue already follows the Media stream
+                    // like the TTS voice (USAGE_MEDIA) and is loudness-normalized to a gentle speech-relative
+                    // level (see VoiceCueSynthesizer); trim it slightly when the phone is loud so the chime
+                    // never jumps out above Aegis's voice at any slider position.
+                    val am = appCtx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val mediaFraction = am?.let { manager ->
+                        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                        if (max > 0) manager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max else 0.5f
+                    }?.coerceIn(0f, 1f) ?: 0.5f
+                    val cueGain = (1f - 0.25f * mediaFraction).coerceIn(0.70f, 1f)
+                    runCatching { track.setVolume(cueGain) }
+                    Log.d(
+                        "AeginVoice",
+                        "Voice cue $cue playing (${pcm.size * 1000 / sampleRate} ms, gain=${"%.2f".format(cueGain)}, mediaVol=${"%.2f".format(mediaFraction)})"
+                    )
                     track.play()
                     var off = 0
                     while (off < pcm.size) {
@@ -1037,9 +1045,10 @@ actual object PlatformVoiceController {
     @Volatile private var echoCanceller: SpeexEchoCanceller? = null
 
     /**
-     * Full-duplex software AEC3 is only needed on Bluetooth/car audio (when headset wake-word barge-in is active
-     * and Bluetooth speaker/car audio may echo). Wired headsets have zero echo, and built-in loudspeaker uses the
-     * explicit "Speak" button to interrupt so Android's native TextToSpeech plays at full clarity with zero overhead.
+     * Full-duplex software AEC3 is only needed on Bluetooth/car audio (when Bluetooth speaker/car audio may echo).
+     * Wired headsets have zero echo, and the built-in loudspeaker relies on platform VOICE_RECOGNITION echo
+     * suppression + OWW Duck-to-Listen + the spoken-brand self-trigger guard, keeping native TTS clarity and
+     * zero extra CPU while wake commands still work on loudspeaker.
      */
     private fun useSoftwareAec(ctx: Context): Boolean =
         USE_SOFTWARE_AEC && handsFreeSessionActive && isBluetoothAudioOutput(ctx)
@@ -1376,7 +1385,11 @@ actual object PlatformVoiceController {
                 enterVoiceCommMode(ctx, am)
                 syncCallModeListener(am)
             } else {
-                stopBargeInMonitor()
+                // NOTE: do NOT call stopBargeInMonitor() here. This block is posted asynchronously, so it
+                // would run AFTER the controller has armed the paused-state command monitor (armed right
+                // after setHandsFreeActive(false) for "Reveila/Aegin/Aegis Resume") and kill it. The monitor
+                // is already stopped synchronously by releaseSoftwareAec() above and by the controller's
+                // explicit stopBargeInMonitor()/cancelListening() calls before arming.
                 exitVoiceCommMode(am)
                 voiceCommModeDisabledForSession = false
                 pendingTransientFocusLossRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -1530,15 +1543,16 @@ actual object PlatformVoiceController {
                     isHeadset = isHeadsetAudioOutput(ctx),
                     isTtsOutputActive = { ttsAudioOutputActive.get() },
                     onDetected = { keyword ->
-                        stopSpeaking()
+                        // TTS is stopped by the controller only when it actually executes Listen/Stop,
+                        // so a rejected/no-op command never cuts Aegis off mid-sentence.
                         onWakeWordDetected(keyword)
                         onBargeInDetected()
                     },
                     onRmsLevel = onRmsLevel,
                     isSelfTrigger = { keyword ->
-                        // Narrow self-trigger guard: suppress if the specific spotted wake-word family is in
+                        // Narrow self-trigger guard: suppress if the spotted command's brand family is in
                         // the currently playing sentence OR the immediately preceding sentence within 2.5 s
-                        // (Sherpa KWS / OS-STT can emit 0.5-1.5 s after a sentence boundary).
+                        // (Sherpa KWS can emit 0.5-1.5 s after a sentence boundary).
                         if (!ttsAudioOutputActive.get() || isWiredHeadsetOutput(ctx)) {
                             false
                         } else {
@@ -1546,13 +1560,6 @@ actual object PlatformVoiceController {
                             val spokenWindow = (if (includePrev) "$previousSpokenText $currentlySpokenText" else currentlySpokenText).lowercase()
                             val kw = keyword.lowercase()
                             when {
-                                // Explicit barge-in command phrases ("Aegis listen", "Aegis stop") are never self-triggers
-                                // unless Aegis literally spoke the exact command phrase itself.
-                                kw.endsWith("_stop") || kw.endsWith("_listen") -> {
-                                    val phrase = kw.replace('_', ' ')
-                                    spokenWindow.contains(phrase) ||
-                                        spokenWindow.contains(phrase.replace("aegis", "ayjis"))
-                                }
                                 kw.contains("aegis") ->
                                     spokenWindow.contains("aegis") || spokenWindow.contains("ayjis") ||
                                         spokenWindow.contains("ee-jis") || spokenWindow.contains("ay-jis") ||
@@ -1623,6 +1630,7 @@ actual object PlatformVoiceController {
             var aec: AcousticEchoCanceler? = null
             var ns: NoiseSuppressor? = null
             var kwsStream: com.k2fsa.sherpa.onnx.OnlineStream? = null
+            var sensitiveStream: com.k2fsa.sherpa.onnx.OnlineStream? = null
             var injector: DebugWavInjector? = null
             var triggered = false
             var matchedKeyword = ""
@@ -1702,6 +1710,15 @@ actual object PlatformVoiceController {
                 val rawFrame = ShortArray(shortBuf.size)
                 val refFrame = ShortArray(shortBuf.size)
                 var rawLevelSum = 0.0
+                // KWS front-end conditioning for the wake-word monitor (parity with the persistent-stream
+                // barge-in path): 120 Hz HPF, adaptive spectral noise suppression and smooth AGC, plus the
+                // extra-sensitive keyword profile while TTS is silent (paused / resumed listening in a loud car).
+                val kwsNoise = KwsNoiseSuppressor()
+                var kwsHpfPrevIn = 0f
+                var kwsHpfPrevOut = 0f
+                val kwsHpfAlpha = 0.954f
+                var kwsAgcGain = 1f
+                var useSensitiveStream = false
                 val detector = if (!requireWakeWord) {
                     BargeInDetector(
                         isHeadsetMode = isHeadset,
@@ -1712,11 +1729,10 @@ actual object PlatformVoiceController {
                         requiredSustainedSpeechMs = if (isHeadset) 140L else 160L
                     )
                 } else null
-                // Last ~1.5 s of audio, handed to the continuous listener as pre-roll when the wake word fires,
-                // so "Aegin, what's ..." spoken over TTS keeps every syllable after the wake word.
-                val handoffFrames = ArrayDeque<FloatArray>()
-                var handoffSamples = 0
-                bargeInHandoff = null
+                // NOTE: no pre-roll audio is handed to the continuous listener from this monitor. KWS matches
+                // complete command phrases ("<Brand> Listen/Stop/Resume") and fires at the END of the phrase, so
+                // buffered audio here is the command itself (plus preceding TTS echo) — feeding it to the piped
+                // OS STT made the wake command come back as the user's prompt (e.g. "Reveila Listen" → "Kayla Lisa").
                 injector = if (requireWakeWord) DebugWavInjector.openIfPresent(ctx, "voice_inject_bargein.wav") else null
                 var levelPeak = 0f
                 var levelSum = 0.0
@@ -1775,12 +1791,46 @@ actual object PlatformVoiceController {
                             }
                         }
                         if (requireWakeWord && kwsStream != null && floats != null) {
-                            handoffFrames.addLast(floats)
-                            handoffSamples += floats.size
-                            while (handoffSamples - (handoffFrames.firstOrNull()?.size ?: 0) >= sampleRate * 3 / 2) {
-                                handoffSamples -= handoffFrames.removeFirst().size
+                            // 120 Hz HPF removes speaker-body bass / road rumble without touching speech formants.
+                            val hpf = FloatArray(read)
+                            for (i in 0 until read) {
+                                val x = floats[i]
+                                val y = kwsHpfAlpha * (kwsHpfPrevOut + x - kwsHpfPrevIn)
+                                kwsHpfPrevIn = x
+                                kwsHpfPrevOut = y
+                                hpf[i] = y
                             }
-                            val spotted = SherpaWakeWordSpotter.feedSamples(kwsStream, floats, sampleRate)
+                            // Adaptive spectral noise suppression (car cabin / street noise, residual echo).
+                            val denoised = kwsNoise.process(hpf)
+                            var denSq = 0.0
+                            for (i in 0 until read) denSq += (denoised[i] * denoised[i]).toDouble()
+                            val denRms = sqrt(denSq / read).toFloat()
+                            val ttsNow = ttsAudioOutputActive.get()
+                            // Smooth AGC lifts quiet / distant speech toward the spotter's sweet spot (0.12 RMS).
+                            val maxBoost = if (!ttsNow) 4.0f else 2.5f
+                            val targetGain = if (denRms in 0.006f..0.110f) (0.12f / denRms).coerceIn(1.0f, maxBoost) else 1.0f
+                            val agcAlpha = if (targetGain < kwsAgcGain) 0.30f else 0.14f
+                            kwsAgcGain = kwsAgcGain * (1f - agcAlpha) + targetGain * agcAlpha
+                            val kwsFrame = if (kwsAgcGain > 1.03f) {
+                                FloatArray(read) { i ->
+                                    val g = denoised[i] * kwsAgcGain
+                                    (g / (1f + 0.28f * kotlin.math.abs(g))).coerceIn(-0.95f, 0.95f)
+                                }
+                            } else denoised
+                            // While TTS is silent (paused / resumed listening) use the extra-sensitive keyword
+                            // profile; keep the conservative profile while Aegin is talking on the loudspeaker.
+                            val wantSensitive = !ttsNow
+                            if (wantSensitive != useSensitiveStream) {
+                                useSensitiveStream = wantSensitive
+                                if (useSensitiveStream) {
+                                    if (sensitiveStream == null) sensitiveStream = SherpaWakeWordSpotter.createSensitiveBargeStream(ctx)
+                                    else SherpaWakeWordSpotter.resetStream(sensitiveStream)
+                                } else {
+                                    SherpaWakeWordSpotter.resetStream(kwsStream)
+                                }
+                            }
+                            val activeKwsStream = if (useSensitiveStream) (sensitiveStream ?: kwsStream) else kwsStream
+                            val spotted = SherpaWakeWordSpotter.feedSamples(activeKwsStream, kwsFrame, sampleRate)
                             val selfTrigger = spotted != null && !isHeadset && ttsAudioOutputActive.get() && run {
                                 // Loudspeaker hardening: ignore matches while the sentence being spoken now (or the one
                                 // just before it) contains Aegin's own name. (Look-alike English words such as "agent"
@@ -1794,15 +1844,7 @@ actual object PlatformVoiceController {
                                 matchedKeyword = spotted
                                 triggered = true
                                 bargeInActive.set(false)
-                                val handoff = FloatArray(handoffSamples)
-                                var off = 0
-                                for (chunk in handoffFrames) {
-                                    chunk.copyInto(handoff, off)
-                                    off += chunk.size
-                                }
-                                bargeInHandoff = handoff to android.os.SystemClock.elapsedRealtime()
                                 Log.i("AeginVoice", "KWS barge-in triggered: keyword=$spotted")
-                                stopSpeaking()
                                 break
                             }
                         } else if (detector != null) {
@@ -1815,8 +1857,6 @@ actual object PlatformVoiceController {
                                     "AeginVoice",
                                     "Voice barge-in triggered: rms=${"%.3f".format(rms)} threshold=${"%.3f".format(detector.lastEffectiveThreshold)} echoPeak=${"%.3f".format(detector.currentEchoPeak)} headset=$isHeadset ttsPlaying=$ttsPlaying"
                                 )
-                                // Immediately mute TTS before releasing AudioRecord to cut latency
-                                stopSpeaking()
                                 break
                             }
                         }
@@ -1831,6 +1871,7 @@ actual object PlatformVoiceController {
                     activeBargeInRecord = null
                 }
                 SherpaWakeWordSpotter.releaseStream(kwsStream)
+                SherpaWakeWordSpotter.releaseStream(sensitiveStream)
                 injector?.let { if (triggered) DebugWavInjector.handOff(it) else it.close() }
                 runCatching { aec?.release() }
                 runCatching { ns?.release() }
@@ -1952,125 +1993,5 @@ actual object PlatformVoiceController {
 
     private fun sanitizeForSpeech(raw: String): String {
         return SpeechTextSanitizer.sanitize(raw, activeVoiceLanguage)
-    }
-
-    actual fun warmUpPersonalWakeWords() {
-        val ctx = appCtx ?: return
-        thread(name = "aegin-kws-personal-load", isDaemon = true) {
-            SherpaWakeWordSpotter.warmUpPersonalProfile(ctx)
-        }
-    }
-
-    actual fun resetPersonalWakeWords() {
-        val ctx = appCtx
-        if (ctx != null) SherpaWakeWordSpotter.clearPersonalProfile(ctx)
-        else com.reveila.voice.PersonalWakeWordAdapter.clearAll()
-    }
-
-    @SuppressLint("MissingPermission")
-    actual fun trainWakeWordPronunciation(
-        targetLabel: String,
-        onProgress: (String) -> Unit,
-        onDone: (com.reveila.voice.WakeAdaptationOutcome) -> Unit
-    ) {
-        val ctx = appCtx ?: run {
-            onDone(com.reveila.voice.WakeAdaptationOutcome(false, false, "", "", "Android audio context unavailable.", 0))
-            return
-        }
-        val hasPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!hasPerm) {
-            requestPermissionFn?.invoke()
-            onDone(
-                com.reveila.voice.WakeAdaptationOutcome(
-                    false, false, "", "",
-                    "Microphone permission is required — grant permission and tap Train again.",
-                    com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
-                )
-            )
-            return
-        }
-        val wasRunning = continuousCapture?.isRunning == true
-        if (wasRunning) continuousCapture?.pauseListening()
-        stopBargeInMonitor(waitForRelease = true)
-        stopSpeaking()
-        thread(name = "aegin-kws-enroll", isDaemon = true) {
-            val sampleRate = 16_000
-            val totalSamples = (sampleRate * 2.4f).toInt()
-            val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                .coerceAtLeast(4096)
-            var rec: AudioRecord? = null
-            try {
-                for (src in intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)) {
-                    val c = AudioRecord(src, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
-                    if (c.state == AudioRecord.STATE_INITIALIZED) {
-                        rec = c
-                        break
-                    }
-                    runCatching { c.release() }
-                }
-                val activeRec = rec ?: run {
-                    uiHandler.post {
-                        onDone(
-                            com.reveila.voice.WakeAdaptationOutcome(
-                                false, false, "", "",
-                                "Could not open microphone for voice training.",
-                                com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
-                            )
-                        )
-                    }
-                    return@thread
-                }
-                uiHandler.post { onProgress("Listening… say \"${targetLabel.replace('_', ' ')}\" naturally") }
-                activeRec.startRecording()
-                val shortBuf = ShortArray(640)
-                val floats = FloatArray(totalSamples)
-                var written = 0
-                var peak = 0f
-                while (written < totalSamples) {
-                    val toRead = minOf(shortBuf.size, totalSamples - written)
-                    val n = activeRec.read(shortBuf, 0, toRead)
-                    if (n <= 0) break
-                    for (i in 0 until n) {
-                        val v = shortBuf[i] / 32768f
-                        floats[written + i] = v
-                        val a = kotlin.math.abs(v)
-                        if (a > peak) peak = a
-                    }
-                    written += n
-                }
-                runCatching { activeRec.stop() }
-                runCatching { activeRec.release() }
-                rec = null
-                if (peak < 0.008f || written < sampleRate / 2) {
-                    uiHandler.post {
-                        onDone(
-                            com.reveila.voice.WakeAdaptationOutcome(
-                                false, false, "", "",
-                                "No speech detected — speak closer to the mic and try again.",
-                                com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
-                            )
-                        )
-                    }
-                    return@thread
-                }
-                uiHandler.post { onProgress("Learning your pronunciation on-device…") }
-                val outcome = SherpaWakeWordSpotter.enrollWakeWordAudio(ctx, floats.copyOf(written), targetLabel)
-                uiHandler.post { onDone(outcome) }
-            } catch (t: Throwable) {
-                Log.w("AeginVoice", "Wake-word training failed", t)
-                uiHandler.post {
-                    onDone(
-                        com.reveila.voice.WakeAdaptationOutcome(
-                            false, false, "", "",
-                            "Voice training failed: ${t.message}",
-                            com.reveila.voice.PersonalWakeWordAdapter.learnedCount()
-                        )
-                    )
-                }
-            } finally {
-                runCatching { rec?.stop() }
-                runCatching { rec?.release() }
-            }
-        }
     }
 }

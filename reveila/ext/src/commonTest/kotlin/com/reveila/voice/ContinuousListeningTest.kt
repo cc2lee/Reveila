@@ -85,6 +85,26 @@ class ContinuousListeningTest {
         assertEquals("What's the weather for tonight", resolveWakeConfirmedPrompt("hi Hagen what's the weather for tonight"))
         assertEquals("What's the weather", resolveWakeConfirmedPrompt("hey what's the weather"))
     }
+
+    @Test
+    fun wakeConfirmedPromptDropsMisheardListenCommandButKeepsRealRequests() {
+        // The wake command itself caught by the piped OS STT ("Reveila Listen" → "ravela Lisa" / "Kayla Lisa")
+        // must never be submitted as the user's prompt.
+        assertEquals("", resolveWakeConfirmedPrompt("ravela Lisa"))
+        assertEquals("", resolveWakeConfirmedPrompt("Kayla Lisa"))
+        assertEquals("", resolveWakeConfirmedPrompt("reveila listen"))
+        assertEquals("", resolveWakeConfirmedPrompt("Aegin listen"))
+        assertEquals("", resolveWakeConfirmedPrompt("agent stop"))
+        assertEquals("", resolveWakeConfirmedPrompt("kayla resume"))
+        // Stacked remnant + real request: drop the remnant, keep the request.
+        assertEquals(
+            "What is the tallest mountain on Earth",
+            resolveWakeConfirmedPrompt("ravela Lisa what is the tallest mountain on Earth")
+        )
+        // Genuine two-word requests starting with a common utterance starter are kept.
+        assertEquals("Call Lisa", resolveWakeConfirmedPrompt("Call Lisa"))
+        assertEquals("Tell Lisa", resolveWakeConfirmedPrompt("Tell Lisa"))
+    }
     @Test
     fun neuralVoicingDrivesSegmentationRegardlessOfLoudness() {
         val ep = UtteranceEndpointer()

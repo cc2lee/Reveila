@@ -330,21 +330,21 @@ val EnglishStrings = AeginStrings(
     voiceLangMandarin = "中文 (普通话)",
     voiceLangAuto = "Auto Bilingual",
     voiceLanguageHint = "TTS automatically switches between Mandarin and English per sentence when reading bilingual replies.",
-    helpVoiceTitle = "Voice Chat, Read-Aloud & Wake Words",
-    helpVoiceIntro = "Aegin is the app (powered by Reveila), and Aegis is your AI avatar. Tap the Mic button in the composer to start or end voice chat inline — you can attach files via + and edit spoken text before sending, or toggle Chimes in the header.",
+    helpVoiceTitle = "Voice Chat & Wake Commands",
+    helpVoiceIntro = "Tap the Mic button in the composer to start or end voice chat. Spoken text appears in the composer — edit it or attach files before sending.",
     helpVoiceAudioModes = "Audio Modes:\n" +
-        "• Loudspeaker: open-mic listening starts immediately; use Speak or Pause / Resume in the toolbar anytime.\n" +
-        "• Bluetooth Headset & Car Audio: wake words enable automatically alongside Speak and Pause / Resume buttons, so you have both hands-free voice and one-tap controls in noisy environments.",
-    helpVoiceWakeWords = "Wake Words:\n" +
-        "• Hey Aegis / Aegis listen / Aegis stop — AY-jis (/ˈeɪ.dʒɪs/, also accepts EE-jis & Agents).\n" +
-        "• Reveila (highest catch rate) — reh-VAY-la (also accepts Revela / Ravela).\n" +
-        "• Aegin — AY-jin (/ˈeɪ.dʒɪn/, also accepts Aiden / Aidan / Ayden / Aydan / Aden).",
-    helpVoiceControls = "Controls & Read-Aloud:\n" +
-        "• Pause / Resume: single toggle button that pauses Aegis mid-reading (resuming right where it left off), pauses wake-word standby, or pauses dictation while keeping your text to edit.\n" +
-        "• Speak: bypasses wake-word standby or interrupts reading/thinking to ask something new immediately.\n" +
-        "• Clear / Send: Clear discards spoken draft text to start over; Send submits immediately without waiting for silence.\n" +
-        "• Message Listen: tap Listen on any reply bubble for Pause / Resume + Stop read-aloud.\n" +
-        "• Incoming Calls: phone & VoIP calls automatically pause both voice chat and message read-aloud — tap Resume afterward to continue where Aegis left off.",
+        "• Works on loudspeaker, wired headset, Bluetooth and car audio.\n" +
+        "• In standby, Aegis listens only for the wake commands below — side conversations are ignored.",
+    helpVoiceWakeWords = "Wake Commands (start with Reveila, Aegin or Aegis):\n" +
+        "• \"… Listen\" — stop reading and start listening (also wakes Aegis from standby).\n" +
+        "• \"… Stop\" — pause voice chat.\n" +
+        "• \"… Resume\" — continue from where it paused.",
+    helpVoiceControls = "Buttons:\n" +
+        "• Pause / Resume — pause or resume reading or listening.\n" +
+        "• Speak — interrupt and talk right away.\n" +
+        "• Clear / Send — discard or send your spoken text.\n" +
+        "• Listen (on replies) — read a reply aloud with Pause / Resume / Stop.\n" +
+        "• Calls — incoming calls pause voice chat and read-aloud; tap Resume afterward.",
     helpSupportTitle = "Contact Support",
     helpSupportSubtitle = "Need assistance or have feedback? Contact our support team:",
     helpAttachLogsLabel = "Attach sanitized diagnostic logs",
@@ -481,21 +481,21 @@ val SimplifiedChineseStrings = AeginStrings(
     voiceLangMandarin = "中文 (普通话)",
     voiceLangAuto = "中英双语自动",
     voiceLanguageHint = "朗读中英双语回复时，系统会按句子自动切换普通话与英语发音。",
-    helpVoiceTitle = "语音聊天、朗读与唤醒词",
-    helpVoiceIntro = "Aegin 是应用名称（由 Reveila 驱动），Aegis 是您的 AI 助手。点击输入框中的麦克风按钮即可在当前输入框内开启或结束语音聊天——您依然可以通过 + 附加文件、在发送前编辑语音转写文字，或在顶部切换提示音开关。",
+    helpVoiceTitle = "语音聊天与语音命令",
+    helpVoiceIntro = "点击输入框中的麦克风按钮即可开始或结束语音聊天。语音转写的文字会显示在输入框中，可编辑或附加文件后再发送。",
     helpVoiceAudioModes = "音频模式：\n" +
-        "• 扬声器模式：直接开启自由对话，随时点击工具栏的「说话」或「暂停 / 继续」。\n" +
-        "• 蓝牙耳机与车载音频：自动启用唤醒词检测，同时保留「说话」与「暂停 / 继续」按钮，嘈杂环境下也能一键操作。",
-    helpVoiceWakeWords = "唤醒词：\n" +
-        "• Hey Aegis / Aegis listen / Aegis stop — 读作 AY-jis（也支持 EE-jis、Agents、你好 艾吉斯）。\n" +
-        "• Reveila（识别率最高）— 读作 reh-VAY-la（也支持 Revela / Ravela / 瑞维拉）。\n" +
-        "• Aegin — 读作 AY-jin（也支持 Aiden / Aidan / Ayden / Aydan / Aden）。",
-    helpVoiceControls = "按钮与朗读控制：\n" +
-        "• 暂停 / 继续：单按钮状态切换——朗读时暂停并记住当前句子（点击「继续」无缝接着读）；待机或说话时暂停并保留已识别文字供编辑。\n" +
-        "• 说话：在等待唤醒词、朗读中或思考中一键跳过唤醒词直接开口提问。\n" +
-        "• 清空 / 发送：「清空」丢弃当前语音草稿重新开始；「发送」立即提交无需等待静音倒计时。\n" +
-        "• 单条消息朗读：点击任意回复底部的「朗读」，同样支持「暂停 / 继续」与「停止」。\n" +
-        "• 来电中断保护：普通电话或网络通话来电时会自动暂停语音聊天与消息朗读，挂断后点击「继续」即可接着听。",
+        "• 支持扬声器、有线耳机、蓝牙耳机与车载音频。\n" +
+        "• 待机时只监听以下语音命令，闲聊会被忽略。",
+    helpVoiceWakeWords = "语音命令（以 Reveila、Aegin 或 Aegis 开头）：\n" +
+        "• 「… Listen」— 停止朗读并开始聆听（待机时用于唤醒）。\n" +
+        "• 「… Stop」— 暂停语音聊天。\n" +
+        "• 「… Resume」— 从暂停处继续。",
+    helpVoiceControls = "按钮说明：\n" +
+        "• 暂停 / 继续 — 暂停或恢复朗读、聆听。\n" +
+        "• 说话 — 立即打断并开口。\n" +
+        "• 清空 / 发送 — 丢弃或发送语音文字。\n" +
+        "• 朗读（回复气泡）— 朗读回复，支持暂停 / 继续 / 停止。\n" +
+        "• 来电 — 来电时自动暂停语音聊天与朗读，挂断后点击「继续」。",
     helpSupportTitle = "联系支持",
     helpSupportSubtitle = "需要协助或有反馈建议？请联系我们的支持团队：",
     helpAttachLogsLabel = "附带脱敏诊断日志",

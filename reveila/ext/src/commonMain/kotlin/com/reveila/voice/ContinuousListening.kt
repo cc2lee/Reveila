@@ -195,7 +195,14 @@ class UtteranceEndpointer(
 }
 
 private val WAKE_GREETINGS = setOf("hey", "hi", "ok", "okay", "hello", "yo", "listen")
-private val POST_WAKE_COMMAND_WORDS = setOf("listen", "stop")
+private val POST_WAKE_COMMAND_WORDS = setOf("listen", "stop", "resume")
+
+/** How the OS recognizer tends to render the command word when it hears the wake command itself. */
+private val WAKE_COMMAND_WORD_VARIANTS = setOf(
+    "listen", "listening", "listens", "listener", "listened", "lisa", "lisen", "lisin", "listenin",
+    "stop", "stops", "stopped",
+    "resume", "resumes", "resumed", "resuming"
+)
 
 private fun stripLeadingWakeCommand(text: String): String {
     val trimmed = text.trim()
@@ -242,7 +249,18 @@ fun resolveWakeConfirmedPrompt(transcript: String): String {
         }
     }
     when (val m = matchHandsFreeWakeWord(cleaned)) {
-        is WakeWordMatch.MatchedWithPrompt -> return stripLeadingWakeCommand(m.strippedPrompt)
+        is WakeWordMatch.MatchedWithPrompt -> {
+            val prompt = stripLeadingWakeCommand(m.strippedPrompt).trim()
+            val parts = prompt.split(Regex("\\s+"))
+            val head = parts.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+            if (head in WAKE_COMMAND_WORD_VARIANTS) {
+                // "<Brand> Listen" heard as "<brand> Lisa" / "<brand> listen": the wake command itself, not a
+                // request. Drop it (and keep anything genuinely said after it).
+                val rest = parts.drop(1).joinToString(" ").trimStart(',', '.', '!', '?', ':', ';', '-', ' ')
+                return if (rest.isBlank()) "" else rest.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
+            return prompt
+        }
         WakeWordMatch.WakeWordOnly -> return ""
         WakeWordMatch.NoMatch -> {}
     }
@@ -274,11 +292,19 @@ fun resolveWakeConfirmedPrompt(transcript: String): String {
         return ""
     }
     val first = words.first().lowercase().trim(',', '.', '!', '?', ':', ';', '-')
+    if (words.size == 2 && first !in COMMON_UTTERANCE_STARTERS &&
+        words[1].lowercase().trim(',', '.', '!', '?', ':', ';', '-') in WAKE_COMMAND_WORD_VARIANTS
+    ) {
+        // "ravela Lisa", "Kayla Lisa", "agent stop": the wake command itself (mangled brand + Listen/Stop/Resume)
+        // picked up by the recognizer — not a request, so never submit it as the prompt.
+        return ""
+    }
     val looksLikeMisheardWakeWord = words.size >= 3 &&
         first.length in 3..8 &&
         first.all { it.isLetter() } &&
         first !in COMMON_UTTERANCE_STARTERS
     if (!looksLikeMisheardWakeWord) return cleaned
     val rest = words.drop(1).joinToString(" ").trimStart(',', '.', ':', ';', '-', ' ')
-    return rest.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    // Recurse so stacked mishearings ("ravela Lisa what's the weather") lose every leading remnant.
+    return resolveWakeConfirmedPrompt(rest).replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,7 +39,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,15 +57,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
@@ -154,8 +146,8 @@ import com.reveila.voice.VoicePlatform
 /**
  * Integrated voice status header displayed at the top inside [HomeFloatingComposerBar] while voice chat
  * is active. Uses a single alternating status string (no fake stepper buttons), reserves "Speaking…" for
- * user speech, uses "Aegis is reading…" for TTS output, hides the Wake toggle (auto-detected by headset),
- * and hosts the "Auto Send: On/Off" (auto-send vs. manual review/edit) and "Chimes: On/Off" toggles.
+ * user speech, uses "Aegis is reading…" for TTS output (wake commands are enabled by default in every
+ * audio mode), and hosts the "Auto Send: On/Off" (auto-send vs. manual review/edit) and "Chimes: On/Off" toggles.
  */
 @Composable
 internal fun HandsFreeComposerHeader(
@@ -544,170 +536,5 @@ private fun HandsFreeSilenceProgressBar(
             fontSize = 9.sp,
             fontWeight = if (progress >= 0.2f) FontWeight.Bold else FontWeight.Normal
         )
-    }
-}
-
-/**
- * Interactive on-device wake-word accent trainer (100% offline). Lets any speaker — especially non-native
- * English speakers — record 2.4s samples so Sherpa Zipformer extracts their exact BPE token sequence
- * and adds it to the active keyword spotter + STT wake-word aliases.
- */
-@Composable
-internal fun AdaptiveWakeWordTrainerSection(theme: AeginColors) {
-    val learnedVariants by com.reveila.voice.PersonalWakeWordAdapter.variantsFlow.collectAsState()
-    var selectedTarget by remember { mutableStateOf("Hey_Aegis") }
-    var isTraining by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf("") }
-    var statusSuccess by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        com.reveila.aegin.voice.PlatformVoiceController.warmUpPersonalWakeWords()
-    }
-
-    val targets = listOf("Hey_Aegis" to "Hey Aegis", "Reveila" to "Reveila", "Aegin" to "Aegin")
-    val kwsSupported = com.reveila.aegin.voice.PlatformVoiceController.isWakeWordKwsAvailable
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(theme.cardAlt.copy(alpha = 0.65f))
-            .border(1.dp, theme.cyan.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Adaptive Accent Learning",
-                color = theme.text,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = if (learnedVariants.isEmpty()) "Auto-Learning On" else "${learnedVariants.size} learned",
-                color = theme.cyan,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        Text(
-            text = "Aegis adapts automatically to your voice on-device. To teach your accent or tone right away, pick a wake word and tap Train (speak naturally for 2 seconds):",
-            color = theme.subText,
-            fontSize = 11.sp,
-            lineHeight = 16.sp
-        )
-        if (kwsSupported) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                targets.forEach { (id, label) ->
-                    val active = selectedTarget == id
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (active) theme.cyan.copy(alpha = 0.22f) else theme.card)
-                            .border(1.dp, if (active) theme.cyan else theme.glassBorder, CircleShape)
-                            .clickable(enabled = !isTraining) { selectedTarget = id }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) theme.cyan else theme.subText,
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (learnedVariants.isNotEmpty() && !isTraining) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(theme.danger.copy(alpha = 0.14f))
-                            .border(1.dp, theme.danger.copy(alpha = 0.45f), CircleShape)
-                            .clickable {
-                                com.reveila.aegin.voice.PlatformVoiceController.resetPersonalWakeWords()
-                                statusSuccess = true
-                                statusMessage = "Cleared personal wake-word patterns."
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "Reset",
-                            color = theme.danger,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (isTraining) theme.success.copy(alpha = 0.25f) else theme.primary.copy(alpha = 0.22f))
-                        .border(1.dp, if (isTraining) theme.success else theme.primary.copy(alpha = 0.65f), CircleShape)
-                        .clickable(enabled = !isTraining) {
-                            isTraining = true
-                            statusSuccess = true
-                            statusMessage = "Get ready… say \"${selectedTarget.replace('_', ' ')}\""
-                            com.reveila.aegin.voice.PlatformVoiceController.trainWakeWordPronunciation(
-                                targetLabel = selectedTarget,
-                                onProgress = { msg -> statusMessage = msg },
-                                onDone = { outcome ->
-                                    isTraining = false
-                                    statusSuccess = outcome.accepted
-                                    statusMessage = outcome.message
-                                }
-                            )
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (isTraining) "Listening…" else "Train My Voice (2.5s)",
-                        color = if (isTraining) theme.success else theme.primary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-            if (statusMessage.isNotBlank()) {
-                Text(
-                    text = statusMessage,
-                    color = if (isTraining) theme.cyan else if (statusSuccess) theme.success else theme.warning,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 15.sp
-                )
-            }
-            if (learnedVariants.isNotEmpty()) {
-                val preview = learnedVariants.take(6).joinToString(" • ") { v ->
-                    "\"${v.heardText.lowercase()}\" → ${v.label.replace('_', ' ')}"
-                }
-                val more = if (learnedVariants.size > 6) " (+${learnedVariants.size - 6} more)" else ""
-                Text(
-                    text = "Learned on-device: $preview$more",
-                    color = theme.subText,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp
-                )
-            }
-        } else {
-            Text(
-                text = "On-device wake-word training is available on Android and Windows Desktop.",
-                color = theme.subText,
-                fontSize = 11.sp
-            )
-        }
     }
 }

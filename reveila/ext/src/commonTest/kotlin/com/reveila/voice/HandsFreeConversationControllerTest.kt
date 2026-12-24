@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class HandsFreeConversationControllerTest {
@@ -87,14 +88,44 @@ class HandsFreeConversationControllerTest {
             playbackFocusLostCb = if (active) onAudioFocusLost else null
         }
 
+        class BargeMonitor(
+            val requireWakeWord: Boolean,
+            val onBargeInDetected: () -> Unit,
+            val onWakeWordDetected: (String) -> Unit,
+            val onRmsLevel: (Float) -> Unit
+        )
+
+        var bargeMonitor: BargeMonitor? = null
+        var bargeMonitorStarts = 0
+        var bargeMonitorStops = 0
+
         override fun startBargeInMonitor(
             requireWakeWord: Boolean,
             onBargeInDetected: () -> Unit,
             onWakeWordDetected: (String) -> Unit,
             onRmsLevel: (Float) -> Unit
-        ) {}
+        ) {
+            bargeMonitorStarts++
+            bargeMonitor = BargeMonitor(requireWakeWord, onBargeInDetected, onWakeWordDetected, onRmsLevel)
+        }
 
-        override fun stopBargeInMonitor() {}
+        override fun stopBargeInMonitor() {
+            bargeMonitorStops++
+            bargeMonitor = null
+        }
+
+        var headsetListener: ((Boolean) -> Unit)? = null
+
+        override fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) {
+            headsetListener = listener
+        }
+
+        /** Simulates the keyword spotter hitting [keyword] and the monitor reporting barge-in. */
+        fun spotCommand(keyword: String) {
+            val monitor = bargeMonitor ?: error("No barge-in / command monitor is armed")
+            monitor.onWakeWordDetected(keyword)
+            monitor.onBargeInDetected()
+        }
 
         fun completeCurrentUtterance() {
             val cb = pendingSpeakDone
@@ -614,6 +645,181 @@ class HandsFreeConversationControllerTest {
             listener.onUtterance("what is the weather today", wakeWordConfirmed = false)
             assertEquals(listOf("what is the weather today"), host.submittedPrompts)
             assertEquals(HandsFreePhase.THINKING, controller.state.value.phase)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun bargeInCommandsRouteListenStopAndResume() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = true,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope)
+        try {
+            controller.start()
+            controller.submitDraftPrompt("Tell me three facts.")
+            val reply = "First sentence is complete and clear. Second sentence explains the details. Third sentence wraps it all up."
+            controller.onTurnsChanged(
+                listOf(
+                    HandsFreeTurnSnapshot(
+                        turnId = "turn-1",
+                        status = HandsFreeTurnStatus.COMPLETED,
+                        rawPrompt = "Tell me three facts.",
+                        streamedText = reply
+                    )
+                )
+            )
+            assertEquals(HandsFreePhase.SPEAKING, controller.state.value.phase)
+            assertNotNull(platform.bargeMonitor, "command monitor must be armed while Aegis reads")
+            // Sentence 1 finishes -> sentence 2 is playing.
+            platform.completeCurrentUtterance()
+            assertTrue(platform.spokenSentences.last().startsWith("Second sentence"))
+
+            // A bare legacy wake word is no longer a wake word: reading continues untouched.
+            val spokenBeforeBare = platform.spokenSentences.size
+            platform.spotCommand("Hey_Aegis")
+            assertEquals(HandsFreePhase.SPEAKING, controller.state.value.phase)
+            assertEquals(spokenBeforeBare, platform.spokenSentences.size)
+
+            // "<Brand> Stop" pauses the voice chat (NOT ending it) and keeps the interrupted sentence.
+            platform.spotCommand("Reveila_Stop")
+            assertEquals(HandsFreePhase.PAUSED, controller.state.value.phase)
+            assertTrue(controller.state.value.isReadingPaused)
+            assertFalse(platform.handsFreeActive)
+            assertNotNull(platform.bargeMonitor, "paused command monitor must be armed for Resume")
+
+            // "<Brand> Resume" resumes from the interrupted sentence.
+            val spokenBeforeResume = platform.spokenSentences.size
+            platform.spotCommand("Aegin_Resume")
+            assertEquals(HandsFreePhase.SPEAKING, controller.state.value.phase)
+            assertFalse(controller.state.value.isReadingPaused)
+            assertTrue(platform.spokenSentences.size > spokenBeforeResume)
+            assertTrue(platform.spokenSentences.last().startsWith("Second sentence"))
+
+            // "<Brand> Listen" stops reading and activates listening.
+            platform.spotCommand("Aegis_Listen")
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            assertFalse(controller.state.value.isReadingPaused)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun standbyWakeCommandsRouteListenStopAndResume() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = true,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope)
+        try {
+            controller.start()
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            assertTrue(controller.state.value.wakeWordEnabled)
+            val listener = platform.continuousListener!!
+
+            // "…Listen" is the activation command in standby: arms wake-free listening for the request.
+            listener.onWakeWordDetected("Reveila_Listen")
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            assertTrue(controller.state.value.awaitingFollowUp)
+
+            // "…Stop" pauses the voice chat while listening.
+            listener.onWakeWordDetected("Aegin_Stop")
+            assertEquals(HandsFreePhase.PAUSED, controller.state.value.phase)
+            assertFalse(platform.handsFreeActive)
+            assertNotNull(platform.bargeMonitor, "paused command monitor must be armed for Resume")
+
+            // "…Resume" spoken while paused resumes listening.
+            platform.spotCommand("Aegis_Resume")
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            assertTrue(platform.handsFreeActive)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun wakeCommandsAreEnabledByDefaultOnLoudspeakerWithoutHeadset() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = false,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope)
+        try {
+            controller.start()
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            assertTrue(controller.state.value.wakeWordEnabled, "wake commands must be default without a headset")
+            assertTrue(controller.state.value.isWakeGated)
+            assertEquals(ContinuousListenMode.WAKE_WORD, platform.continuousModesStarted.first())
+
+            // Connecting / disconnecting a headset never toggles wake mode.
+            platform.headsetListener?.invoke(true)
+            assertTrue(controller.state.value.wakeWordEnabled)
+            platform.headsetListener?.invoke(false)
+            assertTrue(controller.state.value.wakeWordEnabled)
+
+            // The three commands route normally with no headset connected.
+            val listener = platform.continuousListener!!
+            listener.onWakeWordDetected("Reveila_Listen")
+            assertTrue(controller.state.value.awaitingFollowUp)
+
+            listener.onWakeWordDetected("Aegin_Stop")
+            assertEquals(HandsFreePhase.PAUSED, controller.state.value.phase)
+            assertFalse(platform.handsFreeActive)
+
+            platform.spotCommand("Aegis_Resume")
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            assertTrue(platform.handsFreeActive)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun pausedCommandMonitorIsArmedOnceAndOnlyReArmsAfterAHit() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = false,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope)
+        try {
+            controller.start()
+            val startsBefore = platform.bargeMonitorStarts
+
+            controller.pause("Paused")
+            assertEquals(HandsFreePhase.PAUSED, controller.state.value.phase)
+            // Pause arms the paused command monitor exactly once (no restart when the state observer and
+            // pause() both sync, which used to create a deaf gap that swallowed "Resume").
+            assertEquals(startsBefore + 1, platform.bargeMonitorStarts)
+            assertNotNull(platform.bargeMonitor)
+
+            // A no-op command while paused ("Stop" again) disarms the detector, so it must be re-armed once.
+            val startsWhilePaused = platform.bargeMonitorStarts
+            platform.spotCommand("Aegis_Stop")
+            assertEquals(HandsFreePhase.PAUSED, controller.state.value.phase)
+            assertEquals(startsWhilePaused + 1, platform.bargeMonitorStarts)
+
+            // "Resume" from the paused monitor resumes listening.
+            platform.spotCommand("Aegis_Resume")
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
         } finally {
             controller.dispose()
             scope.cancel()
