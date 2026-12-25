@@ -73,4 +73,10 @@ expect object PlatformVoiceController {
     fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?)
     fun playVoiceCue(cue: com.reveila.voice.VoiceCue)
     fun setVoiceLanguage(language: com.reveila.voice.VoiceLanguage)
+
+    /** Writes a voice diagnostics line (Android: rolling on-disk voice session log). */
+    fun logVoiceDiag(message: String)
+
+    /** Recovery for a stuck listening state (Android: reopen the mic with a fallback audio source). */
+    fun recoverListeningAudio()
 }

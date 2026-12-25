@@ -270,6 +270,7 @@ object SherpaWakeWordSpotter {
             val keyword = kws.getResult(stream).keyword.trim()
             if (keyword.isNotEmpty()) {
                 Log.i(TAG, "KWS spotted wake word: $keyword")
+                VoiceSessionLog.i(TAG, "KWS spotted wake word: $keyword")
                 kws.reset(stream)
                 keyword
             } else {

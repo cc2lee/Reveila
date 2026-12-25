@@ -120,6 +120,17 @@ class HandsFreeConversationControllerTest {
             headsetListener = listener
         }
 
+        @Volatile var recoverListeningCalls = 0
+        val diagMessages = mutableListOf<String>()
+
+        override fun logVoiceDiag(message: String) {
+            diagMessages.add(message)
+        }
+
+        override fun recoverListeningAudio() {
+            recoverListeningCalls++
+        }
+
         /** Simulates the keyword spotter hitting [keyword] and the monitor reporting barge-in. */
         fun spotCommand(keyword: String) {
             val monitor = bargeMonitor ?: error("No barge-in / command monitor is armed")
@@ -820,6 +831,86 @@ class HandsFreeConversationControllerTest {
             // "Resume" from the paused monitor resumes listening.
             platform.spotCommand("Aegis_Resume")
             assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun wakeFreeListeningRecoversWhenAudioGoesSilent() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = false,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope, listenWatchdogMs = 40L)
+        try {
+            controller.start()
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            // Wake-gated standby waits indefinitely: the watchdog must not fire there.
+            Thread.sleep(180)
+            assertEquals(0, platform.recoverListeningCalls)
+
+            // "Reveila Listen" arms wake-free listening ("Listening…") — now the watchdog is armed.
+            val listener = platform.continuousListener!!
+            listener.onWakeWordDetected("Reveila_Listen")
+            assertTrue(controller.state.value.awaitingFollowUp)
+            Thread.sleep(260)
+            assertTrue(platform.recoverListeningCalls >= 1, "watchdog must recover the audio path when listening goes silent")
+            assertTrue(platform.diagMessages.any { it.contains("listen watchdog") })
+            assertTrue(controller.state.value.spokenCaption.contains("Voice input restarted"))
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun listenWatchdogOnlyReopensMicWhenItLooksDeadOnFirstFire() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = false,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope, listenWatchdogMs = 40L)
+        try {
+            controller.start()
+            val listener = platform.continuousListener!!
+            listener.onWakeWordDetected("Reveila_Listen")
+            // Healthy quiet-room mic level (scaled x5): the silent watchdog only restarts the cycle, no mic rotation.
+            listener.onRmsLevel(0.01f)
+            Thread.sleep(120)
+            assertEquals(0, platform.recoverListeningCalls, "a healthy mic must not be rotated on the first silent watchdog fire")
+            assertTrue(controller.state.value.spokenCaption.contains("Voice input restarted"))
+            assertTrue(platform.diagMessages.any { it.contains("reopenMic=false") })
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun speechOnsetDisarmsTheListenWatchdog() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = true,
+            isHeadsetConnected = false,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope, listenWatchdogMs = 60L)
+        try {
+            controller.start()
+            val listener = platform.continuousListener!!
+            listener.onWakeWordDetected("Reveila_Listen")
+            listener.onSpeechStarted()
+            Thread.sleep(220)
+            assertEquals(0, platform.recoverListeningCalls, "speech onset must cancel the stuck-listening watchdog")
         } finally {
             controller.dispose()
             scope.cancel()

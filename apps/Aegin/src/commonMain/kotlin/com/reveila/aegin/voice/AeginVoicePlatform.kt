@@ -76,4 +76,6 @@ object AeginVoicePlatform : VoicePlatform {
 
     override fun playVoiceCue(cue: com.reveila.voice.VoiceCue) = PlatformVoiceController.playVoiceCue(cue)
     override fun setVoiceLanguage(language: com.reveila.voice.VoiceLanguage) = PlatformVoiceController.setVoiceLanguage(language)
+    override fun logVoiceDiag(message: String) = PlatformVoiceController.logVoiceDiag(message)
+    override fun recoverListeningAudio() = PlatformVoiceController.recoverListeningAudio()
 }

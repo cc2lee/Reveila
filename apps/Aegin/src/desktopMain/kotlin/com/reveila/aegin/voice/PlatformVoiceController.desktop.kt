@@ -347,4 +347,10 @@ actual object PlatformVoiceController {
         }
     }
 
+    actual fun logVoiceDiag(message: String) {
+        println("[AeginDiag] $message")
+    }
+
+    actual fun recoverListeningAudio() {}
+
 }

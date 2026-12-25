@@ -104,12 +104,21 @@ private const val CONTINUOUS_IDLE_CYCLE_MS = 8_000L
 /** After a wake-word-only utterance, how long to wait for the request before saying "Yes?". */
 private const val WAKE_ONLY_ACK_DELAY_MS = 1_200L
 
+/**
+ * If the wake-free listening state ("Listening…") sees neither speech onset nor any capture callback for
+ * this long, the audio path is considered stuck (e.g. a Bluetooth/car mic route delivering silence) and
+ * the controller recovers it: reopen the mic with a fallback source and restart the listening cycle.
+ * Wake-gated standby is exempt — it is supposed to wait indefinitely for the wake command.
+ */
+private const val LISTEN_STUCK_WATCHDOG_MS = 10_000L
+
 class HandsFreeConversationController(
     private val platform: VoicePlatform,
     private val host: HandsFreeHost,
     private val scope: CoroutineScope,
     private val followUpWindowMs: Long = 0L,
-    private val wakeWordPhrase: String = "Aegin"
+    private val wakeWordPhrase: String = "Aegin",
+    private val listenWatchdogMs: Long = LISTEN_STUCK_WATCHDOG_MS
 ) {
     private val _state = MutableStateFlow(HandsFreeUiState())
     val state: StateFlow<HandsFreeUiState> = _state.asStateFlow()
@@ -140,6 +149,9 @@ class HandsFreeConversationController(
     private var followUpDeadlineMs = 0L
     private var listeningStartedAtMs = 0L
     private var pendingTransitionJob: Job? = null
+    private var listenWatchdogJob: Job? = null
+    private var listenWatchdogSilentFires = 0
+    private var listenWatchdogPeakRms = 0f
     private var busyWarningJob: Job? = null
     private var lastBusyCueAtMs = 0L
     private var latestTurns: List<HandsFreeTurnSnapshot> = emptyList()
@@ -274,6 +286,8 @@ class HandsFreeConversationController(
      */
     fun pauseReading(reason: String = "Reading paused — tap Resume to continue") {
         if (phase != HandsFreePhase.SPEAKING) return
+        cancelListenWatchdog()
+        diag("pauseReading: $reason")
         val hasResumableSpeech = activeSpokenSentence != null ||
             pendingSpeechQueue.isNotEmpty() ||
             (awaitingTurnResponse && !turnCompleted)
@@ -517,6 +531,11 @@ class HandsFreeConversationController(
         clearBusySpeechWarning()
         // Wake commands are the default in every audio mode (loudspeaker, wired, Bluetooth) when KWS is available.
         val wakeCommandsEnabled = platform.isWakeWordKwsAvailable
+        listenWatchdogSilentFires = 0
+        diag(
+            "session start: wakeCommands=$wakeCommandsEnabled, headset=${platform.isHeadsetConnected}, " +
+                "neuralVad=${platform.isNeuralVadSupported}, whisper=${platform.isWhisperLocalAvailable}"
+        )
         update {
             it.copy(
                 phase = HandsFreePhase.LISTENING,
@@ -535,6 +554,9 @@ class HandsFreeConversationController(
     }
 
     fun stop() {
+        cancelListenWatchdog()
+        listenWatchdogSilentFires = 0
+        diag("stop session")
         cancelPendingTransition()
         clearBusySpeechWarning()
         resetSpeechQueue()
@@ -575,6 +597,8 @@ class HandsFreeConversationController(
     fun dispose() {
         pendingTransitionJob?.cancel()
         pendingTransitionJob = null
+        listenWatchdogJob?.cancel()
+        listenWatchdogJob = null
         busyWarningJob?.cancel()
         busyWarningJob = null
         resetSpeechQueue()
@@ -590,6 +614,8 @@ class HandsFreeConversationController(
 
     fun pause(reason: String) {
         if (phase == HandsFreePhase.INACTIVE) return
+        cancelListenWatchdog()
+        diag("pause: $reason")
         cancelPendingTransition()
         clearBusySpeechWarning()
         resetSpeechQueue()
@@ -623,6 +649,7 @@ class HandsFreeConversationController(
     /** Resume from [HandsFreePhase.PAUSED]. Continues reading aloud if paused mid-reply, or resumes listening. */
     fun resume() {
         if (phase != HandsFreePhase.PAUSED) return
+        diag("resume")
         setTimeouts(0)
         silenceTracker.reset()
         forceLocalWhisper = false
@@ -675,6 +702,8 @@ class HandsFreeConversationController(
         customCaption: String? = null
     ) {
         if (phase == HandsFreePhase.INACTIVE) return
+        cancelListenWatchdog()
+        diag("interruptAndListen (triggeredByWakeWord=$triggeredByWakeWord)")
         val wasPaused = phase == HandsFreePhase.PAUSED
         val shouldCancelTurn = activeTurnId != null ||
             awaitingTurnResponse ||
@@ -747,6 +776,47 @@ class HandsFreeConversationController(
         }
     }
 
+    /** Writes a line to the platform's voice diagnostics log (Android persists a rolling session log). */
+    private fun diag(message: String) {
+        runCatching { platform.logVoiceDiag(message) }
+    }
+
+    private fun cancelListenWatchdog() {
+        listenWatchdogJob?.cancel()
+        listenWatchdogJob = null
+    }
+
+    /**
+     * Watchdog for the wake-free "Listening…" state: if neither speech onset nor a capture callback arrives
+     * within [LISTEN_STUCK_WATCHDOG_MS], recover the audio path (platform reopens the mic with a fallback
+     * source, then the listening cycle restarts) and tell the user instead of hanging silently forever.
+     */
+    private fun armListenWatchdog() {
+        cancelListenWatchdog()
+        listenWatchdogPeakRms = 0f
+        val s = _state.value
+        if (s.phase != HandsFreePhase.LISTENING || s.isWakeGated) return
+        listenWatchdogJob = scope.launch {
+            delay(listenWatchdogMs)
+            listenWatchdogJob = null
+            val cur = _state.value
+            if (cur.phase == HandsFreePhase.LISTENING && !cur.isWakeGated && !cur.isCapturingSpeech) {
+                listenWatchdogSilentFires++
+                // Mic level is scaled ×5: a healthy quiet room peaks around 0.005-0.01; < 0.004 over the whole
+                // silent window means the capture is delivering (near) digital silence (dead/muted route).
+                val micLooksSilent = listenWatchdogPeakRms < 0.004f
+                diag(
+                    "listen watchdog: stuck in LISTENING (awaitingFollowUp=${cur.awaitingFollowUp}, " +
+                        "continuous=$continuousActive, wakeEnabled=${cur.wakeWordEnabled}, rms=${_rmsLevel.value}, " +
+                        "peakRms=$listenWatchdogPeakRms, fires=$listenWatchdogSilentFires, reopenMic=$micLooksSilent)"
+                )
+                if (micLooksSilent) platform.recoverListeningAudio()
+                setCaption("Voice input restarted — listening…")
+                restartListeningLater(350L, preserveCaption = true, clearTranscript = true)
+            }
+        }
+    }
+
     private fun scheduleResumeAfterSpeech() {
         if (wakeWordEnabled && followUpWindowMs > 0L) {
             setAwaitingFollowUp(true)
@@ -798,6 +868,8 @@ class HandsFreeConversationController(
         if (!continuousFailed && !forceLocalWhisper && platform.isContinuousListeningSupported(continuousMode)) {
             continuousActive = true
             platform.startContinuousListening(continuousMode, continuousListener)
+            diag("listening cycle started: continuous mode=$continuousMode (awaitingFollowUp=$awaitingFollowUp)")
+            armListenWatchdog()
             return
         }
         stopContinuous()
@@ -835,6 +907,8 @@ class HandsFreeConversationController(
                 }
             }
         )
+        diag("listening cycle started: classic mode=$captureMode (awaitingFollowUp=$awaitingFollowUp)")
+        armListenWatchdog()
     }
 
     private fun handleFinal(finalText: String) {
@@ -911,6 +985,9 @@ class HandsFreeConversationController(
      *   false when the user explicitly submitted the draft via Send.
      */
     private fun submitRecognizedPrompt(effectivePrompt: String, autoSubmit: Boolean = true) {
+        cancelListenWatchdog()
+        listenWatchdogSilentFires = 0
+        diag("submit prompt: len=${effectivePrompt.length}, autoSubmit=$autoSubmit")
         stopContinuous()
         clearBusySpeechWarning()
         _silenceProgress.value = 0f
@@ -958,6 +1035,7 @@ class HandsFreeConversationController(
         if (!isListeningOrTranscribing()) return
         _rmsLevel.value = 0f
         val isWakeIdle = wakeWordEnabled && !awaitingFollowUp
+        diag("no speech timeout (isWakeIdle=$isWakeIdle, continuous=$continuousActive)")
         // Stay continuously in the listening loop until the user ends or pauses voice chat (no auto-timeout).
         setCaption(
             if (isWakeIdle) wakeListeningCaption() else "Listening — speak anytime"
@@ -967,6 +1045,7 @@ class HandsFreeConversationController(
 
     private fun handleError(err: String, captureMode: VoiceCaptureMode) {
         if (!isListeningOrTranscribing()) return
+        diag("voice error: $err (mode=$captureMode, streak=$osErrorStreak)")
         _rmsLevel.value = 0f
         val isPermissionErr = err.contains("permission", ignoreCase = true)
         if (captureMode == VoiceCaptureMode.OS_SPEECH_RECOGNIZER && !isPermissionErr) {
@@ -1003,6 +1082,7 @@ class HandsFreeConversationController(
     private val continuousListener = object : ContinuousListeningListener {
         override fun onWakeWordDetected(keyword: String) {
             if (phase != HandsFreePhase.LISTENING) return
+            diag("wake command heard: $keyword -> ${voiceCommandFromKeyword(keyword)}")
             when (voiceCommandFromKeyword(keyword)) {
                 VoiceCommand.LISTEN -> {
                     // Activation command ("Reveila/Aegin/Aegis Listen"): arm wake-free listening for the request.
@@ -1018,6 +1098,7 @@ class HandsFreeConversationController(
                             spokenCaption = "Listening — go ahead…"
                         )
                     }
+                    armListenWatchdog()
                 }
                 VoiceCommand.STOP -> pause("Paused — say \"Resume\" or tap Resume")
                 VoiceCommand.RESUME -> { /* Nothing is paused while listening: no-op. */ }
@@ -1026,6 +1107,9 @@ class HandsFreeConversationController(
         }
 
         override fun onSpeechStarted() {
+            cancelListenWatchdog()
+            listenWatchdogSilentFires = 0
+            diag("speech detected (continuous capture)")
             speechStartedSinceWakeOnly = true
             utteranceBaseDraft = draftTextProvider?.invoke().orEmpty().trim()
             clearBusySpeechWarning()
@@ -1050,6 +1134,8 @@ class HandsFreeConversationController(
 
         override fun onTranscribing() {
             if (phase != HandsFreePhase.LISTENING) return
+            cancelListenWatchdog()
+            diag("utterance ended — transcribing")
             _rmsLevel.value = 0f
             _silenceProgress.value = 0f
             playCue(VoiceCue.CAPTURED)
@@ -1081,6 +1167,8 @@ class HandsFreeConversationController(
 
         override fun onUtterance(transcript: String, wakeWordConfirmed: Boolean) {
             if (!isListeningOrTranscribing()) return
+            cancelListenWatchdog()
+            listenWatchdogSilentFires = 0
             cancelPendingTransition()
             clearBusySpeechWarning()
             _rmsLevel.value = 0f
@@ -1089,6 +1177,7 @@ class HandsFreeConversationController(
             setTimeouts(0)
             silenceTracker.reset()
             val cleaned = stripNonSpeechTranscriptArtifacts(transcript)
+            diag("utterance transcribed: wakeConfirmed=$wakeWordConfirmed len=${cleaned.length}")
             if (!wakeWordConfirmed) {
                 if (cleaned.isBlank()) onUtteranceDiscarded() else handleFinal(cleaned)
                 return
@@ -1108,6 +1197,7 @@ class HandsFreeConversationController(
                     )
                 }
                 platform.startContinuousListening(ContinuousListenMode.WAKE_CONFIRMED, this)
+                armListenWatchdog()
                 return
             }
             val prompt = resolveWakeConfirmedPrompt(cleaned)
@@ -1127,6 +1217,7 @@ class HandsFreeConversationController(
                 }
                 speechStartedSinceWakeOnly = false
                 platform.startContinuousListening(ContinuousListenMode.WAKE_CONFIRMED, this)
+                armListenWatchdog()
                 if (listeningAfterBargeIn || _state.value.audioCuesEnabled) {
                     // Already acknowledged by stopping speech or by the READY chime + green Listening state;
                     // stay continuously listening without interrupting the mic to speak "Yes?".
@@ -1185,6 +1276,7 @@ class HandsFreeConversationController(
         }
 
         override fun onRmsLevel(level: Float) {
+            if (level > listenWatchdogPeakRms) listenWatchdogPeakRms = level
             if (phase == HandsFreePhase.LISTENING) _rmsLevel.value = level
         }
 
@@ -1257,6 +1349,7 @@ class HandsFreeConversationController(
                     }
                 },
                 onWakeWordDetected = { kw ->
+                    diag("barge-in monitor heard command: $kw")
                     lastSpottedKeyword = kw
                     val suffix = when (voiceCommandFromKeyword(kw)) {
                         VoiceCommand.LISTEN -> "listening…"
@@ -1282,6 +1375,7 @@ class HandsFreeConversationController(
      *  - [VoiceCommand.RESUME]: resume the previously paused state (no-op when nothing is paused).
      */
     private fun executeVoiceCommand(command: VoiceCommand) {
+        diag("executeVoiceCommand: $command in phase $phase")
         when (command) {
             VoiceCommand.LISTEN -> when (phase) {
                 HandsFreePhase.SPEAKING, HandsFreePhase.PAUSED ->

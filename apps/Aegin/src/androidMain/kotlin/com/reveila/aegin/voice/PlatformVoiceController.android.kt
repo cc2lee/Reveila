@@ -150,12 +150,15 @@ actual object PlatformVoiceController {
             bluetoothAudio = { isBluetoothAudioOutput(ctx) },
             voiceLanguageProvider = { activeVoiceLanguage },
             onSilentMic = {
-                // Safety net: never stay deaf. Leave call mode and reopen the mic with the normal source.
+                // Safety net: never stay deaf. Leave call mode and reopen the mic while excluding the
+                // silent audio source (e.g. a Bluetooth/car route that opens but delivers no signal).
                 uiHandler.post {
-                    val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@post
-                    voiceCommModeDisabledForSession = true
-                    exitVoiceCommMode(am)
-                    continuousCapture?.restartCapture()
+                    (ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.let { am ->
+                        voiceCommModeDisabledForSession = true
+                        exitVoiceCommMode(am)
+                    }
+                    VoiceSessionLog.w("AeginVoice", "onSilentMic -> recovering capture with a fallback audio source")
+                    continuousCapture?.recoverWithFallbackSource()
                 }
             }
         ).also { continuousCapture = it }
@@ -210,6 +213,7 @@ actual object PlatformVoiceController {
                         if (nowConnected != lastConnected) {
                             lastConnected = nowConnected
                             Log.i("AeginVoice", "Audio route changed: headsetConnected=$nowConnected")
+                            VoiceSessionLog.i("AeginVoice", "Audio route changed: headsetConnected=$nowConnected")
                             headsetListener?.invoke(nowConnected)
                         }
                     }
@@ -321,6 +325,25 @@ actual object PlatformVoiceController {
         appCtx = context.applicationContext
         requestPermissionFn = permissionRequester
         keepScreenOnFn = keepScreenOnSetter
+        VoiceSessionLog.install(context.applicationContext)
+    }
+
+    actual fun logVoiceDiag(message: String) {
+        VoiceSessionLog.i("Diag", message)
+    }
+
+    /**
+     * Recovery for a stuck listening state (e.g. the car microphone went silent so the endpointer never
+     * fired): reopen the continuous capture with a fallback audio source, excluding the source that
+     * produced no audio.
+     */
+    actual fun recoverListeningAudio() {
+        VoiceSessionLog.w("Diag", "recoverListeningAudio -> reopen continuous capture with fallback source")
+        uiHandler.post {
+            continuousCapture?.recoverWithFallbackSource() ?: run {
+                VoiceSessionLog.w("Diag", "recoverListeningAudio: no continuous capture engine to recover")
+            }
+        }
     }
 
     fun onMicPermissionResult(granted: Boolean) {
@@ -1266,6 +1289,7 @@ actual object PlatformVoiceController {
         if (!active) {
             releaseSoftwareAec()
             continuousCapture?.stop()
+            continuousCapture?.resetSourceFallback()
         }
         if (active) {
             // Warm up primary + barge-in keyword spotters (Sherpa KWS + custom openWakeWord ONNX) off the capture thread.
@@ -1581,6 +1605,7 @@ actual object PlatformVoiceController {
             ) == true
             if (started) {
                 Log.i("AeginVoice", "Barge-in monitor active on persistent stream (wake word, softAec=${useSoftwareAec(ctx)})")
+                VoiceSessionLog.i("AeginVoice", "Barge-in monitor active on persistent stream (wake word, softAec=${useSoftwareAec(ctx)})")
                 return
             }
         } else if (!requireWakeWord) {
@@ -1682,6 +1707,7 @@ actual object PlatformVoiceController {
                 }
                 activeBargeInRecord = initializedRecord
                 Log.i("AeginVoice", "Barge-in monitor active: requireWakeWord=$requireWakeWord audioSource=$chosenSource headset=$isHeadset softwareAec=$softAec")
+                VoiceSessionLog.i("AeginVoice", "Barge-in monitor active: requireWakeWord=$requireWakeWord audioSource=$chosenSource headset=$isHeadset softwareAec=$softAec")
 
                 if (!softAec && !requireWakeWord) runCatching {
                     if (AcousticEchoCanceler.isAvailable()) {
@@ -1845,6 +1871,7 @@ actual object PlatformVoiceController {
                                 triggered = true
                                 bargeInActive.set(false)
                                 Log.i("AeginVoice", "KWS barge-in triggered: keyword=$spotted")
+                                VoiceSessionLog.i("AeginVoice", "KWS barge-in triggered: keyword=$spotted")
                                 break
                             }
                         } else if (detector != null) {

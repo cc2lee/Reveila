@@ -53,4 +53,6 @@ actual object PlatformVoiceController {
     actual fun setHeadsetConnectionListener(listener: ((Boolean) -> Unit)?) {}
     actual fun playVoiceCue(cue: com.reveila.voice.VoiceCue) {}
     actual fun setVoiceLanguage(language: com.reveila.voice.VoiceLanguage) {}
+    actual fun logVoiceDiag(message: String) {}
+    actual fun recoverListeningAudio() {}
 }

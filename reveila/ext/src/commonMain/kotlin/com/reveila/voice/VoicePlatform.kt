@@ -125,6 +125,18 @@ interface VoicePlatform {
 
     /** Configures the active STT/TTS voice language (e.g. English, Mandarin, or Auto bilingual). */
     fun setVoiceLanguage(language: VoiceLanguage) {}
+
+    /**
+     * Writes a line to the platform's voice diagnostics log. Android persists a rolling session log on
+     * disk (pullable with adb) so a stuck-listening incident can be analysed after logcat has rotated away.
+     */
+    fun logVoiceDiag(message: String) {}
+
+    /**
+     * Platform-side recovery for a stuck listening state (no speech onset / no capture for a long time):
+     * e.g. reopen the microphone with a fallback audio source and restart the recognizer.
+     */
+    fun recoverListeningAudio() {}
 }
 
 enum class HandsFreeTurnStatus {

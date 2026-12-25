@@ -154,6 +154,16 @@ internal class ContinuousVoiceCapture(
     @Volatile private var modeChangeToken = 0L
     @Volatile private var osPipeBroken = false
 
+    /** Audio source currently opened by the capture thread (-1 while closed). */
+    @Volatile private var activeSource: Int = -1
+    /**
+     * Audio sources skipped on the next open because they produced no usable audio (e.g. Bluetooth car audio
+     * where AudioSource.UNPROCESSED opens but delivers silence, so the endpointer never fires and the UI
+     * stays stuck on "Listening…"). Accumulates across recoveries and is cleared when the hands-free
+     * session ends (or once every candidate has been tried).
+     */
+    private val excludedSources: MutableSet<Int> = java.util.Collections.synchronizedSet(HashSet())
+
     /** Immediately ends an active utterance capture (cuts remaining silence wait to 0 ms). */
     fun finishCurrentUtterance() {
         forceFinishRequested.set(true)
@@ -194,6 +204,34 @@ internal class ContinuousVoiceCapture(
         running.set(true)
         val session = sessionSeq.incrementAndGet()
         thread = thread(name = "aegin-continuous-capture", isDaemon = true) { runLoop(session) }
+    }
+
+    /**
+     * Reopens the microphone while excluding the audio source that is currently producing no usable audio.
+     * Used when the mic went silent (Bluetooth/car route) or when the controller's stuck-listening watchdog
+     * fires. The excluded source is remembered until the hands-free session ends.
+     */
+    fun recoverWithFallbackSource() {
+        val current = activeSource
+        if (current > 0) excludedSources.add(current)
+        val excluded = synchronized(excludedSources) { excludedSources.toSortedSet().toList() }
+        VoiceSessionLog.w(
+            TAG,
+            "recoverWithFallbackSource: excluding audioSource=$current (activeRecord=${activeRecord != null}) -> excluded=$excluded, reopening the microphone"
+        )
+        if (isRunning) restartCapture()
+    }
+
+    /** Clears any source exclusions when a hands-free session ends, so the next session starts fresh. */
+    fun resetSourceFallback() {
+        val had = synchronized(excludedSources) {
+            val snapshot = excludedSources.toList()
+            excludedSources.clear()
+            snapshot
+        }
+        if (had.isNotEmpty()) {
+            VoiceSessionLog.i(TAG, "Audio source fallback reset (was excluding $had)")
+        }
     }
 
     /** Reopens the microphone (e.g. after an audio-mode change) keeping the current mode and listener. */
@@ -274,7 +312,7 @@ internal class ContinuousVoiceCapture(
                     .equals("true", ignoreCase = true)
             }.getOrDefault(false)
 
-            val sources = when {
+            val baseSources = when {
                 openedInCommMode -> intArrayOf(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     MediaRecorder.AudioSource.VOICE_RECOGNITION
@@ -282,6 +320,8 @@ internal class ContinuousVoiceCapture(
                 // Always try UNPROCESSED first for software AEC3 on API 24+: even when CDD's strict
                 // PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED flag is false (e.g. Samsung S23 Ultra),
                 // UNPROCESSED still opens and bypasses the HAL's non-linear AGC/compressor so AEC3 ERLE jumps dramatically.
+                // NOTE: VOICE_COMMUNICATION is deliberately NOT a candidate here — outside a real call Samsung
+                // devices deliver digital silence on it (observed live), which used to keep the app deaf.
                 openedWithSoftAec && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N -> intArrayOf(
                     MediaRecorder.AudioSource.UNPROCESSED,
                     MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -292,6 +332,16 @@ internal class ContinuousVoiceCapture(
                     MediaRecorder.AudioSource.MIC
                 )
             }
+            // Skip every source that previously produced silence (recovery): try the remaining candidates in
+            // order; once every candidate was excluded start a fresh round.
+            var excluded = synchronized(excludedSources) { excludedSources.toSet() }
+            var filtered = baseSources.filter { it !in excluded }
+            if (filtered.isEmpty() && excluded.isNotEmpty()) {
+                synchronized(excludedSources) { excludedSources.clear() }
+                excluded = emptySet()
+                filtered = baseSources.toList()
+            }
+            val sources = filtered.toIntArray()
             var chosenSource = -1
             for (src in sources) {
                 val candidate = AudioRecord(src, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
@@ -307,6 +357,10 @@ internal class ContinuousVoiceCapture(
                 return
             }
             activeRecord = rec
+            activeSource = chosenSource
+            if (excluded.isNotEmpty() && chosenSource !in excluded) {
+                VoiceSessionLog.w(TAG, "Audio source fallback: skipped excluded=$excluded, opened source=$chosenSource")
+            }
             if (openedWithSoftAec) {
                 // Full-duplex software AEC3 needs linear audio: skip platform NoiseSuppressor (non-linear DSP fights AEC3
                 // and crushes double-talk wake words under speaker playback).
@@ -317,10 +371,9 @@ internal class ContinuousVoiceCapture(
                 }
             }
             rec.startRecording()
-            Log.i(
-                TAG,
-                "Continuous capture started (mode=$requestedMode, source=$chosenSource, unprocessedSupported=$supportsUnprocessed, softAec=${aecCanceller?.backendName ?: "off"}, osPipe=${canUsePipedOsRecognizer()}, whisper=${isWhisperReady()}, inject=${injector != null})"
-            )
+            val captureStartedLine = "Continuous capture started (mode=$requestedMode, source=$chosenSource, unprocessedSupported=$supportsUnprocessed, softAec=${aecCanceller?.backendName ?: "off"}, osPipe=${canUsePipedOsRecognizer()}, whisper=${isWhisperReady()}, inject=${injector != null})"
+            Log.i(TAG, captureStartedLine)
+            VoiceSessionLog.i(TAG, captureStartedLine)
             var levelPeak = 0f
             var levelSum = 0.0
             var levelFrames = 0
@@ -382,6 +435,7 @@ internal class ContinuousVoiceCapture(
             var seenModeToken = -1L
             var listenReset = false
             var state = State.OPEN_LISTEN
+            var loggedState = state
             var wakeConfirmed = false
             var wakeAtSample = -1L
             var standbyOnsetSample = -1L
@@ -981,17 +1035,28 @@ internal class ContinuousVoiceCapture(
                 levelSum += rms
                 levelFrames++
                 if (nowMs - levelWindowStart >= 3_000L) {
-                    Log.d(TAG, "Continuous mic level avg=${"%.4f".format(levelSum / levelFrames)} peak=${"%.4f".format(levelPeak)} state=$state")
+                    val levelLine = "Continuous mic level avg=${"%.4f".format(levelSum / levelFrames)} peak=${"%.4f".format(levelPeak)} state=$state"
+                    Log.d(TAG, levelLine)
+                    VoiceSessionLog.i(TAG, "$levelLine source=$chosenSource")
                     levelPeak = 0f
                     levelSum = 0.0
                     levelFrames = 0
                     levelWindowStart = nowMs
                 }
-                // Digital silence (exact zeros) means this capture is being muted by the OS (e.g. call-mode policy).
-                if (injector == null && sumSq == 0.0) {
+                // Digital silence (exact zeros) means this capture is muted by the OS (e.g. call-mode policy);
+                // near-silence (< -66 dBFS) means the source opened but is delivering no usable signal (e.g. a
+                // Bluetooth/car route that doesn't feed UNPROCESSED). Both request an audio recovery with a
+                // fallback source so listening can never hang silently forever.
+                val digitalSilence = injector == null && sumSq == 0.0
+                val nearSilence = injector == null && rms < 0.00025f
+                if (digitalSilence || nearSilence) {
                     if (silentSinceMs < 0) silentSinceMs = nowMs
-                    if (nowMs - silentSinceMs >= 4_000L) {
-                        Log.w(TAG, "Continuous capture receives digital silence (source=$chosenSource); requesting audio recovery")
+                    val silentLimit = if (digitalSilence) 4_000L else 5_000L
+                    if (nowMs - silentSinceMs >= silentLimit) {
+                        val silentFor = nowMs - silentSinceMs
+                        val diag = "capture mic silent for ${silentFor} ms (source=$chosenSource, digital=$digitalSilence, rms=${"%.5f".format(rms)}) -> requesting audio recovery with fallback source"
+                        Log.w(TAG, diag)
+                        VoiceSessionLog.w(TAG, diag)
                         silentSinceMs = -1L
                         onSilentMic()
                     }
@@ -1002,6 +1067,10 @@ internal class ContinuousVoiceCapture(
                 ring.write(floats)
                 post(session) { it.onRmsLevel((rms * 5f).coerceIn(0f, 1f)) }
 
+                if (state != loggedState) {
+                    loggedState = state
+                    VoiceSessionLog.i(TAG, "capture state -> $state (mode=$requestedMode, source=$chosenSource)")
+                }
                 when (state) {
                     State.STANDBY_WAKE -> {
                         val ev = feedEndpointer(rms, floats)
@@ -1174,7 +1243,10 @@ internal class ContinuousVoiceCapture(
             Log.e(TAG, "Continuous capture failed", t)
             post(session) { it.onError("Continuous listening stopped: ${t.message}", recoverable = false) }
         } finally {
-            if (activeRecord === record) activeRecord = null
+            if (activeRecord === record) {
+                activeRecord = null
+                activeSource = -1
+            }
             bargeStt?.cancel()
             bargeStt = null
             activeBargeStt?.cancel()
@@ -1292,6 +1364,7 @@ internal class ContinuousVoiceCapture(
                         } else {
                             osPipeBroken = true
                             Log.w(TAG, "Piped OS recognizer unsupported/failed; falling back")
+                    VoiceSessionLog.w(TAG, "Piped OS recognizer unsupported/failed; falling back")
                             transcribeWithWhisper(pcm, onText)
                         }
                     }
@@ -1397,6 +1470,7 @@ internal class ContinuousVoiceCapture(
                         sr.startListening(intent)
                     } catch (e: Exception) {
                         Log.w(TAG, "Piped recognizer start failed: ${e.message}")
+                    VoiceSessionLog.w(TAG, "Piped recognizer start failed: ${e.message}")
                         deliverBroken()
                     }
                 }
@@ -1424,6 +1498,7 @@ internal class ContinuousVoiceCapture(
                     uiHandler.postDelayed({
                         if (!done) {
                             Log.w(TAG, "Piped recognizer timed out; falling back")
+                    VoiceSessionLog.w(TAG, "Piped recognizer timed out; falling back")
                             deliverBroken()
                         }
                     }, 6_000L)
@@ -1496,11 +1571,13 @@ internal class ContinuousVoiceCapture(
                     val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull { !it.isNullOrBlank() }?.trim()
                     Log.i(TAG, "Piped OS STT result='${best ?: lastPartial}'")
+                    VoiceSessionLog.i(TAG, "Piped OS STT result='${best ?: lastPartial}'")
                     deliverResult(best ?: lastPartial)
                 }
 
                 override fun onError(error: Int) {
                     Log.w(TAG, "Piped OS STT onError=$error partial='$lastPartial'")
+                    VoiceSessionLog.w(TAG, "Piped OS STT onError=$error partial='$lastPartial'")
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> deliverResult(lastPartial)
                         else -> if (lastPartial.count { it.isLetterOrDigit() } >= 2) deliverResult(lastPartial) else deliverBroken()
