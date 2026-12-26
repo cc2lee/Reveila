@@ -5,6 +5,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import com.reveila.aegin.ui.i18n.AppLanguage
+import com.reveila.aegin.ui.i18n.uiTextFor
+import com.reveila.aegin.ui.i18n.uiTextFormatFor
 
 val LocalAeginMascotController = staticCompositionLocalOf { AeginMascotController() }
 
@@ -18,6 +21,15 @@ class AeginMascotController {
 
     fun setSpeciesById(id: String?) {
         setSpecies(AeginCompanionSpecies.fromId(id))
+    }
+
+    /**
+     * Mirrors the live Voice Chat (hands-free conversation) phase so every companion host — the
+     * in-app mascot and the minimized floating overlay dot — can render the spinning activity ring.
+     */
+    fun setVoiceChatIndicator(indicator: AeginVoiceChatIndicator?) {
+        if (_state.value.voiceChatIndicator == indicator) return
+        _state.update { it.copy(voiceChatIndicator = indicator) }
     }
 
     fun onIdle() {
@@ -128,25 +140,43 @@ class AeginMascotController {
             species: AeginCompanionSpecies,
             isLocalMode: Boolean,
             spaceLabel: String,
-            isMainSpace: Boolean
+            isMainSpace: Boolean,
+            language: AppLanguage = AppLanguage.ENGLISH
         ): String {
             val privacyNote = if (isLocalMode) {
-                "Everything is running locally and privately on your device."
+                uiTextFor(language, "Everything is running locally and privately on your device.")
             } else {
-                "Your sovereign workspace is ready."
+                uiTextFor(language, "Your sovereign workspace is ready.")
             }
             if (!isMainSpace) {
-                return "Space: $spaceLabel — I'm Aegis, your assistant in the Aegin app. $privacyNote What shall we work on?"
+                return uiTextFormatFor(
+                    language,
+                    "Space: {0} — I'm Aegis, your assistant in the Aegin app. {1} What shall we work on?",
+                    spaceLabel,
+                    privacyNote
+                )
             }
             return when (species) {
-                AeginCompanionSpecies.CLASSIC_DOG ->
-                    "Hi! I'm Aegis, your assistant in the Aegin app. $privacyNote How can I help you today?"
-                AeginCompanionSpecies.CYBER_FOX ->
-                    "Hey there! I'm Aegis, your assistant in the Aegin app — ready to forge plugins or automate tasks. $privacyNote"
-                AeginCompanionSpecies.NIGHT_OWL ->
-                    "I'm Aegis, your assistant in the Aegin app — on watch and ready. $privacyNote Ask me anything or schedule a 24/7 task."
-                AeginCompanionSpecies.SOVEREIGN_KEY ->
-                    "I'm Aegis, your assistant in the Aegin app. $privacyNote How can I help you today?"
+                AeginCompanionSpecies.CLASSIC_DOG -> uiTextFormatFor(
+                    language,
+                    "Hi! I'm Aegis, your assistant in the Aegin app. {0} How can I help you today?",
+                    privacyNote
+                )
+                AeginCompanionSpecies.CYBER_FOX -> uiTextFormatFor(
+                    language,
+                    "Hey there! I'm Aegis, your assistant in the Aegin app — ready to forge plugins or automate tasks. {0}",
+                    privacyNote
+                )
+                AeginCompanionSpecies.NIGHT_OWL -> uiTextFormatFor(
+                    language,
+                    "I'm Aegis, your assistant in the Aegin app — on watch and ready. {0} Ask me anything or schedule a 24/7 task.",
+                    privacyNote
+                )
+                AeginCompanionSpecies.SOVEREIGN_KEY -> uiTextFormatFor(
+                    language,
+                    "I'm Aegis, your assistant in the Aegin app. {0} How can I help you today?",
+                    privacyNote
+                )
             }
         }
     }

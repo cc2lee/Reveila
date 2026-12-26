@@ -1474,7 +1474,7 @@ fun LargeBrowserTakeoverDialog(
                     .clickable(enabled = isUser && urlInput.isNotBlank()) { submitUrl() }
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                Text("Go", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(uiText("Go"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
 

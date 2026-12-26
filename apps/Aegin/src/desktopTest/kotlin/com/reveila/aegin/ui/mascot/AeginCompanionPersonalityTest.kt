@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import com.reveila.aegin.ui.i18n.AppLanguage
 
 class AeginCompanionPersonalityTest {
 
@@ -64,5 +65,39 @@ class AeginCompanionPersonalityTest {
         )
         assertTrue(foxSpace.contains("Space: Tax Prep"))
         assertTrue(foxSpace.contains("I'm Aegis, your assistant in the Aegin app"))
+    }
+
+    @Test
+    fun warmGreetingLocalizesWithAppLanguage() {
+        val dogZh = AeginMascotController.buildWarmGreeting(
+            species = AeginCompanionSpecies.CLASSIC_DOG,
+            isLocalMode = true,
+            spaceLabel = "助手",
+            isMainSpace = true,
+            language = AppLanguage.CHINESE_SIMPLIFIED
+        )
+        assertTrue(dogZh.contains("我是 Aegis，您在 Aegin 中的助手"))
+        assertTrue(dogZh.contains("本地且私密地运行"))
+        assertFalse(dogZh.contains("How can I help you today?"))
+
+        val spaceZh = AeginMascotController.buildWarmGreeting(
+            species = AeginCompanionSpecies.CYBER_FOX,
+            isLocalMode = false,
+            spaceLabel = "报税准备",
+            isMainSpace = false,
+            language = AppLanguage.CHINESE_SIMPLIFIED
+        )
+        assertTrue(spaceZh.contains("空间：报税准备"))
+        assertTrue(spaceZh.contains("您的主权工作区已就绪"))
+
+        val dogEn = AeginMascotController.buildWarmGreeting(
+            species = AeginCompanionSpecies.CLASSIC_DOG,
+            isLocalMode = true,
+            spaceLabel = "Assistant",
+            isMainSpace = true,
+            language = AppLanguage.ENGLISH
+        )
+        assertTrue(dogEn.contains("Hi! I'm Aegis, your assistant in the Aegin app."))
+        assertTrue(dogEn.contains("locally and privately"))
     }
 }

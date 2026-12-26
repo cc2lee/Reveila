@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 import com.reveila.aegin.ui.theme.AeginColors
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
@@ -401,17 +402,17 @@ internal fun BoxScope.HomeFloatingOverlays(
                     ) {
                         IntelligenceLayerTile(
                             icon = AeginIconType.CLUSTER_LEAD,
-                            title = "Lead",
+                            title = uiText("Lead"),
                             subtitle = when {
                                 isLeadNode && pairedClusterStatus.isServerRunning -> when {
                                     pairedClusterStatus.connectedNodesCount > 1 ->
-                                        "Active • ${pairedClusterStatus.connectedNodesCount} nodes incl. self"
+                                        uiTextFormat("Active • {0} nodes incl. self", pairedClusterStatus.connectedNodesCount)
                                     pairedClusterStatus.connectedNodesCount == 1 ->
-                                        "Active • 1 node (self)"
-                                    else -> "Active"
+                                        uiText("Active • 1 node (self)")
+                                    else -> uiText("Active")
                                 }
-                                isLeadNode -> "Paused"
-                                !pairedClusterStatus.isDesktopHost -> "Desktop only"
+                                isLeadNode -> uiText("Paused")
+                                !pairedClusterStatus.isDesktopHost -> uiText("Desktop only")
                                 else -> ""
                             },
                             accentColor = if (isLeadNode && !pairedClusterStatus.isServerRunning) theme.warning else theme.success,
@@ -429,10 +430,10 @@ internal fun BoxScope.HomeFloatingOverlays(
 
                         IntelligenceLayerTile(
                             icon = AeginIconType.CLUSTER,
-                            title = "Member",
+                            title = uiText("Member"),
                             subtitle = when {
-                                isClusterMember && pairedClusterStatus.leaderReachable -> "Active • Connected"
-                                isClusterMember -> "Offline"
+                                isClusterMember && pairedClusterStatus.leaderReachable -> uiText("Active • Connected")
+                                isClusterMember -> uiText("Offline")
                                 else -> ""
                             },
                             accentColor = if (isClusterMember && !pairedClusterStatus.leaderReachable) theme.warning else theme.success,

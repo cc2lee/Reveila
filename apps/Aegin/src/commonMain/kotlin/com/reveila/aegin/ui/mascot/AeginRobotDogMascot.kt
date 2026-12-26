@@ -162,6 +162,35 @@ fun AeginRobotDogMascot(
     var coordinationSwing = 0f
     var gearAngle = 0f
     var typingPhase = 0f
+    var voiceChatCometAngle = 0f
+
+    // Voice Chat live indicator: a comet arc orbits the mascot's circular border, colour-coded by
+    // the active hands-free voice phase so the state stays readable even on the minimized overlay dot.
+    val voiceChatIndicator = state.voiceChatIndicator
+    val voiceChatTailColor = when (voiceChatIndicator) {
+        AeginVoiceChatIndicator.LISTENING -> Color(0xFF22D3EE)
+        AeginVoiceChatIndicator.TRANSCRIBING -> Color(0xFFF59E0B)
+        AeginVoiceChatIndicator.THINKING -> Color(0xFF818CF8)
+        AeginVoiceChatIndicator.SPEAKING -> Color(0xFF10B981)
+        AeginVoiceChatIndicator.PAUSED -> Color(0xFF94A3B8)
+        null -> Color.Transparent
+    }
+    val voiceChatHeadColor = when (voiceChatIndicator) {
+        AeginVoiceChatIndicator.LISTENING -> Color(0xFF5CF4FF)
+        AeginVoiceChatIndicator.TRANSCRIBING -> Color(0xFFFDE68A)
+        AeginVoiceChatIndicator.THINKING -> Color(0xFF38BDF8)
+        AeginVoiceChatIndicator.SPEAKING -> Color(0xFF6EE7B7)
+        AeginVoiceChatIndicator.PAUSED -> Color(0xFFCBD5E1)
+        null -> Color.Transparent
+    }
+    val voiceChatSpinDurationMs = when (voiceChatIndicator) {
+        AeginVoiceChatIndicator.LISTENING -> 1500
+        AeginVoiceChatIndicator.TRANSCRIBING -> 900
+        AeginVoiceChatIndicator.THINKING -> 1050
+        AeginVoiceChatIndicator.SPEAKING -> 1300
+        AeginVoiceChatIndicator.PAUSED -> 3000
+        null -> 1500
+    }
 
     val sideTurnProgress by animateFloatAsState(
         targetValue = if (state.isBusy && !isCorporateLogo) 1f else 0f,
@@ -169,7 +198,7 @@ fun AeginRobotDogMascot(
         label = "SideTurnProgress"
     )
 
-    if (isAnimatingActive || (showTelemetryEffects && showRingSpinner)) {
+    if (isAnimatingActive || (showTelemetryEffects && showRingSpinner) || voiceChatIndicator != null) {
         val infiniteTransition = rememberInfiniteTransition(label = "MascotLiveLoops")
 
         if (state.isBusy && !isCorporateLogo) {
@@ -240,6 +269,18 @@ fun AeginRobotDogMascot(
             ),
             label = "GearRotation"
         ).value
+
+        if (voiceChatIndicator != null) {
+            voiceChatCometAngle = infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = voiceChatSpinDurationMs, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "VoiceChatCometSpin"
+            ).value
+        }
     }
 
     // 3. Natural periodic eye blink (~3.2s-5.6s, occasional double-blink) + live IDLE micro-behaviors
@@ -593,6 +634,17 @@ fun AeginRobotDogMascot(
                         )
                     }
                 }
+            }
+
+            if (voiceChatIndicator != null && videoClipKey == null) {
+                drawVoiceChatCometRing(
+                    center = Offset(w * 0.5f, h * 0.5f),
+                    radius = w * 0.485f,
+                    angleDegrees = voiceChatCometAngle,
+                    strokeWidth = (w * 0.05f).coerceAtLeast(2.2f),
+                    tailColor = voiceChatTailColor,
+                    headColor = voiceChatHeadColor
+                )
             }
         }
 
@@ -985,40 +1037,17 @@ fun AeginRobotDogMascot(
                                 )
                             }
 
-                            // 2. Luminous smoky drifting multi-color aurora (bright red, electric blue, warm orange)
-                            //    hugging the outer ~18% rim so Aegi stays clearly visible in the center.
-                            if (workingNeonProgress > 0.01f) {
-                                val baseRad = (gearAngle * (PI / 180.0)).toFloat()
-                                val smokeAlpha = (if (theme.isDark) 0.62f else 0.68f) * workingNeonProgress
-                                val wisps = listOf(
-                                    Triple(Color(0xFFFF2E54), baseRad, 0.45f),                    // Bright neon red
-                                    Triple(Color(0xFF1A8CFF), -baseRad * 0.72f + 2.15f, 0.48f),   // Electric neon blue
-                                    Triple(Color(0xFFFF7A00), baseRad * 1.18f + 4.25f, 0.44f)     // Fiery neon orange
+                            // 2. Voice Chat live comet ring — a colour-transition comet orbiting the circular
+                            //    border; colour + spin speed mirror the active hands-free voice phase.
+                            if (voiceChatIndicator != null) {
+                                drawVoiceChatCometRing(
+                                    center = c,
+                                    radius = r * 0.985f,
+                                    angleDegrees = voiceChatCometAngle,
+                                    strokeWidth = (r * 0.085f).coerceAtLeast(2.4f),
+                                    tailColor = voiceChatTailColor,
+                                    headColor = voiceChatHeadColor
                                 )
-                                for ((wispColor, angleRad, radiusFactor) in wisps) {
-                                    val orbitR = r * 1.08f
-                                    val wispCenter = Offset(
-                                        x = c.x + cos(angleRad) * orbitR,
-                                        y = c.y + sin(angleRad) * orbitR
-                                    )
-                                    val wispR = r * radiusFactor
-                                    val zeroWisp = wispColor.copy(alpha = 0f)
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colorStops = arrayOf(
-                                                0.00f to wispColor.copy(alpha = smokeAlpha),
-                                                0.45f to wispColor.copy(alpha = smokeAlpha * 0.68f),
-                                                0.72f to wispColor.copy(alpha = smokeAlpha * 0.22f),
-                                                0.90f to wispColor.copy(alpha = smokeAlpha * 0.04f),
-                                                1.00f to zeroWisp
-                                            ),
-                                            center = wispCenter,
-                                            radius = wispR
-                                        ),
-                                        radius = wispR,
-                                        center = wispCenter
-                                    )
-                                }
                             }
                         }
                     }
@@ -1080,6 +1109,48 @@ private fun DrawScope.drawReal3dEyeBlink(
  * Rendered as infinite-resolution vector geometry with alternating sunlit & burnished gold bevels
  * plus a soft luminous golden aura so it stays razor-smooth at every DPI and never shimmers.
  */
+/**
+ * "Voice Chat live" indicator: a comet-like stroke that orbits the mascot's circular border.
+ * The tail fades from transparent into the phase tail colour and ends in a bright head spark, so
+ * the active voice state reads at a glance — including on the small floating overlay dot while
+ * the Aegin app is minimized.
+ */
+private fun DrawScope.drawVoiceChatCometRing(
+    center: Offset,
+    radius: Float,
+    angleDegrees: Float,
+    strokeWidth: Float,
+    tailColor: Color,
+    headColor: Color
+) {
+    if (radius <= 1f || strokeWidth <= 0f) return
+    val ringRadius = (radius - strokeWidth * 0.5f).coerceAtLeast(1f)
+    val cometBrush = Brush.sweepGradient(
+        colorStops = arrayOf(
+            0.00f to tailColor.copy(alpha = 0f),
+            0.32f to tailColor.copy(alpha = 0.20f),
+            0.62f to tailColor.copy(alpha = 0.55f),
+            0.84f to headColor.copy(alpha = 0.80f),
+            0.96f to headColor.copy(alpha = 0.96f),
+            1.00f to headColor.copy(alpha = 1f)
+        ),
+        center = center
+    )
+    rotate(degrees = angleDegrees, pivot = center) {
+        drawCircle(
+            brush = cometBrush,
+            radius = ringRadius,
+            center = center,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        )
+        // Bright comet head sitting on the seam where the tail wraps back to transparent.
+        val head = Offset(center.x + ringRadius, center.y)
+        drawCircle(color = headColor.copy(alpha = 0.28f), radius = strokeWidth * 2.1f, center = head)
+        drawCircle(color = headColor.copy(alpha = 0.92f), radius = strokeWidth * 1.02f, center = head)
+        drawCircle(color = Color.White.copy(alpha = 0.85f), radius = strokeWidth * 0.46f, center = head)
+    }
+}
+
 private fun DrawScope.drawGoldenAiCoreStar(
     center: Offset,
     outerRadius: Float,

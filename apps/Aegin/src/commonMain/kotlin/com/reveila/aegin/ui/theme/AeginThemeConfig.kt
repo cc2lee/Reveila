@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import com.reveila.aegin.ui.i18n.AppLanguage
+import com.reveila.aegin.ui.i18n.uiTextFor
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import reveila_suite.apps.aegin.generated.resources.Res
 
@@ -286,15 +288,17 @@ object AeginThemeConfigLoader {
         coerceInputValues = true
     }
 
-    fun defaultCatalog(): AeginThemeCatalog {
+    fun defaultCatalog(language: AppLanguage = AppLanguage.ENGLISH): AeginThemeCatalog {
+        val defaultTitle = uiTextFor(language, "Aegin Default")
+        val defaultDescription = uiTextFor(language, "Signature Reveila obsidian & glacial teal palette")
         val defaultPreset = AeginBrandPreset(
             id = DEFAULT_PRESET_ID,
-            displayName = "Aegin Default",
-            description = "Signature Reveila obsidian & glacial teal palette",
+            displayName = defaultTitle,
+            description = defaultDescription,
             dark = ResolvedAeginTheme(
                 presetId = DEFAULT_PRESET_ID,
-                displayName = "Aegin Default",
-                description = "Signature Reveila obsidian & glacial teal palette",
+                displayName = defaultTitle,
+                description = defaultDescription,
                 isDark = true,
                 colors = DarkAeginColors,
                 pillButton = defaultPillButtonStyle(DarkAeginColors),
@@ -302,8 +306,8 @@ object AeginThemeConfigLoader {
             ),
             light = ResolvedAeginTheme(
                 presetId = DEFAULT_PRESET_ID,
-                displayName = "Aegin Default",
-                description = "Signature Reveila obsidian & glacial teal palette",
+                displayName = defaultTitle,
+                description = defaultDescription,
                 isDark = false,
                 colors = LightAeginColors,
                 pillButton = defaultPillButtonStyle(LightAeginColors),
@@ -318,27 +322,30 @@ object AeginThemeConfigLoader {
     }
 
     @OptIn(ExperimentalResourceApi::class)
-    suspend fun loadFromResources(resourcePath: String = APP_THEME_RESOURCE_PATH): AeginThemeCatalog {
+    suspend fun loadFromResources(
+        resourcePath: String = APP_THEME_RESOURCE_PATH,
+        language: AppLanguage = AppLanguage.ENGLISH
+    ): AeginThemeCatalog {
         return try {
             val rawJson = Res.readBytes(resourcePath).decodeToString()
-            parseJson(rawJson)
+            parseJson(rawJson, language)
         } catch (_: Exception) {
-            defaultCatalog()
+            defaultCatalog(language)
         }
     }
 
-    fun parseJson(rawJson: String): AeginThemeCatalog {
-        if (rawJson.isBlank()) return defaultCatalog()
+    fun parseJson(rawJson: String, language: AppLanguage = AppLanguage.ENGLISH): AeginThemeCatalog {
+        if (rawJson.isBlank()) return defaultCatalog(language)
         val dto = try {
             json.decodeFromString(AppThemeConfigDto.serializer(), rawJson)
         } catch (_: Exception) {
-            return defaultCatalog()
+            return defaultCatalog(language)
         }
 
         val resolvedPresets = dto.presets
             .filter { it.id.isNotBlank() }
             .map { resolvePreset(it) }
-            .ifEmpty { return defaultCatalog() }
+            .ifEmpty { return defaultCatalog(language) }
 
         val defaultPresetId = resolvedPresets
             .firstOrNull { it.id.equals(dto.defaultPresetId, ignoreCase = true) }

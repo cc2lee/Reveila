@@ -492,7 +492,7 @@ internal fun RecentSpacesStrip(
                             Spacer(modifier = Modifier.width(5.dp))
                         }
                         Text(
-                            text = spaceItem.spaceName,
+                            text = if (spaceItem.spaceId == "main-space") uiText("Assistant") else spaceItem.spaceName,
                             color = if (isActiveSpace) theme.text else theme.subText,
                             style = TextStyle(
                                 fontSize = 11.sp,

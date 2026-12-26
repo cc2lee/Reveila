@@ -47,8 +47,11 @@ import com.reveila.aegin.bridge.AeginDisplayMapper
 import com.reveila.aegin.bridge.SpaceThreadSummary
 import com.reveila.aegin.ui.PlatformBackHandler
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
 import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFor
 import com.reveila.aegin.ui.i18n.uiTextFormat
+import com.reveila.aegin.ui.i18n.uiTextFormatFor
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
@@ -69,6 +72,8 @@ fun SpacesScreen(
     val theme = LocalAeginColors.current
     val scope = rememberCoroutineScope()
     val normalizedActiveId = remember(activeSpaceId) { AeginBridge.normalizeSpaceId(activeSpaceId) }
+    val spacesUiLanguage = LocalAppLanguage.current
+    val mainSpaceDisplayName = uiText("Assistant")
 
     val persistedSpaces = remember { mutableStateListOf<SpaceThreadSummary>() }
     var showNewSpaceDialog by remember { mutableStateOf(false) }
@@ -262,18 +267,22 @@ fun SpacesScreen(
 
                 if (persistedSpaces.isEmpty()) {
                     SpaceCardRow(
-                        name = "Assistant",
-                        preview = "Start a conversation or create separate Spaces for different topics.",
-                        badgeLabel = "Ready",
+                        name = mainSpaceDisplayName,
+                        preview = uiText("Start a conversation or create separate Spaces for different topics."),
+                        badgeLabel = uiText("Ready"),
                         isActive = true,
                         onOpen = { onLaunchSpaceInChat("main-space", "Assistant", null) },
                         onResetContext = {
                             scope.launch {
                                 val ok = AeginBridge.resetSpaceContext("main-space", "Assistant")
                                 statusBanner = if (ok) {
-                                    "Reset AI context for 'Assistant' (history & audit logs preserved)."
+                                    uiTextFormatFor(
+                                        spacesUiLanguage,
+                                        "Reset AI context for '{0}' (history & audit logs preserved).",
+                                        mainSpaceDisplayName
+                                    )
                                 } else {
-                                    "Unable to reset AI context right now."
+                                    uiTextFor(spacesUiLanguage, "Unable to reset AI context right now.")
                                 }
                                 refreshSpaces()
                             }
@@ -288,7 +297,7 @@ fun SpacesScreen(
                         val previewText = AeginBridge.extractConversationSummaryText(rawPreview)
                             .ifBlank { uiText("Tap to continue this conversation") }
                         val normalizedItemId = AeginBridge.normalizeSpaceId(spaceItem.spaceId)
-                        val displayName = if (normalizedItemId == "main-space") "Assistant" else spaceItem.spaceName
+                        val displayName = if (normalizedItemId == "main-space") mainSpaceDisplayName else spaceItem.spaceName
                         val isCurrent = normalizedItemId == normalizedActiveId
                         val canDelete = normalizedItemId != "main-space"
                         SpaceCardRow(
@@ -301,15 +310,19 @@ fun SpacesScreen(
                             },
                             isActive = isCurrent,
                             onOpen = {
-                                onLaunchSpaceInChat(spaceItem.spaceId, displayName, null)
+                                onLaunchSpaceInChat(spaceItem.spaceId, spaceItem.spaceName, null)
                             },
                             onResetContext = {
                                 scope.launch {
-                                    val ok = AeginBridge.resetSpaceContext(spaceItem.spaceId, displayName)
+                                    val ok = AeginBridge.resetSpaceContext(spaceItem.spaceId, spaceItem.spaceName)
                                     statusBanner = if (ok) {
-                                        "Reset AI context for '$displayName' (history & audit logs preserved)."
+                                        uiTextFormatFor(
+                                            spacesUiLanguage,
+                                            "Reset AI context for '{0}' (history & audit logs preserved).",
+                                            displayName
+                                        )
                                     } else {
-                                        "Unable to reset AI context right now."
+                                        uiTextFor(spacesUiLanguage, "Unable to reset AI context right now.")
                                     }
                                     refreshSpaces()
                                 }
@@ -401,7 +414,7 @@ fun SpacesScreen(
     if (deletingSpace != null) {
         AlertDialog(
             onDismissRequest = { spacePendingClear = null },
-            title = { Text("${uiText(uiText("Delete"))} '${deletingSpace.spaceName}'?") },
+            title = { Text("${uiText("Delete")} '${deletingSpace.spaceName}'?") },
             text = {
                 Text(uiText("This will delete this Space and its saved conversation history. Immutable audit logs and scheduled tasks are not affected."))
             },

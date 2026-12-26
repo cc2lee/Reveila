@@ -3417,7 +3417,7 @@ fun SettingsScreen(
                         alertMessage = null
                     }
                 ) {
-                    Text("OK")
+                    Text(uiText("OK"))
                 }
             }
         )

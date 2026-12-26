@@ -135,6 +135,7 @@ import com.reveila.aegin.ui.i18n.uiTextFormatFor
 import com.reveila.aegin.ui.i18n.LocalAppLanguage
 import com.reveila.aegin.ui.i18n.uiTextFor
 import com.reveila.aegin.ui.mascot.AeginMascotMode
+import com.reveila.aegin.ui.mascot.AeginVoiceChatIndicator
 import com.reveila.aegin.ui.mascot.AeginRobotDogMascot
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
 import com.reveila.voice.VoiceLanguage
@@ -367,6 +368,26 @@ fun HomeScreen(
     // active/inactive changes (captions & mic level are read only inside HandsFreePanel).
     val handsFreeStateRef = handsFree.state.collectAsState()
     val isHandsFreeActive by remember { derivedStateOf { handsFreeStateRef.value.isActive } }
+    // Mirrors the live Voice Chat phase into the companion state so both the in-app mascot and the
+    // minimized overlay dot render the spinning comet activity ring (colour-coded by voice phase).
+    val voiceChatIndicator by remember {
+        derivedStateOf {
+            when (handsFreeStateRef.value.phase) {
+                HandsFreePhase.LISTENING -> AeginVoiceChatIndicator.LISTENING
+                HandsFreePhase.TRANSCRIBING -> AeginVoiceChatIndicator.TRANSCRIBING
+                HandsFreePhase.THINKING -> AeginVoiceChatIndicator.THINKING
+                HandsFreePhase.SPEAKING -> AeginVoiceChatIndicator.SPEAKING
+                HandsFreePhase.PAUSED -> AeginVoiceChatIndicator.PAUSED
+                HandsFreePhase.INACTIVE -> null
+            }
+        }
+    }
+    LaunchedEffect(voiceChatIndicator) {
+        mascotController.setVoiceChatIndicator(voiceChatIndicator)
+    }
+    DisposableEffect(Unit) {
+        onDispose { mascotController.setVoiceChatIndicator(null) }
+    }
     LaunchedEffect(Unit) {
         try {
             // Wake commands are enabled by default on every audio output (loudspeaker, wired, Bluetooth) when KWS is available.
@@ -580,7 +601,8 @@ fun HomeScreen(
                 species = mascotState.species,
                 isLocalMode = isLocalMode,
                 spaceLabel = spaceLabel,
-                isMainSpace = normalizedSpaceId == "main-space"
+                isMainSpace = normalizedSpaceId == "main-space",
+                language = uiLanguage
             )
             ChatMessage(
                 id = "init-$normalizedSpaceId",
@@ -2426,7 +2448,7 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(activeSelection, cloudProviderName) {
+    LaunchedEffect(activeSelection, cloudProviderName, uiLanguage) {
         refreshMainGreetingCard()
     }
 

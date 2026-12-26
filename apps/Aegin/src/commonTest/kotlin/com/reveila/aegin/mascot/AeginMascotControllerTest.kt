@@ -2,9 +2,11 @@ package com.reveila.aegin.mascot
 
 import com.reveila.aegin.ui.mascot.AeginMascotController
 import com.reveila.aegin.ui.mascot.AeginMascotPhase
+import com.reveila.aegin.ui.mascot.AeginVoiceChatIndicator
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AeginMascotControllerTest {
@@ -51,5 +53,23 @@ class AeginMascotControllerTest {
 
         controller.onIdle()
         assertEquals(AeginMascotPhase.IDLE, controller.state.value.phase)
+    }
+
+    @Test
+    fun voiceChatIndicatorMirrorsHandsFreePhasesForCompanionHosts() {
+        val controller = AeginMascotController()
+        assertNull(controller.state.value.voiceChatIndicator)
+
+        AeginVoiceChatIndicator.entries.forEach { indicator ->
+            controller.setVoiceChatIndicator(indicator)
+            assertEquals(indicator, controller.state.value.voiceChatIndicator)
+
+            // Other mascot transitions keep the live voice-chat comet indicator until it is cleared.
+            controller.onLocalSlmRouting()
+            assertEquals(indicator, controller.state.value.voiceChatIndicator)
+        }
+
+        controller.setVoiceChatIndicator(null)
+        assertNull(controller.state.value.voiceChatIndicator)
     }
 }

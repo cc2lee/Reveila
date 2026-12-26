@@ -830,7 +830,31 @@ internal val uiChineseTranslations: Map<String, String> = mapOf(
     "All background AI tasks are paused." to "所有后台 AI 任务已暂停。",
     "System restored to normal operation." to "系统已恢复正常运行。",
     "Default web search URL saved:\n{0}" to "已保存默认网页搜索 URL：\n{0}",
-    "Chat sessions, search index, and preferences were cleared. Downloaded GGUF models and Knowledge Vault files were preserved." to "聊天会话、搜索索引与偏好设置已清除。已下载的 GGUF 模型与知识库文件已保留。"
+    "Chat sessions, search index, and preferences were cleared. Downloaded GGUF models and Knowledge Vault files were preserved." to "聊天会话、搜索索引与偏好设置已清除。已下载的 GGUF 模型与知识库文件已保留。",
+
+    // --- Aegis warm greeting (AeginMascotController.buildWarmGreeting) ---
+    "Everything is running locally and privately on your device." to "一切都在您的设备上本地且私密地运行。",
+    "Your sovereign workspace is ready." to "您的主权工作区已就绪。",
+    "Space: {0} — I'm Aegis, your assistant in the Aegin app. {1} What shall we work on?" to "空间：{0} — 我是 Aegis，您在 Aegin 中的助手。{1}今天我们要处理什么？",
+    "Hi! I'm Aegis, your assistant in the Aegin app. {0} How can I help you today?" to "你好！我是 Aegis，您在 Aegin 中的助手。{0}今天有什么可以帮到您？",
+    "Hey there! I'm Aegis, your assistant in the Aegin app — ready to forge plugins or automate tasks. {0}" to "嗨！我是 Aegis，您在 Aegin 中的助手 — 随时为您锻造插件或自动化任务。{0}",
+    "I'm Aegis, your assistant in the Aegin app — on watch and ready. {0} Ask me anything or schedule a 24/7 task." to "我是 Aegis，您在 Aegin 中的助手 — 时刻守护、准备就绪。{0}可以问我任何问题，或安排 24/7 任务。",
+    "I'm Aegis, your assistant in the Aegin app. {0} How can I help you today?" to "我是 Aegis，您在 Aegin 中的助手。{0}今天有什么可以帮到您？",
+
+    // --- Cluster node tiles & remaining button labels ---
+    "Lead" to "主节点",
+    "Member" to "成员节点",
+    "Active • {0} nodes incl. self" to "运行中 • 共 {0} 个节点（含本机）",
+    "Active • 1 node (self)" to "运行中 • 1 个节点（本机）",
+    "Active • Connected" to "运行中 • 已连接",
+    "Desktop only" to "仅桌面端",
+    "Go" to "执行",
+    "OK" to "确定",
+
+    // --- Main space ("Assistant") label & Spaces screen copy ---
+    "Assistant" to "助手",
+    "Start a conversation or create separate Spaces for different topics." to "开始对话，或为不同主题创建独立空间。",
+    "Reset AI context for '{0}' (history & audit logs preserved)." to "已重置「{0}」的 AI 上下文（历史与审计日志保留）。"
 )
 
 /** Localizes an English UI literal for [language] (English is the identity). */

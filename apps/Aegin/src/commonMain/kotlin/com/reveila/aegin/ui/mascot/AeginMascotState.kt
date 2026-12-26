@@ -31,11 +31,24 @@ enum class AeginMascotPhase {
     ERROR_ALERT         // Warning pulse on fault/timeout
 }
 
+/**
+ * Live Voice Chat (hands-free conversation) phase mirrored onto the companion so both the in-app
+ * mascot and the minimized floating overlay dot can show a spinning comet ring on the circle border.
+ */
+enum class AeginVoiceChatIndicator {
+    LISTENING,
+    TRANSCRIBING,
+    THINKING,
+    SPEAKING,
+    PAUSED
+}
+
 data class AeginMascotState(
     val phase: AeginMascotPhase = AeginMascotPhase.IDLE,
     val tokensPerSecond: Float = 0f,
     val statusLabel: String = "Ready",
-    val species: AeginCompanionSpecies = AeginCompanionSpecies.CLASSIC_DOG
+    val species: AeginCompanionSpecies = AeginCompanionSpecies.CLASSIC_DOG,
+    val voiceChatIndicator: AeginVoiceChatIndicator? = null
 ) {
     val isBusy: Boolean
         get() = phase == AeginMascotPhase.ROUTING_LOCAL ||
