@@ -21,17 +21,17 @@
 ### Final Phase Execution (Group 9E & 9F Completed)
 
 1. **Safety Pipeline & Tool Execution (`com.reveila.safety` / `com.reveila.ai`)**:
-   - Fixed nullability in [`AiIntentValidator.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/AiIntentValidator.kt) for `promptTemplate` and `validationPrompt`.
-   - Updated [`ManagedInvocation.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/safety/ManagedInvocation.kt) to accept nullable `SecurityPerimeter?` and flexible meta-arguments.
-   - Cleaned redundant type assertions in [`DynamicToolProvider.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/DynamicToolProvider.kt).
+   - Fixed nullability in [`AiIntentValidator.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/AiIntentValidator.kt) for `promptTemplate` and `validationPrompt`.
+   - Updated [`ManagedInvocation.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/safety/ManagedInvocation.kt) to accept nullable `SecurityPerimeter?` and flexible meta-arguments.
+   - Cleaned redundant type assertions in [`DynamicToolProvider.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/DynamicToolProvider.kt).
 
 2. **Final Services & Orchestration**:
-   - [`UsageTracker.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/UsageTracker.kt): Refactored repository storage and attribute mappings to conform with the common [`Entity`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/data/Entity.kt) multiplatform contract.
-   - [`InboundWebhookService.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/InboundWebhookService.kt): Converted external task ingestion to modern Kotlin idioms with proxy resolution and strict null-safety.
-   - [`AiWatchdog.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/AiWatchdog.kt): Converted asynchronous resilience watchdog with timeout UX fallback.
-   - [`AutonomousAgent.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/AutonomousAgent.kt): Replaced file handling and execution loop with null-safe path resolutions and JAAS subject handling.
-   - [`AgenticFabric.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/AgenticFabric.kt): Converted multi-agent supervisor loop, Tool RAG, context summarization, and human-in-the-loop (HITL) approval states.
-   - [`OrchestrationService.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/ai/OrchestrationService.kt): Implemented session coordination and history management.
+   - [`UsageTracker.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/UsageTracker.kt): Refactored repository storage and attribute mappings to conform with the common [`Entity`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/data/Entity.kt) multiplatform contract.
+   - [`InboundWebhookService.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/InboundWebhookService.kt): Converted external task ingestion to modern Kotlin idioms with proxy resolution and strict null-safety.
+   - [`AiWatchdog.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/AiWatchdog.kt): Converted asynchronous resilience watchdog with timeout UX fallback.
+   - [`AutonomousAgent.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/AutonomousAgent.kt): Replaced file handling and execution loop with null-safe path resolutions and JAAS subject handling.
+   - [`AgenticFabric.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/AgenticFabric.kt): Converted multi-agent supervisor loop, Tool RAG, context summarization, and human-in-the-loop (HITL) approval states.
+   - [`OrchestrationService.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/ext/src/commonMain/kotlin/com/reveila/ai/OrchestrationService.kt): Implemented session coordination and history management.
 
 ---
 
@@ -654,8 +654,8 @@ Added dedicated Gradle distribution tasks to [`reveila/core/build.gradle.kts`](f
 
 #### 4. Decoupled Android & Expo Mobile App (`android` & `apps/expo/Reveila`)
 * Replaced `project(":reveila:core")` in [`android/build.gradle.kts`](file:///c:/IDE/Projects/Reveila-Suite/android/build.gradle.kts) with `implementation(files("${distributionDir}/jvm/reveila-core.jar"))`.
-* Added `@JvmSuppressWildcards` on [`DataService.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/jvmMain/kotlin/com/reveila/service/DataService.kt) to guarantee exact Java erasure match (`Map<String, Object>`) for [`AndroidDataService.java`](file:///c:/IDE/Projects/Reveila-Suite/android/src/main/java/com/reveila/android/service/AndroidDataService.java).
-* Removed `include ':reveila-core'` and `project(':reveila-core').projectDir` from [`apps/expo/Reveila/android/settings.gradle`](file:///c:/IDE/Projects/Reveila-Suite/apps/expo/Reveila/android/settings.gradle). Expo's build now evaluates and compiles without any knowledge of the core source project.
+* Added `@JvmSuppressWildcards` on [`DataService.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/service/DataService.kt) to guarantee exact Java erasure match (`Map<String, Object>`) for [`AndroidDataService.java`](file:///c:/IDE/Projects/Reveila-Suite/android/src/main/java/com/reveila/android/service/AndroidDataService.java).
+* Removed `include ':reveila-core'` and `project(':reveila-core').projectDir` from `apps/expo/Reveila/android/settings.gradle`. Expo's build now evaluates and compiles without any knowledge of the core source project.
 
 ---
 

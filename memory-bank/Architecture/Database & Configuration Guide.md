@@ -30,5 +30,5 @@ When launching `reveila-db-prod` via `docker-compose.prod.yml`:
 
 ## 4. Database Access Flow
 
-- **Server (`spring:core`)**: Uses Spring Data JPA (`PostgresFlightRecorder`, `AuditLog`) with PostgreSQL in production and H2 for local dev/testing.
+- **Server (`:server:core`, hosted by default in `:server:ktor`; optional `:spring:core` Enterprise shell)**: Shared `JdbcDataStore` (HikariCP + JDBC) with `PgVectorStore` for PostgreSQL/pgvector; `:spring:core` adds optional Spring Security (SAML 2.0 / OIDC / AD-LDAP) and JPA adapters. `server.host=ktor|spring` selects the host (ADR 0029).
 - **Core / Edge (`reveila:core` & `apps:Aegin`)**: Uses platform-agnostic `DataService` / `Repository` abstractions backed by local filesystem/JSON/SQLite stores so `commonMain` stays decoupled from Spring/JPA.

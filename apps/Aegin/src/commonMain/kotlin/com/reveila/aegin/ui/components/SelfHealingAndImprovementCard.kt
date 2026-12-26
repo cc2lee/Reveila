@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.reveila.aegin.bridge.AeginBridge
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 /**
  * Unified Diagnostics card grouping Error-Watching & Self-Healing together with Self-Forging Plugins
@@ -72,7 +74,7 @@ fun SelfHealingAndImprovementCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "Self-Healing & Self-Improvement",
+                text = uiText("Self-Healing & Self-Improvement"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -85,7 +87,7 @@ fun SelfHealingAndImprovementCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Error-Watching & Self-Healing",
+                        text = uiText("Error-Watching & Self-Healing"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -111,7 +113,7 @@ fun SelfHealingAndImprovementCard(
 
             if (forgeStatus.standaloneMobileBlocked) {
                 Text(
-                    text = "Mobile Standalone: diagnoses errors and repairs declarative tasks. Compiled plugin hot-patches require a paired Desktop or Server Lead Node.",
+                    text = uiText("Mobile Standalone: diagnoses errors and repairs declarative tasks. Compiled plugin hot-patches require a paired Desktop or Server Lead Node."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -132,7 +134,7 @@ fun SelfHealingAndImprovementCard(
                     }
                 }
                 Text(
-                    text = "Detected: ${healStatus.detectedCount} · Fix Ready: ${healStatus.patchReadyCount} · Healed: ${healStatus.healedCount}",
+                    text = uiTextFormat("Detected: {0} · Fix Ready: {1} · Healed: {2}", healStatus.detectedCount, healStatus.patchReadyCount, healStatus.healedCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -140,7 +142,7 @@ fun SelfHealingAndImprovementCard(
 
             if (pendingHeals.isNotEmpty()) {
                 Text(
-                    text = "Verified Fixes Ready for Approval (${pendingHeals.size})",
+                    text = uiTextFormat("Verified Fixes Ready for Approval ({0})", pendingHeals.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -156,16 +158,16 @@ fun SelfHealingAndImprovementCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Error: ${item.errorMessage}",
+                                text = uiTextFormat("Error: {0}", item.errorMessage),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
                             )
                             if (item.rootCauseDiagnosis.isNotBlank()) {
-                                Text("Diagnosis: ${item.rootCauseDiagnosis}", style = MaterialTheme.typography.bodySmall)
+                                Text(uiTextFormat("Diagnosis: {0}", item.rootCauseDiagnosis), style = MaterialTheme.typography.bodySmall)
                             }
                             if (item.verificationOutput.isNotBlank()) {
                                 Text(
-                                    text = "Verified: ${item.verificationOutput}",
+                                    text = uiTextFormat("Verified: {0}", item.verificationOutput),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -174,7 +176,7 @@ fun SelfHealingAndImprovementCard(
                                 TextButton(onClick = {
                                     expandedHealId = if (expandedHealId == item.incidentId) null else item.incidentId
                                 }) {
-                                    Text(if (expandedHealId == item.incidentId) "Hide Patch Code" else "Inspect Patch Code")
+                                    Text(if (expandedHealId == item.incidentId) uiText("Hide Patch Code") else uiText("Inspect Patch Code"))
                                 }
                                 if (expandedHealId == item.incidentId) {
                                     Text(
@@ -192,7 +194,7 @@ fun SelfHealingAndImprovementCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Approve & Hot-Patch")
+                                    Text(uiText("Approve & Hot-Patch"))
                                 }
                                 OutlinedButton(onClick = {
                                     scope.launch {
@@ -201,7 +203,7 @@ fun SelfHealingAndImprovementCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Dismiss")
+                                    Text(uiText("Dismiss"))
                                 }
                             }
                         }
@@ -219,12 +221,12 @@ fun SelfHealingAndImprovementCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Self-Forging Plugins",
+                        text = uiText("Self-Forging Plugins"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Synthesize, audit, compile, and hot-load new Reveila plugins from natural language.",
+                        text = uiText("Synthesize, audit, compile, and hot-load new Reveila plugins from natural language."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -256,7 +258,7 @@ fun SelfHealingAndImprovementCard(
 
             if (forgeStatus.enabled && !forgeStatus.standaloneMobileBlocked) {
                 Text(
-                    text = "Approval Mode",
+                    text = uiText("Approval Mode"),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium
                 )
@@ -285,12 +287,12 @@ fun SelfHealingAndImprovementCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Autonomous Capability-Gap Detection",
+                            text = uiText("Autonomous Capability-Gap Detection"),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Let Aegin propose new plugins when no existing tool can solve a task.",
+                            text = uiText("Let Aegin propose new plugins when no existing tool can solve a task."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -312,7 +314,7 @@ fun SelfHealingAndImprovementCard(
 
             if (pendingForged.isNotEmpty()) {
                 Text(
-                    text = "Forged Plugins Pending Approval (${pendingForged.size})",
+                    text = uiTextFormat("Forged Plugins Pending Approval ({0})", pendingForged.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -328,7 +330,7 @@ fun SelfHealingAndImprovementCard(
                             }
                             if (item.smokeTestOutput.isNotBlank()) {
                                 Text(
-                                    text = "Smoke test: ${item.smokeTestOutput}",
+                                    text = uiTextFormat("Smoke test: {0}", item.smokeTestOutput),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -337,7 +339,7 @@ fun SelfHealingAndImprovementCard(
                                 TextButton(onClick = {
                                     expandedForgeId = if (expandedForgeId == item.pluginId) null else item.pluginId
                                 }) {
-                                    Text(if (expandedForgeId == item.pluginId) "Hide Source Code" else "Inspect Source Code")
+                                    Text(if (expandedForgeId == item.pluginId) uiText("Hide Source Code") else uiText("Inspect Source Code"))
                                 }
                                 if (expandedForgeId == item.pluginId) {
                                     Text(
@@ -355,7 +357,7 @@ fun SelfHealingAndImprovementCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Approve & Hot-Load")
+                                    Text(uiText("Approve & Hot-Load"))
                                 }
                                 OutlinedButton(onClick = {
                                     scope.launch {
@@ -364,7 +366,7 @@ fun SelfHealingAndImprovementCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Reject")
+                                    Text(uiText("Reject"))
                                 }
                             }
                         }
@@ -375,7 +377,7 @@ fun SelfHealingAndImprovementCard(
             val activeForged = allForged.filter { it.status.equals("ACTIVE", ignoreCase = true) }
             if (activeForged.isNotEmpty()) {
                 Text(
-                    text = "Active AI-Forged Plugins (${activeForged.size})",
+                    text = uiTextFormat("Active AI-Forged Plugins ({0})", activeForged.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -396,7 +398,7 @@ fun SelfHealingAndImprovementCard(
                                 refresh()
                             }
                         }) {
-                            Text("Uninstall")
+                            Text(uiText("Uninstall"))
                         }
                     }
                 }

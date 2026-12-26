@@ -114,6 +114,7 @@ import com.reveila.aegin.bridge.TurnStatus
 import com.reveila.aegin.bridge.VaultStats
 import com.reveila.aegin.ui.PlatformBackHandler
 import com.reveila.aegin.ui.components.ActiveLargeToolWindow
+import com.reveila.aegin.ui.components.ScrollableRowWithEdgeHint
 import com.reveila.aegin.ui.components.FormattedChatText
 import com.reveila.aegin.ui.components.LargeBrowserTakeoverDialog
 import com.reveila.aegin.ui.components.LargeDownloadTakeoverDialog
@@ -151,6 +152,7 @@ import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.uiText
 import com.reveila.aegin.ui.theme.AeginColors
 
 // Composer dock sections extracted from HomeScreen to keep its DEX method size below ART's JIT limit.
@@ -329,7 +331,7 @@ internal fun ComposerSuggestionsOverlay(
                 .padding(vertical = 6.dp)
         ) {
             Text(
-                text = if (atFileSuggestions.isNotEmpty()) "Knowledge Vault Docs" else "No matching Vault docs",
+                text = if (atFileSuggestions.isNotEmpty()) uiText("Knowledge Vault Docs") else uiText("No matching Vault docs"),
                 color = theme.subText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -347,7 +349,7 @@ internal fun ComposerSuggestionsOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Browse Knowledge Vault or tap + to attach a device file",
+                        text = uiText("Browse Knowledge Vault or tap + to attach a device file"),
                         color = theme.cyan,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -362,7 +364,7 @@ internal fun ComposerSuggestionsOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                val tokenStart = activeAtMatch.range.first
+                                val tokenStart = prompt.lastIndexOf(activeAtMatch.value).coerceAtLeast(0)
                                 val formattedRef = if (refPath.contains(" ")) "@\"$refPath\" " else "@$refPath "
                                 val updatedText = prompt.substring(0, tokenStart) + formattedRef
                                 onReplacePrompt(updatedText)
@@ -412,7 +414,8 @@ internal fun RecentSpacesStrip(
     theme: AeginColors,
     onCollapseMenus: () -> Unit,
     onSelectSpace: (String, String) -> Unit,
-    onAllSpaces: () -> Unit
+    onAllSpaces: () -> Unit,
+    onNewChatSpace: () -> Unit
 ) {
     val recentSpaces = remember(allPersistedSpaces, normalizedSpaceId, activeSpaceName) {
         AeginBridge.selectRecentSpacesForStrip(
@@ -429,7 +432,7 @@ internal fun RecentSpacesStrip(
             .padding(top = 2.dp)
     ) {
         val spaceCount = recentSpaces.size.coerceAtLeast(1)
-        val reservedForOverflowAndGaps = 46.dp + (8.dp * spaceCount)
+        val reservedForOverflowAndGaps = 46.dp + 44.dp + (8.dp * spaceCount)
         val perPillMaxWidth = ((maxWidth - reservedForOverflowAndGaps) / spaceCount)
             .coerceIn(72.dp, if (maxWidth >= 500.dp) 148.dp else 124.dp)
 
@@ -438,10 +441,21 @@ internal fun RecentSpacesStrip(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .horizontalScroll(rememberScrollState()),
+            // "+" New Chat Space — pinned at the start of the strip so it is never hidden/scrolled off.
+            // Icon-only accent circle from the shared theme pill button: identical geometry/tokens to
+            // the folder-scope circle above the composer ("selected" = accent tint per theme).
+            AeginPillButton(
+                leadingIcon = AeginIconType.PLUS,
+                selected = true,
+                onClick = {
+                    onCollapseMenus()
+                    onNewChatSpace()
+                }
+            )
+            ScrollableRowWithEdgeHint(
+                modifier = Modifier.weight(1f, fill = false),
+                edgeBackground = theme.navBarBg,
+                chevronColor = theme.cyan,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

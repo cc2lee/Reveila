@@ -3,7 +3,7 @@
 ## 2026-11-22 — JSON-Driven Multi-Brand App Theme Configuration (KMP)
 - **Context:** Manufacturing enterprise white-label apps at speed and scale requires aligning app visuals (backgrounds, pill buttons in enabled/selected/disabled states, fonts, and text/brand colors) to each customer's corporate standards without editing UI code.
 - **Decision:** Store theme presets and light/dark palettes in a shared Compose Multiplatform resource (`composeResources/files/app_theme.json`), parsed via `kotlinx.serialization` with safe fallback defaults (`AeginThemeConfigLoader`), exposed via `LocalAeginTheme` + `LocalAeginColors` + Material 3 `ColorScheme`/`Typography`, and consumed by reusable components such as `AeginPillButton`.
-- **Reference:** `memory-bank/App Theme Configuration.md`
+- **Reference:** `memory-bank/Development/UI Theme & Adaptive Layout Guide.md`
 
 ## 2026-11-23 — Unified Cluster Deployment Architecture (Companion, Home Lab, Cloud VM & Enterprise)
 - **Context:** Mobile–desktop companion pairing, home Wi-Fi AI labs (GPU towers / Mac Minis), rented personal cloud VMs, and enterprise server fleets all share the same underlying leader/worker/edge coordination problem.
@@ -45,3 +45,8 @@
 - **Reference:** `memory-bank/ADR/0031 Self-Healing Runtime.md`
 
 
+
+## 2026-12-25 — Memory Bank Rationalization & ADR Supersession Audit
+- **Context:** A read-only audit of `memory-bank/` found superseded/overlapping ADRs, obsolete early specs, and stale index/path references.
+- **Decision:** Marked superseded ADRs in place (preserving numbering 0001-0031): 0004 -> 0001/0013; 0005 -> 0001/0013; 0006 -> 0001; 0008 -> 0021/0027; 0009 -> 0001/0024; 0010 -> 0026/0028; 0012 -> 0028; 0014 -> 0023; 0015 -> 0021/0027; 0018 -> 0027; 0019 -> 0023; 0020 -> 0021/0027. Moved obsolete early specs (Agency Perimeter, Agentic AI Showroom, Flight Recorder) to `memory-bank/Archive/` and removed the empty `Technical Specifications/` folder. Fixed README ADR range/links, `App Theme Configuration.md` path references, and ADR 0016/0019 internal numbering.
+- **Reference:** `memory-bank/README.md`, `memory-bank/decisionLog.md`

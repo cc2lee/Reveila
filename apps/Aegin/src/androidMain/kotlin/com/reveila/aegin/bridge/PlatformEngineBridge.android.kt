@@ -204,7 +204,7 @@ actual object PlatformEngineBridge {
         return try {
             @Suppress("DEPRECATION")
             val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode else pkgInfo.versionCode.toLong()
+            val vCode = pkgInfo.longVersionCode
             "${vCode}:${pkgInfo.lastUpdateTime}"
         } catch (_: Exception) {
             ""
@@ -2449,6 +2449,124 @@ actual object PlatformEngineBridge {
             chunkCount = chunkCount,
             folder = getVaultFolder().folder
         )
+    }
+
+    actual fun loadUserPreferences(): String {
+        val file = androidUserPreferencesFile()
+        return if (file.exists()) runCatching { file.readText() }.getOrDefault("{}") else "{}"
+    }
+
+    actual fun saveUserPreferences(json: String) {
+        runCatching {
+            val file = androidUserPreferencesFile()
+            file.parentFile?.mkdirs()
+            file.writeText(json)
+        }
+        setStorageItem("user_preferences_json", json)
+    }
+
+    private fun androidUserPreferencesFile(): File {
+        val ctx = appContext
+        val baseDir = ctx?.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: "/data/local/tmp")
+        return File(File(File(baseDir, "reveila"), "configs"), "settings/user-preferences.json")
+    }
+
+    actual fun isVoiceInputImeSupported(): Boolean = appContext != null
+
+    /** True when [candidate] names the Aegin Voice Input IME component ("pkg/cls" or "pkg/.short"). */
+    private fun isAeginVoiceImeId(ctx: Context, candidate: String?): Boolean {
+        if (candidate.isNullOrBlank()) return false
+        return try {
+            val voiceIme = android.content.ComponentName(
+                ctx,
+                com.reveila.aegin.ime.AeginVoiceInputService::class.java
+            )
+            candidate.equals(voiceIme.flattenToString(), ignoreCase = true) ||
+                candidate.equals(voiceIme.flattenToShortString(), ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * True while "Aegin Voice Input" is the OS default keyboard. In that state a text field (e.g. the
+     * app composer used to edit a transcript) cannot bring up a typing keyboard, because our IME
+     * cannot open itself — the user must pair a different installed keyboard for typed input.
+     */
+    actual fun isVoiceInputImeDefault(): Boolean {
+        val ctx = appContext ?: return false
+        return isAeginVoiceImeId(ctx, currentInputMethodId())
+    }
+
+    /**
+     * Enabled keyboards, excluding Aegin Voice Input itself: it is the transcription IME and can
+     * never be its own pairing target for typed input. Each option carries the BCP-47 language tags
+     * of its enabled subtypes so the chooser can show which languages that keyboard can type in.
+     */
+    @Suppress("DEPRECATION")
+    actual fun listInputMethods(): List<InputMethodOption> {
+        val ctx = appContext ?: return emptyList()
+        return try {
+            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.enabledInputMethodList
+                .filterNot { info -> isAeginVoiceImeId(ctx, info.id) }
+                .map { info ->
+                    val label = info.loadLabel(ctx.packageManager)?.toString().orEmpty().ifBlank { info.id }
+                    InputMethodOption(info.id, label, keyboardLanguageTags(imm, info))
+                }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** BCP-47 language tags of [info]'s enabled subtypes (e.g. "en-US", "zh-CN"). */
+    @Suppress("DEPRECATION")
+    private fun keyboardLanguageTags(
+        imm: android.view.inputmethod.InputMethodManager,
+        info: android.view.inputmethod.InputMethodInfo
+    ): List<String> {
+        return try {
+            imm.getEnabledInputMethodSubtypeList(info, true)
+                .mapNotNull { subtype ->
+                    val tag = subtype.languageTag?.takeIf { it.isNotBlank() }
+                        ?: subtype.locale?.takeIf { it.isNotBlank() }
+                    tag?.replace('_', '-')
+                }
+                .distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    actual fun currentInputMethodId(): String? {
+        val ctx = appContext ?: return null
+        return try {
+            android.provider.Settings.Secure.getString(
+                ctx.contentResolver,
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    actual fun showInputMethodPicker() {
+        val ctx = appContext ?: return
+        try {
+            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.showInputMethodPicker()
+        } catch (_: Exception) {
+        }
+    }
+
+    actual fun openInputMethodSettings() {
+        val ctx = appContext ?: return
+        try {
+            val intent = android.content.Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+        } catch (_: Exception) {
+        }
     }
 
     actual fun getStorageItem(key: String): String? {

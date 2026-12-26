@@ -41,6 +41,8 @@ import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 @Composable
 fun VaultScopeSelectorDialog(
@@ -123,7 +125,7 @@ fun VaultScopeSelectorDialog(
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = "$vaultFolder • ${files.size} ${if (files.size == 1) "file" else "files"} indexed",
+                        text = "$vaultFolder • ${files.size} ${if (files.size == 1) uiText("file") else uiText("files")} ${uiText("indexed")}",
                         color = theme.subText,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -170,7 +172,7 @@ fun VaultScopeSelectorDialog(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = theme.cyan)
                     Spacer(modifier = Modifier.size(10.dp))
-                    Text("Scanning Knowledge Vault...", color = theme.subText, fontSize = 12.sp)
+                    Text(uiText("Scanning Knowledge Vault..."), color = theme.subText, fontSize = 12.sp)
                 }
             } else if (files.isEmpty()) {
                 Column(
@@ -230,7 +232,7 @@ fun VaultScopeSelectorDialog(
                     // Master option: Entire Knowledge Vault
                     ScopeCheckRow(
                         title = strings.vaultEntireVault,
-                        subtitle = "${files.size} ${if (files.size == 1) "file" else "files"}",
+                        subtitle = if (files.size == 1) uiTextFormat("{0} file", files.size) else uiTextFormat("{0} files", files.size),
                         checked = selectEntireVault,
                         accentColor = theme.cyan,
                         onClick = {
@@ -250,8 +252,8 @@ fun VaultScopeSelectorDialog(
                         folders.forEach { folder ->
                             val isChecked = !selectEntireVault && folder.scopeKey in selectedKeys
                             ScopeCheckRow(
-                                title = if (folder.scopeKey == "__ROOT__") "Root Files" else "${folder.displayName}/",
-                                subtitle = "${folder.fileCount} ${if (folder.fileCount == 1) "file" else "files"}",
+                                title = if (folder.scopeKey == "__ROOT__") uiText("Root Files") else "${folder.displayName}/",
+                                subtitle = if (folder.fileCount == 1) uiTextFormat("{0} file", folder.fileCount) else uiTextFormat("{0} files", folder.fileCount),
                                 checked = isChecked,
                                 accentColor = theme.primary,
                                 leadingIcon = AeginIconType.VAULT,
@@ -278,7 +280,7 @@ fun VaultScopeSelectorDialog(
                         val isChecked = !selectEntireVault && file.relativePath in selectedKeys
                         ScopeCheckRow(
                             title = file.relativePath,
-                            subtitle = "${file.chunkCount} ${if (file.chunkCount == 1) "section" else "sections"}",
+                            subtitle = if (file.chunkCount == 1) uiTextFormat("{0} section", file.chunkCount) else uiTextFormat("{0} sections", file.chunkCount),
                             checked = isChecked,
                             accentColor = theme.success,
                             onClick = {

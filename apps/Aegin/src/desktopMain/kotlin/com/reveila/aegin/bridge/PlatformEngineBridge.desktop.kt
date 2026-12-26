@@ -777,6 +777,27 @@ actual object PlatformEngineBridge {
         )
     }
 
+    actual fun loadUserPreferences(): String {
+        val file = File(activeSystemHome, "configs/settings/user-preferences.json")
+        return if (file.exists()) runCatching { file.readText() }.getOrDefault("{}") else "{}"
+    }
+
+    actual fun saveUserPreferences(json: String) {
+        runCatching {
+            val file = File(activeSystemHome, "configs/settings/user-preferences.json")
+            file.parentFile?.mkdirs()
+            file.writeText(json)
+        }
+        setStorageItem("user_preferences_json", json)
+    }
+
+    actual fun isVoiceInputImeSupported(): Boolean = false
+    actual fun isVoiceInputImeDefault(): Boolean = false
+    actual fun listInputMethods(): List<InputMethodOption> = emptyList()
+    actual fun currentInputMethodId(): String? = null
+    actual fun showInputMethodPicker() {}
+    actual fun openInputMethodSettings() {}
+
     actual fun getStorageItem(key: String): String? = storageMap[key]
 
     actual fun setStorageItem(key: String, value: String) {

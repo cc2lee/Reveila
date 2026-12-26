@@ -1,4 +1,6 @@
-# UI Localization Strategy
+# [ADR-0018]: UI Localization Strategy
+
+> **Status:** Superseded by ADR 0027 (Expo/React-Native retired)
 
 ## Basic
 

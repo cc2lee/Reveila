@@ -1,7 +1,7 @@
 # ADR 0005: Guarded Runtime for Agentic Plugin Execution
 
 ## Status
-Proposed
+Superseded by ADR 0001 (Section 3.4 Native Agentic AI Runtime Fabric) and ADR 0013
 
 ## Context
 The Reveila framework is pivoting to support Agentic AI workflows where third-party plugins must be executed autonomously. To mitigate the "Confused Deputy" problem and prevent unauthorized system access, a secure isolation layer is required.

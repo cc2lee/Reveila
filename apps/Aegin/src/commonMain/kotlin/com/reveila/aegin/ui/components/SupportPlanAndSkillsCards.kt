@@ -37,6 +37,8 @@ import com.reveila.aegin.ui.theme.AeginPillButton
 import com.reveila.aegin.ui.theme.AeginPillButtonVariant
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 /**
  * Support Plan subscription card, Priority Support Ticket composer (with opt-in sanitized diagnostics),
@@ -51,19 +53,21 @@ fun SupportPlanAndSkillsSection(
     val theme = LocalAeginColors.current
     val scope = rememberCoroutineScope()
 
+    val monthlyPlanName = uiText("Monthly")
+    val annualPlanName = uiText("Annual (Save 25%)")
     var snapshot by remember { mutableStateOf(EntitlementSnapshot()) }
     var plans by remember {
         mutableStateOf(
             listOf(
                 SupportPlanOffer(
                     id = AeginMarketplaceClient.SKU_SUPPORT_MONTHLY,
-                    name = "Monthly",
+                    name = monthlyPlanName,
                     priceDisplay = "$4.99 / mo",
                     playProductId = AeginMarketplaceClient.SKU_SUPPORT_MONTHLY
                 ),
                 SupportPlanOffer(
                     id = AeginMarketplaceClient.SKU_SUPPORT_ANNUAL,
-                    name = "Annual (Save 25%)",
+                    name = annualPlanName,
                     priceDisplay = "$44.99 / yr",
                     playProductId = AeginMarketplaceClient.SKU_SUPPORT_ANNUAL
                 )
@@ -115,13 +119,13 @@ fun SupportPlanAndSkillsSection(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Skills & Plugins Store",
+                    text = uiText("Skills & Plugins Store"),
                     color = theme.text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Add free or on-demand skills (${snapshot.installedSkills.size} installed, ${snapshot.ownedSkills.size} owned). Base Aegin remains free.",
+                    text = uiTextFormat("Add free or on-demand skills ({0} installed, {1} owned). Base Aegin remains free.", snapshot.installedSkills.size, snapshot.ownedSkills.size),
                     color = theme.subText,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
@@ -134,7 +138,7 @@ fun SupportPlanAndSkillsSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AeginPillButton(
-                text = "Browse Skills & Plugins",
+                text = uiText("Browse Skills & Plugins"),
                 onClick = onOpenSkillsStore,
                 variant = AeginPillButtonVariant.PRIMARY,
                 fontSize = 11.sp
@@ -158,7 +162,7 @@ fun SupportPlanAndSkillsSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Aegin Support Plan",
+                text = uiText("Aegin Support Plan"),
                 color = theme.text,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
@@ -254,7 +258,7 @@ fun SupportPlanAndSkillsSection(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AeginPillButton(
-                text = "Restore / Sync",
+                text = uiText("Restore / Sync"),
                 enabled = !busy,
                 onClick = {
                     scope.launch {
@@ -273,14 +277,14 @@ fun SupportPlanAndSkillsSection(
             )
             if (snapshot.hasSupportPriority) {
                 AeginPillButton(
-                    text = "Manage Subscription",
+                    text = uiText("Manage Subscription"),
                     onClick = { PlatformMarketplaceBridge.openSubscriptionManagement() },
                     variant = AeginPillButtonVariant.SURFACE,
                     fontSize = 11.sp
                 )
             }
             AeginPillButton(
-                text = if (showSyncTools) "Hide Sync" else "Sync / Key",
+                text = if (showSyncTools) uiText("Hide Sync") else uiText("Sync / Key"),
                 onClick = { showSyncTools = !showSyncTools },
                 variant = AeginPillButtonVariant.SURFACE,
                 fontSize = 11.sp
@@ -306,7 +310,7 @@ fun SupportPlanAndSkillsSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Submit Priority Support Ticket",
+                        text = uiText("Submit Priority Support Ticket"),
                         color = theme.text,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
@@ -323,21 +327,21 @@ fun SupportPlanAndSkillsSection(
                     OutlinedTextField(
                         value = ticketEmail,
                         onValueChange = { ticketEmail = it },
-                        label = { Text("Reply-to email") },
+                        label = { Text(uiText("Reply-to email")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = ticketSubject,
                         onValueChange = { ticketSubject = it },
-                        label = { Text("Subject") },
+                        label = { Text(uiText("Subject")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = ticketMessage,
                         onValueChange = { ticketMessage = it },
-                        label = { Text("Describe the issue") },
+                        label = { Text(uiText("Describe the issue")) },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -347,7 +351,7 @@ fun SupportPlanAndSkillsSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Attach sanitized diagnostic logs (no Vault/Memory/keys)",
+                            text = uiText("Attach sanitized diagnostic logs (no Vault/Memory/keys)"),
                             color = theme.subText,
                             fontSize = 11.sp,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -369,14 +373,14 @@ fun SupportPlanAndSkillsSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AeginPillButton(
-                            text = "Preview Logs",
+                            text = uiText("Preview Logs"),
                             enabled = !busy,
                             onClick = { showTicketLogsPreview = true },
                             variant = AeginPillButtonVariant.SURFACE,
                             fontSize = 11.sp
                         )
                         AeginPillButton(
-                            text = if (busy) "Submitting..." else "Send Priority Ticket",
+                            text = if (busy) "Submitting..." else uiText("Send Priority Ticket"),
                             enabled = !busy && ticketSubject.isNotBlank() && ticketMessage.isNotBlank(),
                             onClick = {
                                 scope.launch {
@@ -421,7 +425,7 @@ fun SupportPlanAndSkillsSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Cross-Device Sync (Phone ↔ Desktop)",
+                    text = uiText("Cross-Device Sync (Phone ↔ Desktop)"),
                     color = theme.text,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -429,7 +433,7 @@ fun SupportPlanAndSkillsSection(
                 OutlinedTextField(
                     value = linkEmail,
                     onValueChange = { linkEmail = it },
-                    label = { Text("Optional sync email") },
+                    label = { Text(uiText("Optional sync email")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -439,7 +443,7 @@ fun SupportPlanAndSkillsSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AeginPillButton(
-                        text = "Link Device to Email",
+                        text = uiText("Link Device to Email"),
                         enabled = !busy && linkEmail.contains("@"),
                         onClick = {
                             scope.launch {
@@ -459,7 +463,7 @@ fun SupportPlanAndSkillsSection(
                 }
 
                 Text(
-                    text = "Activate Offline License Key (RVL1)",
+                    text = uiText("Activate Offline License Key (RVL1)"),
                     color = theme.text,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -468,7 +472,7 @@ fun SupportPlanAndSkillsSection(
                 OutlinedTextField(
                     value = manualLicenseKey,
                     onValueChange = { manualLicenseKey = it },
-                    label = { Text("Paste RVL1.<payload>.<signature>") },
+                    label = { Text(uiText("Paste RVL1.<payload>.<signature>")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -478,7 +482,7 @@ fun SupportPlanAndSkillsSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AeginPillButton(
-                        text = "Activate Key",
+                        text = uiText("Activate Key"),
                         enabled = !busy && manualLicenseKey.isNotBlank(),
                         onClick = {
                             scope.launch {

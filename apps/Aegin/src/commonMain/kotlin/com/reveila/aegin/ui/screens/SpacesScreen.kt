@@ -46,6 +46,9 @@ import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.bridge.AeginDisplayMapper
 import com.reveila.aegin.bridge.SpaceThreadSummary
 import com.reveila.aegin.ui.PlatformBackHandler
+import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
@@ -141,7 +144,7 @@ fun SpacesScreen(
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = if (persistedSpaces.isEmpty()) "Organize conversations by topic"
+                        text = if (persistedSpaces.isEmpty()) uiText("Organize conversations by topic")
                         else "${persistedSpaces.size} conversation space(s)",
                         color = theme.subText,
                         fontSize = 11.sp,
@@ -170,7 +173,7 @@ fun SpacesScreen(
                     size = 13.dp
                 )
                 Text(
-                    text = "New Space",
+                    text = uiText("New Space"),
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold
@@ -230,7 +233,7 @@ fun SpacesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Your Spaces",
+                            text = uiText("Your Spaces"),
                             color = theme.text,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -250,7 +253,7 @@ fun SpacesScreen(
                         }
                     }
                     Text(
-                        text = "Tap to open chat",
+                        text = uiText("Tap to open chat"),
                         color = theme.subText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
@@ -280,10 +283,10 @@ fun SpacesScreen(
                 } else {
                     persistedSpaces.forEach { spaceItem ->
                         val rawPreview = spaceItem.summary.ifBlank {
-                            spaceItem.lastMessagePreview.ifBlank { "Tap to continue this conversation" }
+                            spaceItem.lastMessagePreview.ifBlank { uiText("Tap to continue this conversation") }
                         }
                         val previewText = AeginBridge.extractConversationSummaryText(rawPreview)
-                            .ifBlank { "Tap to continue this conversation" }
+                            .ifBlank { uiText("Tap to continue this conversation") }
                         val normalizedItemId = AeginBridge.normalizeSpaceId(spaceItem.spaceId)
                         val displayName = if (normalizedItemId == "main-space") "Assistant" else spaceItem.spaceName
                         val isCurrent = normalizedItemId == normalizedActiveId
@@ -291,7 +294,11 @@ fun SpacesScreen(
                         SpaceCardRow(
                             name = displayName,
                             preview = previewText,
-                            badgeLabel = AeginDisplayMapper.messageCountLabel(spaceItem.messageCount),
+                            badgeLabel = when {
+                                spaceItem.messageCount <= 0 -> uiText("New")
+                                spaceItem.messageCount == 1 -> uiTextFormat("{0} message", spaceItem.messageCount)
+                                else -> uiTextFormat("{0} messages", spaceItem.messageCount)
+                            },
                             isActive = isCurrent,
                             onOpen = {
                                 onLaunchSpaceInChat(spaceItem.spaceId, displayName, null)
@@ -324,18 +331,18 @@ fun SpacesScreen(
         val suggestedTopics = remember { listOf("Work", "Research", "Personal", "Coding", "Travel") }
         AlertDialog(
             onDismissRequest = { showNewSpaceDialog = false },
-            title = { Text("Create New Space") },
+            title = { Text(uiText("Create New Space")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Each Space keeps its own conversation history and summary separate from other topics.",
+                        text = uiText("Each Space keeps its own conversation history and summary separate from other topics."),
                         fontSize = 12.sp
                     )
                     OutlinedTextField(
                         value = newSpaceNameInput,
                         onValueChange = { newSpaceNameInput = it },
                         singleLine = true,
-                        placeholder = { Text("e.g., Q4 Strategy Review") },
+                        placeholder = { Text(uiText("e.g., Q4 Strategy Review")) },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
@@ -378,12 +385,12 @@ fun SpacesScreen(
                         onLaunchSpaceInChat(cleanedId, cleanedName, null)
                     }
                 ) {
-                    Text("Open Space", fontWeight = FontWeight.Bold)
+                    Text(uiText("Open Space"), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showNewSpaceDialog = false }) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )
@@ -394,9 +401,9 @@ fun SpacesScreen(
     if (deletingSpace != null) {
         AlertDialog(
             onDismissRequest = { spacePendingClear = null },
-            title = { Text("Delete '${deletingSpace.spaceName}'?") },
+            title = { Text("${uiText(uiText("Delete"))} '${deletingSpace.spaceName}'?") },
             text = {
-                Text("This will delete this Space and its saved conversation history. Immutable audit logs and scheduled tasks are not affected.")
+                Text(uiText("This will delete this Space and its saved conversation history. Immutable audit logs and scheduled tasks are not affected."))
             },
             confirmButton = {
                 TextButton(
@@ -411,12 +418,12 @@ fun SpacesScreen(
                         }
                     }
                 ) {
-                    Text("Delete Space", color = theme.danger, fontWeight = FontWeight.Bold)
+                    Text(uiText("Delete Space"), color = theme.danger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { spacePendingClear = null }) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )
@@ -434,6 +441,7 @@ private fun SpaceCardRow(
     onRequestDelete: (() -> Unit)?
 ) {
     val theme = LocalAeginColors.current
+    val strings = LocalAeginStrings.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -551,7 +559,7 @@ private fun SpaceCardRow(
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = "Reset Context",
+                        text = strings.resetContext,
                         color = theme.cyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
@@ -576,7 +584,7 @@ private fun SpaceCardRow(
                 }
             }
             Text(
-                text = "Open ›",
+                text = uiText("Open ›"),
                 color = theme.cyan,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold

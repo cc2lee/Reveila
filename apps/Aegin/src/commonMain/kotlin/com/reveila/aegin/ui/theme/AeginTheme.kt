@@ -344,6 +344,7 @@ enum class AeginIconType {
     BOLT,
     CHECK,
     CLOSE,
+    MINIMIZE,
     MENU,
     BACK,
     DEVICE,
@@ -756,6 +757,13 @@ private fun DrawScope.drawAeginVectorIcon(
             AeginIconType.CLOSE -> {
                 drawLine(tint, Offset(w * 0.24f, h * 0.24f), Offset(w * 0.76f, h * 0.76f), strokeWidth = sw, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.76f, h * 0.24f), Offset(w * 0.24f, h * 0.76f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            AeginIconType.MINIMIZE -> {
+                // "Collapse to companion dot": downward chevron pointing at a solid dot (the floating mascot).
+                drawLine(tint, Offset(w * 0.32f, h * 0.24f), Offset(w * 0.50f, h * 0.44f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.68f, h * 0.24f), Offset(w * 0.50f, h * 0.44f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.13f, center = Offset(w * 0.50f, h * 0.72f))
             }
 
             AeginIconType.MENU -> {

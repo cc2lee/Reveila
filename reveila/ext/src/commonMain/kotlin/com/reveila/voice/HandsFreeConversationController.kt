@@ -1260,6 +1260,11 @@ class HandsFreeConversationController(
                     }
                 )
             }
+            diag("utterance discarded — back to listening (awaitingFollowUp=$awaitingFollowUp)")
+            // A discarded capture (noise-only capture, explicit cancel, or a capture dropped by a mode switch) can
+            // leave the engine silent with nobody speaking. onSpeechStarted() cancelled the stuck-listening
+            // watchdog for that capture, so re-arm it here — otherwise "Listening…" could hang forever.
+            armListenWatchdog()
         }
 
         override fun onFollowUpWindowExpired() {

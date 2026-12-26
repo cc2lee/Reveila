@@ -16,7 +16,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -25,12 +29,20 @@ import java.util.concurrent.ConcurrentHashMap
  * In-memory cache for Android API 28+ native [AnimatedImageDrawable] animated WebP mascot clips.
  * Pre-warming all 4 clips (~1.9 MB total) makes state transitions (idle <-> listening <-> working <-> happy)
  * instantaneous (0ms frame swap) with crisp lossless/high-bitrate detail matching Windows Desktop.
+ *
+ * Instances are cached per [MascotVideoHost]: an [AnimatedImageDrawable] is stateful (it owns a
+ * single [Drawable.Callback] and visibility flag), so the floating "Minimized" dot must never be
+ * handed the same instance as the app window — otherwise tearing the dot down freezes the in-app
+ * mascot until it is re-attached to a view.
  */
 private object AndroidMascotWebpCache {
-    private val drawableCache = ConcurrentHashMap<Int, Drawable>()
+    private val drawableCache = ConcurrentHashMap<String, Drawable>()
 
-    fun getOrDecode(context: Context, rawResId: Int): Drawable? {
-        drawableCache[rawResId]?.let { return it }
+    private fun key(host: MascotVideoHost, rawResId: Int): String = "${host.name}:$rawResId"
+
+    fun getOrDecode(context: Context, host: MascotVideoHost, rawResId: Int): Drawable? {
+        val cacheKey = key(host, rawResId)
+        drawableCache[cacheKey]?.let { return it }
         return runCatching {
             val source = ImageDecoder.createSource(context.resources, rawResId)
             val drawable = ImageDecoder.decodeDrawable(source) { decoder, _, _ ->
@@ -39,16 +51,17 @@ private object AndroidMascotWebpCache {
             if (drawable is AnimatedImageDrawable) {
                 drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
             }
-            drawableCache.putIfAbsent(rawResId, drawable) ?: drawable
+            drawableCache.putIfAbsent(cacheKey, drawable) ?: drawable
         }.getOrNull()
     }
 
-    fun prewarmAll(context: Context) {
+    /** Pre-warms the app-window clips; the floating dot only needs the clip it is showing. */
+    fun prewarmAll(context: Context, host: MascotVideoHost) {
         val pkg = context.packageName
-        for (key in listOf("idle", "listening", "working", "happy")) {
-            val resId = context.resources.getIdentifier("mascot_$key", "raw", pkg)
-            if (resId != 0 && !drawableCache.containsKey(resId)) {
-                getOrDecode(context, resId)
+        for (clipName in listOf("idle", "listening", "working", "happy")) {
+            val resId = context.resources.getIdentifier("mascot_$clipName", "raw", pkg)
+            if (resId != 0 && !drawableCache.containsKey(key(host, resId))) {
+                getOrDecode(context, host, resId)
             }
         }
     }
@@ -61,6 +74,7 @@ actual fun PlatformMascotVideoLoop(
     fallback: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val videoHost = LocalMascotVideoHost.current
     val appContext = remember(context) { context.applicationContext ?: context }
     val resName = remember(clipKey) { "mascot_${clipKey.lowercase()}" }
     val rawResId = remember(resName, appContext) {
@@ -75,9 +89,9 @@ actual fun PlatformMascotVideoLoop(
     // Keep the previous drawable visible until the requested clip is ready (0ms flash-free swap).
     var activeDrawable by remember { mutableStateOf<Drawable?>(null) }
 
-    LaunchedEffect(rawResId) {
+    LaunchedEffect(rawResId, videoHost) {
         val decoded = withContext(Dispatchers.IO) {
-            AndroidMascotWebpCache.getOrDecode(appContext, rawResId)
+            AndroidMascotWebpCache.getOrDecode(appContext, videoHost, rawResId)
         }
         if (decoded != null) {
             (activeDrawable as? AnimatedImageDrawable)?.stop()
@@ -89,10 +103,12 @@ actual fun PlatformMascotVideoLoop(
         }
     }
 
-    // Pre-warm remaining clips in the background so future transitions are instant.
-    LaunchedEffect(appContext) {
+    // Pre-warm remaining clips in the background so future transitions are instant. The floating
+    // dot only ever renders the clip for the current phase, so it decodes on demand instead.
+    LaunchedEffect(appContext, videoHost) {
+        if (videoHost != MascotVideoHost.APP) return@LaunchedEffect
         withContext(Dispatchers.IO) {
-            AndroidMascotWebpCache.prewarmAll(appContext)
+            AndroidMascotWebpCache.prewarmAll(appContext, videoHost)
         }
     }
 
@@ -100,6 +116,25 @@ actual fun PlatformMascotVideoLoop(
         onDispose {
             (activeDrawable as? AnimatedImageDrawable)?.stop()
         }
+    }
+
+    // An AnimatedImageDrawable stops animating while its window is invisible (app sent to the
+    // background, e.g. after "Minimize"), and the cached instance is not re-attached on return, so
+    // restart it explicitly when the host becomes visible again.
+    val hostView = LocalView.current
+    val hostLifecycleOwner = remember(hostView) { hostView.findViewTreeLifecycleOwner() }
+    DisposableEffect(hostLifecycleOwner, activeDrawable) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                val drawable = activeDrawable as? AnimatedImageDrawable
+                if (drawable != null && !drawable.isRunning) {
+                    drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                    drawable.start()
+                }
+            }
+        }
+        hostLifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { hostLifecycleOwner?.lifecycle?.removeObserver(observer) }
     }
 
     Box(modifier = modifier) {

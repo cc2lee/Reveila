@@ -242,6 +242,15 @@ actual object PlatformEngineBridge {
         }
     }
 
+    actual fun loadUserPreferences(): String = getStorageItem("user_preferences_json") ?: "{}"
+    actual fun saveUserPreferences(json: String) { setStorageItem("user_preferences_json", json) }
+    actual fun isVoiceInputImeSupported(): Boolean = false
+    actual fun isVoiceInputImeDefault(): Boolean = false
+    actual fun listInputMethods(): List<InputMethodOption> = emptyList()
+    actual fun currentInputMethodId(): String? = null
+    actual fun showInputMethodPicker() {}
+    actual fun openInputMethodSettings() {}
+
     actual fun getStorageItem(key: String): String? =
         jsLocalStorageGet(key) ?: memoryStorage[key]
 

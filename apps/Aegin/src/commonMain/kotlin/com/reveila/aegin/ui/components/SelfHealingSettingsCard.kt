@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.reveila.aegin.bridge.AeginBridge
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 @Composable
 fun SelfHealingSettingsCard(
@@ -72,7 +74,7 @@ fun SelfHealingSettingsCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Self-Healing Runtime",
+                        text = uiText("Self-Healing Runtime"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -98,7 +100,7 @@ fun SelfHealingSettingsCard(
 
             if (forgeBlockedOnMobile) {
                 Text(
-                    text = "Mobile Standalone: diagnoses errors and repairs declarative tasks. Compiled plugin hot-patches require a paired Desktop or Server Lead Node.",
+                    text = uiText("Mobile Standalone: diagnoses errors and repairs declarative tasks. Compiled plugin hot-patches require a paired Desktop or Server Lead Node."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -119,7 +121,7 @@ fun SelfHealingSettingsCard(
                     }
                 }
                 Text(
-                    text = "Detected: ${status.detectedCount} · Fix Ready: ${status.patchReadyCount} · Healed: ${status.healedCount}",
+                    text = uiTextFormat("Detected: {0} · Fix Ready: {1} · Healed: {2}", status.detectedCount, status.patchReadyCount, status.healedCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -128,7 +130,7 @@ fun SelfHealingSettingsCard(
             if (pending.isNotEmpty()) {
                 HorizontalDivider()
                 Text(
-                    text = "Verified Fixes Ready for Approval (${pending.size})",
+                    text = uiTextFormat("Verified Fixes Ready for Approval ({0})", pending.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -144,16 +146,16 @@ fun SelfHealingSettingsCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Error: ${item.errorMessage}",
+                                text = uiTextFormat("Error: {0}", item.errorMessage),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
                             )
                             if (item.rootCauseDiagnosis.isNotBlank()) {
-                                Text("Diagnosis: ${item.rootCauseDiagnosis}", style = MaterialTheme.typography.bodySmall)
+                                Text(uiTextFormat("Diagnosis: {0}", item.rootCauseDiagnosis), style = MaterialTheme.typography.bodySmall)
                             }
                             if (item.verificationOutput.isNotBlank()) {
                                 Text(
-                                    text = "Verified: ${item.verificationOutput}",
+                                    text = uiTextFormat("Verified: {0}", item.verificationOutput),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -162,7 +164,7 @@ fun SelfHealingSettingsCard(
                                 TextButton(onClick = {
                                     expandedId = if (expandedId == item.incidentId) null else item.incidentId
                                 }) {
-                                    Text(if (expandedId == item.incidentId) "Hide Patch Code" else "Inspect Patch Code")
+                                    Text(if (expandedId == item.incidentId) uiText("Hide Patch Code") else uiText("Inspect Patch Code"))
                                 }
                                 if (expandedId == item.incidentId) {
                                     Text(
@@ -180,7 +182,7 @@ fun SelfHealingSettingsCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Approve & Hot-Patch")
+                                    Text(uiText("Approve & Hot-Patch"))
                                 }
                                 OutlinedButton(onClick = {
                                     scope.launch {
@@ -189,7 +191,7 @@ fun SelfHealingSettingsCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Reject")
+                                    Text(uiText("Reject"))
                                 }
                             }
                         }

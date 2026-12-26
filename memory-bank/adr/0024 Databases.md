@@ -73,7 +73,7 @@ flowchart TD
 * **Implementation:** PostgreSQL 16+ backed by Spring Boot Data JPA, Hibernate (`PostgreSQLDialect`), and Docker Compose containerization (`${REVEILA_HOME}/data/postgres`).
 * **Key Capabilities:**
   * **Sovereign Plugin Ledger:** Centralized store for authorized plugin manifests (`plugin_registry`) and enterprise runtime settings (`global_settings`).
-  * **Reactive Config Pulses (`NOTIFY/LISTEN`):** Whenever an administrator alters plugin configurations or security perimeters, a database trigger broadcasts on channel `reveila_config_updates`. Distributed Reveila nodes listen via [`ClusterSyncService`](file:///c:/IDE/Projects/Reveila-Suite/spring/core/src/main/java/com/reveila/spring/service/ClusterSyncService.java) and refresh properties instantaneously with zero downtime.
+  * **Reactive Config Pulses (`NOTIFY/LISTEN`):** Whenever an administrator alters plugin configurations or security perimeters, a database trigger broadcasts on channel `reveila_config_updates`. Distributed Reveila nodes listen via [`ClusterBridgeService`](file:///c:/IDE/Projects/Reveila-Suite/server/core/src/main/java/com/reveila/server/cluster/ClusterBridgeService.java) and refresh properties instantaneously with zero downtime.
   * **Enterprise Flight Recorder:** Stores immutable audit traces of model reasoning, security perimeter checks, and tool executions.
 
 ### 3.2 SQLite via Android Jetpack Room (`ReveilaDatabase`)
@@ -211,7 +211,7 @@ sequenceDiagram
    * Caches `content.hashCode()` per document. If non-text metadata changes or an identical document is re-saved, embedding computation is skipped, saving CPU/GPU cycles and avoiding redundant vector writes.
 4. **PostgreSQL Reactive Channel (`reveila_vector_updates`):**
    * In enterprise server mode, a database trigger on `reveila_vector_embeddings` broadcasts `NOTIFY reveila_vector_updates, COALESCE(NEW.id, OLD.id);`.
-   * [`ClusterSyncService.java`](file:///c:/IDE/Projects/Reveila-Suite/spring/core/src/main/java/com/reveila/spring/service/ClusterSyncService.java) listens on `reveila_vector_updates` across all distributed Spring Boot nodes to achieve cluster-wide synchronization.
+   * [`ClusterBridgeService.java`](file:///c:/IDE/Projects/Reveila-Suite/server/core/src/main/java/com/reveila/server/cluster/ClusterBridgeService.java) listens on `reveila_vector_updates` across all distributed Spring Boot nodes to achieve cluster-wide synchronization.
 
 ---
 
@@ -240,7 +240,7 @@ flowchart LR
 1. **Extended Multiplatform Contract ([`VectorStore.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/persistence/VectorStore.kt)):**
    * Extends the contract with default lifecycle methods: `delete(id: String): Boolean`, `count(): Int`, and `clear()`.
    * [`DefaultVectorStore.kt`](file:///c:/IDE/Projects/Reveila-Suite/reveila/core/src/commonMain/kotlin/com/reveila/persistence/DefaultVectorStore.kt) implements these with synchronized concurrent thread-safety across JVM, Android ART, iOS, and Desktop.
-2. **Enterprise `PgVectorStore` ([`PgVectorStore.java`](file:///c:/IDE/Projects/Reveila-Suite/spring/core/src/main/java/com/reveila/spring/service/PgVectorStore.java)):**
+2. **Enterprise `PgVectorStore` ([`PgVectorStore.java`](file:///c:/IDE/Projects/Reveila-Suite/server/core/src/main/java/com/reveila/server/vector/PgVectorStore.java)):**
    * Native Spring `@Service` utilizing PostgreSQL `pgvector` with HNSW index:
      ```sql
      CREATE TABLE IF NOT EXISTS reveila_vector_embeddings (

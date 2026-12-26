@@ -8,6 +8,8 @@ actual object PlatformSupportDiagnostics {
 
     actual fun collectRecentAppLogs(maxLines: Int): String = ""
 
+    actual fun collectVoiceSessionLog(maxLines: Int): String = ""
+
     actual fun sendViaConfiguredSmtp(
         toEmail: String,
         replyTo: String?,

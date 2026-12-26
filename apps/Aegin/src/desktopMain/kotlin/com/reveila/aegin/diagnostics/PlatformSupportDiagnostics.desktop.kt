@@ -19,9 +19,17 @@ actual object PlatformSupportDiagnostics {
         summary["JVM"] = "${System.getProperty("java.vendor")} ${System.getProperty("java.version")}"
         summary["App Build"] = buildVersion.ifBlank { "unknown" }
         summary["System Locale"] = Locale.getDefault().toLanguageTag()
+        summary["OS Speech Recognizer"] = com.reveila.aegin.voice.PlatformVoiceController.isOsSpeechRecognizerAvailable.toString()
+        summary["Whisper Local Available"] = com.reveila.aegin.voice.PlatformVoiceController.isWhisperLocalAvailable.toString()
+        summary["Wake-Word KWS Available"] = com.reveila.aegin.voice.PlatformVoiceController.isWakeWordKwsAvailable.toString()
+        summary["Neural VAD Supported"] = com.reveila.aegin.voice.PlatformVoiceController.isNeuralVadSupported.toString()
+        summary["Headset Connected"] = com.reveila.aegin.voice.PlatformVoiceController.isHeadsetConnected.toString()
         summary["Timestamp"] = SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())
         return summary
     }
+
+    /** Desktop has no rolling voice ring buffer: its voice lines already land in the app log files below. */
+    actual fun collectVoiceSessionLog(maxLines: Int): String = ""
 
     actual fun collectRecentAppLogs(maxLines: Int): String {
         val userHome = System.getProperty("user.home").orEmpty()

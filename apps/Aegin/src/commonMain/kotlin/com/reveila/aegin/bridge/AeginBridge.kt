@@ -754,6 +754,26 @@ expect object PlatformEngineBridge {
     suspend fun checkForAppUpdate(): AppUpdateStatus
     suspend fun downloadAndInstallAppUpdate(status: AppUpdateStatus): Pair<Boolean, String>
     fun cancelActiveInference()
+
+    // User preferences persisted in <system.home>/configs/settings/user-preferences.json.
+    fun loadUserPreferences(): String
+    fun saveUserPreferences(json: String)
+
+    // Voice Input keyboard / IME selection hooks (Android only; other targets return safe defaults).
+    fun isVoiceInputImeSupported(): Boolean
+
+    /**
+     * True while the Aegin Voice Input IME is the OS default (current) keyboard. Only in that state
+     * does the user need to pair a separate text-input keyboard: a keyboard cannot open itself when
+     * a text field asks for typed input.
+     */
+    fun isVoiceInputImeDefault(): Boolean
+
+    /** Enabled keyboards that can pair with Aegin Voice Input (never includes the Aegin IME itself). */
+    fun listInputMethods(): List<InputMethodOption>
+    fun currentInputMethodId(): String?
+    fun showInputMethodPicker()
+    fun openInputMethodSettings()
 }
 
 /**

@@ -251,7 +251,7 @@ The implementation was verified through multiplatform automated test suites and 
 
 ## 7. Related Architecture Decision Records
 
-- [ADR 0001: Architecture Principals](file:///C:/IDE/Projects/Reveila-Suite/memory-bank/ADR/0001%20Architecture%20Principals.md) &ndash; Sovereign local-first execution.
+- [ADR 0001: Architecture Principles](file:///C:/IDE/Projects/Reveila-Suite/memory-bank/ADR/0001%20Architecture%20Principles.md) &ndash; Sovereign local-first execution.
 - [ADR 0013: Plugin-Based Security Architecture](file:///C:/IDE/Projects/Reveila-Suite/memory-bank/ADR/0013%20Plugin-Based%20Security%20Architecture.md) &ndash; Method-level access control and proxy boundaries.
 - [ADR 0023: Agentic AI Runtime Fabric and Sovereign Governance](file:///C:/IDE/Projects/Reveila-Suite/memory-bank/ADR/0023%20Agentic%20AI%20Runtime%20Fabric%20and%20Sovereign%20Governance.md) &ndash; Dual-model governance, DLP redaction, and flight recording.
 - [ADR 0024: Database Architecture & Sovereign Persistence Strategy](file:///C:/IDE/Projects/Reveila-Suite/memory-bank/ADR/0024%20Databases.md) &ndash; Hexagonal data layer and storage neutrality.

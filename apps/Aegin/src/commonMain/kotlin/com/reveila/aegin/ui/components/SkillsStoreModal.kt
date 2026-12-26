@@ -51,6 +51,8 @@ import com.reveila.aegin.ui.theme.AeginPillButtonVariant
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 /**
  * Full-screen Skills & Plugins Store modal supporting:
@@ -144,7 +146,7 @@ fun SkillsStoreModal(
                     }
                     Column {
                         Text(
-                            text = "Skills & Plugins Store",
+                            text = uiText("Skills & Plugins Store"),
                             color = theme.text,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -152,7 +154,7 @@ fun SkillsStoreModal(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Signed on-demand skills • ${entitlements.installedSkills.size} installed",
+                            text = uiTextFormat("Signed on-demand skills • {0} installed", entitlements.installedSkills.size),
                             color = theme.subText,
                             fontSize = 11.sp
                         )
@@ -232,7 +234,7 @@ fun SkillsStoreModal(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = theme.cyan)
                         Spacer(modifier = Modifier.size(10.dp))
-                        Text("Loading Skills catalog...", color = theme.subText, fontSize = 12.sp)
+                        Text(uiText("Loading Skills catalog..."), color = theme.subText, fontSize = 12.sp)
                     }
                 } else if (filteredSkills.isEmpty()) {
                     Box(
@@ -245,7 +247,7 @@ fun SkillsStoreModal(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (selectedFilter == "Installed") "No skills installed yet. Browse 'All' to add your first skill."
+                            text = if (selectedFilter == "Installed") uiText("No skills installed yet. Browse 'All' to add your first skill.")
                             else "No skills match this filter.",
                             color = theme.subText,
                             fontSize = 12.sp
@@ -325,13 +327,13 @@ fun SkillsStoreModal(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Publish a Community Skill (.rskill)",
+                                text = uiText("Publish a Community Skill (.rskill)"),
                                 color = theme.text,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Submit declarative JSON skills for automated security audit & Reveila countersigning.",
+                                text = uiText("Submit declarative JSON skills for automated security audit & Reveila countersigning."),
                                 color = theme.subText,
                                 fontSize = 11.sp
                             )
@@ -348,20 +350,20 @@ fun SkillsStoreModal(
                         OutlinedTextField(
                             value = submitEmail,
                             onValueChange = { submitEmail = it },
-                            label = { Text("Publisher email") },
+                            label = { Text(uiText("Publisher email")) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = submitBundleJson,
                             onValueChange = { submitBundleJson = it },
-                            label = { Text("Declarative .rskill JSON bundle") },
+                            label = { Text(uiText("Declarative .rskill JSON bundle")) },
                             minLines = 3,
                             maxLines = 6,
                             modifier = Modifier.fillMaxWidth()
                         )
                         AeginPillButton(
-                            text = if (submitting) "Auditing & Submitting..." else "Submit for Security Review",
+                            text = if (submitting) uiText("Auditing & Submitting...") else uiText("Submit for Security Review"),
                             enabled = !submitting && submitBundleJson.isNotBlank(),
                             onClick = {
                                 scope.launch {
@@ -468,7 +470,7 @@ private fun SkillStoreCard(
 
         if (skill.permissions.isNotEmpty()) {
             Text(
-                text = "Permissions: ${skill.permissions.joinToString(" • ")}",
+                text = uiTextFormat("Permissions: {0}", skill.permissions.joinToString(" • ")),
                 color = theme.subText,
                 fontSize = 10.sp,
                 lineHeight = 14.sp
@@ -497,7 +499,7 @@ private fun SkillStoreCard(
             } else {
                 if (installedVersion != skill.version) {
                     AeginPillButton(
-                        text = if (isBusy) "Updating..." else "Update to v${skill.version}",
+                        text = if (isBusy) uiText("Updating...") else uiTextFormat("Update to v{0}", skill.version),
                         enabled = !isBusy,
                         onClick = onInstallOrBuy,
                         variant = AeginPillButtonVariant.PRIMARY,

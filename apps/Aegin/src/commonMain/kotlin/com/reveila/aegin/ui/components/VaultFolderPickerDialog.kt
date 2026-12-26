@@ -41,6 +41,8 @@ import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 @Composable
 fun VaultFolderPickerDialog(
@@ -105,7 +107,7 @@ fun VaultFolderPickerDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Select Folder",
+                    text = uiText("Select Folder"),
                     color = theme.text,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Black
@@ -198,7 +200,7 @@ fun VaultFolderPickerDialog(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.SEARCH,
-                        text = "Browse OS",
+                        text = uiText("Browse OS"),
                         tint = theme.accent,
                         iconSize = 13.dp,
                         fontSize = 12.sp,
@@ -221,7 +223,7 @@ fun VaultFolderPickerDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Selected Folder",
+                        text = uiText("Selected Folder"),
                         color = theme.subText,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Black
@@ -260,7 +262,7 @@ fun VaultFolderPickerDialog(
 
             // Existing Folders List
             Text(
-                text = "Folders ($currentParent)",
+                text = uiTextFormat("Folders ({0})", currentParent),
                 color = theme.subText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
@@ -286,7 +288,7 @@ fun VaultFolderPickerDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No subfolders yet. Create a new folder below or use '$selectedPath'.",
+                            text = uiTextFormat("No subfolders yet. Create a new folder below or use '{0}'.", selectedPath),
                             color = theme.subText,
                             fontSize = 12.sp
                         )
@@ -347,7 +349,7 @@ fun VaultFolderPickerDialog(
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "Open →",
+                                    text = uiText("Open →"),
                                     color = theme.subText,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
@@ -360,7 +362,7 @@ fun VaultFolderPickerDialog(
 
             // Create New Folder Section
             Text(
-                text = "New Folder",
+                text = uiText("New Folder"),
                 color = theme.subText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
@@ -378,7 +380,7 @@ fun VaultFolderPickerDialog(
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                     placeholder = {
-                        Text("New folder name (e.g. Project Docs)", color = theme.subText, fontSize = 12.sp)
+                        Text(uiText("New folder name (e.g. Project Docs)"), color = theme.subText, fontSize = 12.sp)
                     },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = theme.text,
@@ -411,7 +413,7 @@ fun VaultFolderPickerDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "+ Create",
+                        text = uiText("+ Create"),
                         color = if (canCreate) Color.White else theme.subText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Black
@@ -467,7 +469,7 @@ fun VaultFolderPickerDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Use Selected Folder",
+                        text = uiText("Use Selected Folder"),
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Black

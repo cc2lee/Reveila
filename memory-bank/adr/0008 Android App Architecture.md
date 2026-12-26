@@ -1,7 +1,7 @@
 # ADR 0008: Android Native Service & Universal Mobile App Architecture
 
 ## Status
-Accepted / Implemented
+Superseded by ADR 0021 (Multi-Platform App Architecture) and ADR 0027 (Expo/React-Native retired)
 
 ## Context & Architectural Motivation
 The Reveila platform operates as a decentralized, sovereign runtime that can run across desktops, servers, and mobile devices. On Android, Reveila runs as a native Android **Foreground Service** (`ReveilaService`) hosting the Kotlin Multiplatform (KMP) `Reveila` core engine. 

@@ -27,6 +27,10 @@ import com.reveila.aegin.bridge.PlatformEngineBridge
 import com.reveila.aegin.diagnostics.PlatformSupportDiagnostics
 import com.reveila.aegin.marketplace.PlatformMarketplaceBridge
 import com.reveila.aegin.ui.AeginApp
+import com.reveila.aegin.ui.AeginWindowController
+import com.reveila.aegin.ui.AeginWindowUiState
+import com.reveila.aegin.ui.mascot.AeginMascotController
+import com.reveila.aegin.ui.mascot.AndroidOverlayMascotHost
 import com.reveila.aegin.voice.PlatformVoiceController
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +41,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var audioPermissionLauncher: ActivityResultLauncher<String>
     private var lastAppliedDarkTheme: Boolean = true
     private var pendingSharedDraft by mutableStateOf<String?>(null)
+    private val mascotController = AeginMascotController()
+    private val windowController = AeginWindowController(
+        initial = AeginWindowUiState(isMinimized = false, isStandaloneWindow = false, supportsMinimize = true),
+        onMinimize = { minimizeToCompanion() },
+        onRestore = { restoreFromCompanion() },
+        onRequestOverlayPermission = { requestOverlayPermission() }
+    )
+    private var overlayMascotHost: AndroidOverlayMascotHost? = null
+    private var awaitingOverlayPermissionForMinimize = false
     private val backgroundMemoryHandler = Handler(Looper.getMainLooper())
     private val backgroundMemoryReleaseRunnable = Runnable {
         PlatformEngineBridge.releaseLocalMemoryOnBackground(aggressive = false)
@@ -62,6 +75,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Handles device default-assistant invocations (ACTION_ASSIST / VOICE_ASSIST) by routing the
+     * recognized or typed query into the Aegin composer via [pendingSharedDraft].
+     */
+    private fun handleAssistantIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_ASSIST && action != "android.intent.action.VOICE_ASSIST") return
+        val query = extractAssistantQuery(intent)
+        if (query.isNotBlank()) {
+            pendingSharedDraft = query
+        }
+    }
+
+    private fun extractAssistantQuery(intent: Intent): String {
+        intent.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+            ?.mapNotNull { it?.trim() }
+            ?.firstOrNull { it.isNotBlank() }
+            ?.let { return it }
+        intent.getStringExtra(android.app.SearchManager.QUERY)?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        return ""
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -69,9 +106,17 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         handleShareIntent(intent)
+        handleAssistantIntent(intent)
         PlatformEngineBridge.attachContext(applicationContext)
         PlatformMarketplaceBridge.attachActivity(this)
         PlatformSupportDiagnostics.attachAndroidHost(this)
+        overlayMascotHost = AndroidOverlayMascotHost(
+            context = applicationContext,
+            controller = mascotController,
+            onMascotTapped = { runOnUiThread { restoreFromCompanion(bringToFront = true) } }
+        )
+        windowController.setStandaloneWindow(isInMultiWindowMode)
+        windowController.setOverlayPermissionGranted(Settings.canDrawOverlays(this))
 
         folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
             PlatformEngineBridge.onSystemFolderPicked(uri)
@@ -142,6 +187,8 @@ class MainActivity : ComponentActivity() {
         // never blocks the UI thread or starves SystemUI transitions.
         setContent {
             AeginApp(
+                mascotController = mascotController,
+                windowController = windowController,
                 sharedDraftText = pendingSharedDraft,
                 onConsumedSharedDraft = { pendingSharedDraft = null },
                 onDarkThemeChanged = { dark ->
@@ -165,6 +212,68 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Collapses Aegin into the floating mascot dot (full-screen "Minimize" action). */
+    private fun minimizeToCompanion() {
+        runOnUiThread {
+            if (!Settings.canDrawOverlays(this)) {
+                windowController.setOverlayPermissionGranted(false)
+                requestOverlayPermission()
+                return@runOnUiThread
+            }
+            // Attach the floating dot *before* sending the task to the back: if the WindowManager
+            // rejects the overlay (permission revoked after the check above, or policy block) the
+            // user must never be left with neither the window nor the dot.
+            val overlayShown = overlayMascotHost?.show() == true
+            if (!overlayShown) {
+                windowController.setOverlayPermissionGranted(false)
+                windowController.setMinimized(false)
+                if (!Settings.canDrawOverlays(this)) requestOverlayPermission()
+                return@runOnUiThread
+            }
+            windowController.setMinimized(true)
+            moveTaskToBack(true)
+        }
+    }
+
+    /** Opens the OS "Display over other apps" screen so the user can grant the overlay permission. */
+    private fun requestOverlayPermission() {
+        awaitingOverlayPermissionForMinimize = true
+        val appIntent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        try {
+            startActivity(appIntent)
+        } catch (_: Exception) {
+            awaitingOverlayPermissionForMinimize = false
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Restores Aegin from the floating mascot dot (optionally bringing the activity to front). */
+    private fun restoreFromCompanion(bringToFront: Boolean = false) {
+        runOnUiThread {
+            windowController.setMinimized(false)
+            if (bringToFront) {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                startActivity(intent)
+            }
+            // Dismiss the dot *after* requesting the foreground window: starting an activity from
+            // the background relies on the app still owning a visible window on Android 12+.
+            overlayMascotHost?.dismiss()
+        }
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        windowController.setStandaloneWindow(isInMultiWindowMode)
+    }
+
     override fun onStart() {
         super.onStart()
         backgroundMemoryHandler.removeCallbacks(backgroundMemoryReleaseRunnable)
@@ -173,6 +282,20 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         PlatformEngineBridge.triggerBackgroundDeltaScan()
+        val canOverlay = Settings.canDrawOverlays(this)
+        windowController.setOverlayPermissionGranted(canOverlay)
+        if (awaitingOverlayPermissionForMinimize) {
+            awaitingOverlayPermissionForMinimize = false
+            if (canOverlay) {
+                minimizeToCompanion()
+                return
+            }
+        }
+        // Returning to the foreground (e.g., tapping the Recents card, launcher icon, or an intent)
+        // must always present the normal window, never the minimized floating dot.
+        if (windowController.state.value.isMinimized) {
+            restoreFromCompanion(bringToFront = false)
+        }
     }
 
     override fun onStop() {
@@ -188,14 +311,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        handleAssistantIntent(intent)
     }
 
     override fun onDestroy() {
         backgroundMemoryHandler.removeCallbacks(backgroundMemoryReleaseRunnable)
         PlatformMarketplaceBridge.detachActivity(this)
+        overlayMascotHost?.dismiss()
         super.onDestroy()
     }
 
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {

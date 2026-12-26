@@ -1,7 +1,7 @@
 # ADR 0010: Scaling Plugins via Sovereign Registry
 
 ## Status
-**ACCEPTED** | March 15, 2026 *(Cluster synchronization evolved in [ADR 0026: Reveila Runtime Cluster Architecture](0026%20Reveila%20Runtime%20Cluster%20Architecture.md) to use native zero-database `ClusterService` broadcasts with optional PostgreSQL bridging.)*
+**Superseded by ADR 0026 and ADR 0028** | March 15, 2026 *(Cluster synchronization evolved in [ADR 0026: Reveila Runtime Cluster Architecture](0026%20Reveila%20Runtime%20Cluster%20Architecture.md) to use native zero-database `ClusterService` broadcasts with optional PostgreSQL bridging.)*
 
 ## Context
 As the Reveila AI Fabric moves from a single-node prototype to a distributed cluster environment, the original method of manual JSON configuration for plugins and settings has become a bottleneck. We need a way to dynamically register agents, manage their lifecycle across multiple nodes, and ensure real-time configuration consistency without system restarts.
@@ -13,7 +13,7 @@ We have implemented a **Sovereign Plugin Registry** architecture that moves the 
 
 #### 1. Manifest-First Discovery
 Plugins are now self-describing. Every agent (JAR or folder) must contain a `reveila-plugin.json` manifest.
-- **Service:** [`PluginScannerService.java`](../../reveila/core/src/main/java/com/reveila/system/PluginScannerService.java)
+- **Service:** `PluginScannerService.java`
 - **Benefit:** Allows for "Plug-and-Play" agent deployment. Creators bundle their own definitions (version, capabilities, main class), which are automatically ingested by the Fabric.
 
 #### 2. The Sovereign Ledger (PostgreSQL)
@@ -24,7 +24,7 @@ Instead of local files, authorized plugins and global settings are stored in the
 #### 3. Reactive Cluster Synchronization (The "Pulse")
 To ensure sub-second consistency across the cluster, we utilized the PostgreSQL **NOTIFY/LISTEN** mechanism.
 - **The Trigger:** Database-level triggers broadcast a "Pulse" on the `reveila_config_updates` channel whenever a registry or setting table is modified.
-- **The Listener:** [`ClusterSyncService.java`](../../spring/core/src/main/java/com/reveila/spring/service/ClusterSyncService.java) maintains a persistent connection and listens for these pulses.
+- **The Listener:** `ClusterSyncService.java` maintains a persistent connection and listens for these pulses.
 - **The Action:** Upon receiving a pulse, every node in the cluster automatically triggers a `loadProperties(Properties overrides)` event, pulling the latest state from the database.
 
 #### 4. Targeted Cluster Roles (Elastic Agent Orchestration)

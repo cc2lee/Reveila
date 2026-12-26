@@ -124,4 +124,113 @@ class ContinuousListeningTest {
         assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_START), run(true, 0.02f, 400))
         assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), run(false, 0.4f, 1800))
     }
+
+    @Test
+    fun neuralOnsetNoiseGateRejectsGustOnsetsButKeepsSpeech() {
+        // Cabin noise is already noise-suppressed before the VAD; a vent gust stays near the tracked floor while
+        // real speech clears it, so only onsets are gated (see NEURAL_ONSET_NOISE_MULTIPLIER in the Android engine).
+        val ep = UtteranceEndpointer(
+            onsetMs = 120L,
+            endSilenceMs = 1000L,
+            neuralEndSilenceMs = 600L,
+            neuralOnsetNoiseMultiplier = 1.8f,
+            neuralOnsetMinRms = 0.012f
+        )
+        fun run(speech: Boolean, rms: Float, ms: Long): List<UtteranceEndpointer.Event> {
+            val out = mutableListOf<UtteranceEndpointer.Event>()
+            var t = 0L
+            while (t < ms) {
+                val e = ep.feedVoicing(speech, rms, 20L)
+                if (e != UtteranceEndpointer.Event.NONE) out.add(e)
+                t += 20L
+            }
+            return out
+        }
+        // Calibrate the tracked noise floor at the denoised cabin noise level.
+        assertTrue(run(false, 0.02f, 1000).isEmpty())
+        // A gust the neural VAD scores as speech but that sits near the floor must not start an utterance.
+        assertTrue(run(true, 0.03f, 400).isEmpty(), "gust below the noise gate must not start an utterance")
+        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_START), run(true, 0.10f, 300))
+        // Inside an utterance the gate is off, so a quiet syllable still extends the utterance.
+        assertTrue(run(true, 0.03f, 600).isEmpty())
+        assertEquals(listOf(UtteranceEndpointer.Event.SPEECH_END), run(false, 0.02f, 1000))
+    }
+
+    @Test
+    fun neuralOnsetGateIsDisabledByDefault() {
+        // With the gate off the pure neural decision stands, so loud non-speech never hides quiet speech.
+        val ep = UtteranceEndpointer()
+        var t = 0L
+        while (t < 1000L) {
+            assertEquals(UtteranceEndpointer.Event.NONE, ep.feedVoicing(false, 0.4f, 20L))
+            t += 20L
+        }
+        var ev = UtteranceEndpointer.Event.NONE
+        while (ev == UtteranceEndpointer.Event.NONE && t < 1600L) {
+            ev = ep.feedVoicing(true, 0.02f, 20L)
+            t += 20L
+        }
+        assertEquals(UtteranceEndpointer.Event.SPEECH_START, ev)
+    }
+
+    @Test
+    fun neuralOnsetGateStillAcceptsQuietRoomSoftSpeech() {
+        // Quiet room: the denoised floor sits at the endpointer's 0.004 clamp, and the Android engine's absolute
+        // floor (0.006) stays below the relative rule (0.004 * 1.8 = 0.0072), so soft arm's-length speech
+        // (~0.008-0.02 RMS, see the standby AGC) must still open an utterance instead of sticking on "Listening…".
+        val ep = UtteranceEndpointer(
+            onsetMs = 120L,
+            neuralEndSilenceMs = 600L,
+            neuralOnsetNoiseMultiplier = 1.8f,
+            neuralOnsetMinRms = 0.006f
+        )
+        var t = 0L
+        while (t < 600L) {
+            assertEquals(UtteranceEndpointer.Event.NONE, ep.feedVoicing(false, 0.003f, 20L))
+            t += 20L
+        }
+        assertEquals(0.004f, ep.noiseFloor, 1e-6f, "quiet-room floor clamps at 0.004")
+        assertEquals(0.0072f, ep.neuralOnsetGateRms, 1e-5f)
+        var ev = UtteranceEndpointer.Event.NONE
+        while (ev == UtteranceEndpointer.Event.NONE && t < 1200L) {
+            ev = ep.feedVoicing(true, 0.008f, 20L)
+            t += 20L
+        }
+        assertEquals(UtteranceEndpointer.Event.SPEECH_START, ev, "soft quiet-room speech must not be gated")
+    }
+
+    @Test
+    fun gustDoesNotInflateTheNeuralGateIntoBlockingSpeech() {
+        // A transient vent gust must not drag the tracked floor (and therefore the gate) up far enough to block
+        // the user who starts talking right afterwards. An over-estimated floor sticks on "Listening…", while an
+        // under-estimated one only risks a recoverable false onset — so the gated floor rises slowly.
+        val ep = UtteranceEndpointer(
+            onsetMs = 120L,
+            neuralEndSilenceMs = 600L,
+            neuralOnsetNoiseMultiplier = 1.8f,
+            neuralOnsetMinRms = 0.006f
+        )
+        var t = 0L
+        while (t < 1000L) {
+            assertEquals(UtteranceEndpointer.Event.NONE, ep.feedVoicing(false, 0.012f, 20L))
+            t += 20L
+        }
+        assertEquals(0.012f, ep.noiseFloor, 1e-5f)
+        // 2 s gust scored as speech but below the gate: never opens an utterance, and only slowly lifts the floor.
+        var gustEv = UtteranceEndpointer.Event.NONE
+        while (t < 3000L) {
+            val e = ep.feedVoicing(true, 0.02f, 20L)
+            if (e != UtteranceEndpointer.Event.NONE) gustEv = e
+            t += 20L
+        }
+        assertEquals(UtteranceEndpointer.Event.NONE, gustEv, "a sub-gate gust must not start an utterance")
+        assertTrue(ep.noiseFloor < 0.018f, "floor must not chase a gust (was ${ep.noiseFloor})")
+        // Speech right after the gust (~2.7x the base noise, above the gate) is still detected.
+        var ev = UtteranceEndpointer.Event.NONE
+        while (ev == UtteranceEndpointer.Event.NONE && t < 4000L) {
+            ev = ep.feedVoicing(true, 0.033f, 20L)
+            t += 20L
+        }
+        assertEquals(UtteranceEndpointer.Event.SPEECH_START, ev, "speech after a gust must not be gated away")
+    }
 }

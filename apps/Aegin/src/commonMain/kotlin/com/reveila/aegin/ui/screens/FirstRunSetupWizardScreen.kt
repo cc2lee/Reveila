@@ -63,6 +63,8 @@ import com.reveila.aegin.ui.theme.AeginPillButton
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 /**
  * First-Run Setup Wizard: verifies the two essential prerequisites before entering chat:
@@ -605,7 +607,7 @@ fun FirstRunSetupWizardScreen(
                             quickApiKey = it
                             quickModelFeedback = null
                         },
-                        label = { Text("$selectedQuickProvider API Key", fontSize = 12.sp) },
+                        label = { Text(uiTextFormat("{0} API Key", selectedQuickProvider), fontSize = 12.sp) },
                         placeholder = { Text(strings.wizardPasteApiKey, fontSize = 12.sp) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -637,7 +639,7 @@ fun FirstRunSetupWizardScreen(
                     ) {
                         TextButton(onClick = onOpenFullSettings) {
                             Text(
-                                text = if (canRunOnDevice) strings.wizardOnDeviceOrOllama else "Self-Hosted / Cluster",
+                                text = if (canRunOnDevice) strings.wizardOnDeviceOrOllama else uiText("Self-Hosted / Cluster"),
                                 color = theme.subText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold

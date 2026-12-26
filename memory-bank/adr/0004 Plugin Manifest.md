@@ -1,6 +1,6 @@
 # [ADR-0004]: Plugin Metadata and Manifest Standard
 
-* **Status:** Accepted
+* **Status:** Superseded by ADR 0001 (§4.2 Plugin Manifest Standard) and ADR 0013
 * **Deciders:** Charles Lee
 * **Date:** 2026-01-18
 * **Tags:** #architecture #manifest #json #metadata

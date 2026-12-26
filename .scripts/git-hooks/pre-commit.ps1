@@ -53,4 +53,39 @@ if ($violations.Count -gt 0) {
     exit 1
 }
 
+# Optional scoped i18n check (only when Aegin UI files are staged)
+$aeginUiStaged = $stagedFiles | Where-Object {
+    $_ -match '^apps/Aegin/src/commonMain/kotlin/com/reveila/aegin/ui/.*\.kt$' -and
+    $_ -notmatch '/i18n/UiText\.kt$'
+}
+
+$repoRoot = (git rev-parse --show-toplevel).Trim()
+$envLocal = Join-Path $repoRoot '.env.local'
+
+if (Test-Path -Path $envLocal) {
+    foreach ($line in Get-Content -Path $envLocal) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
+        if ($trimmed -match '^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+            $name  = $matches[1]
+            $value = $matches[2].Trim().Trim('"').Trim("'")
+            if ($name -eq 'SKIP_I18N_CHECK' -and [string]::IsNullOrEmpty($env:SKIP_I18N_CHECK)) {
+                $env:SKIP_I18N_CHECK = $value
+            }
+        }
+    }
+}
+
+if ($aeginUiStaged -and ($env:SKIP_I18N_CHECK -ne '1')) {
+    $repoRoot    = (git rev-parse --show-toplevel).Trim()
+    $i18nScript  = Join-Path $repoRoot 'scripts/check-aegin-i18n.ps1'
+    if (Test-Path -Path $i18nScript) {
+        & pwsh.exe -NoProfile -File $i18nScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[Reveila Pre-Commit Guard] i18n check failed. Set SKIP_I18N_CHECK=1 to bypass temporarily." -ForegroundColor Yellow
+            exit 1
+        }
+    }
+}
+
 exit 0

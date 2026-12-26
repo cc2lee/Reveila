@@ -1,4 +1,6 @@
-# Modularization
+# [ADR-0009]: Modularization
+
+> **Status:** Superseded by ADR 0001 (§2.4 Hexagonal Architecture) and ADR 0024 (Databases)
 
 ## The hexagonal architecture
 

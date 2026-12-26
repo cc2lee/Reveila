@@ -45,6 +45,82 @@ class SupportDiagnosticsTest {
     }
 
     @Test
+    fun sanitizerRedactsEveryTranscriptShapeInTheVoiceLogs() {
+        val raw = """
+            12-22 12:44:33.500 W AeginVoice: Piped OS STT onError=7 partial='what is my bank balance'
+            12-22 12:44:33.600 D AeginVoice: OS-STT barge-in partial='hey aegis stop'
+            12-22 12:44:33.700 I AeginVoice: OS-STT barge-in 'Reveila_Listen' suppressed (Aegis's own name being spoken, text='reveila listen now')
+            12-22 12:44:33.800 I AeginVoice: Promoting rescued OS STT partial transcript to final: 'my private notes'
+            12-22 12:44:33.900 I AeginVoice: Filtered Whisper non-speech artifact: '(applause)'
+            12-22 12:44:34.000 W AeginVoice: OS STT onError code=7 autoStop=true rescuedPartial='resume the timer'
+        """.trimIndent()
+
+        val scrubbed = SupportLogSanitizer.sanitize(raw)
+
+        assertFalse(scrubbed.contains("bank balance"))
+        assertFalse(scrubbed.contains("hey aegis stop"))
+        assertFalse(scrubbed.contains("reveila listen now"))
+        assertFalse(scrubbed.contains("my private notes"))
+        assertFalse(scrubbed.contains("applause"))
+        assertFalse(scrubbed.contains("resume the timer"))
+        // Only the length markers remain, so support can still see "a 23-char partial arrived".
+        assertTrue(scrubbed.contains("partial='[REDACTED_TRANSCRIPT len=23]'"))
+        assertTrue(scrubbed.contains("partial='[REDACTED_TRANSCRIPT len=14]'"))
+        assertTrue(scrubbed.contains("text='[REDACTED_TRANSCRIPT len=18]'"))
+        // Diagnostic scaffolding around the redacted payload survives.
+        assertTrue(scrubbed.contains("Piped OS STT onError=7"))
+        assertTrue(scrubbed.contains("OS-STT barge-in 'Reveila_Listen' suppressed"))
+        assertTrue(scrubbed.contains("autoStop=true"))
+    }
+
+    @Test
+    fun sanitizerRedactsAdditionalCredentialAndPersonalDataShapes() {
+        val raw = """
+            12-22 12:44:35.000 D Net: GET https://api.example.com/v1/chat?token=abc123secret&model=fast
+            12-22 12:44:35.100 D Auth: id_token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+            12-22 12:44:35.200 D Cloud: using AKIAIOSFODNN7EXAMPLE for uploads
+            12-22 12:44:35.300 D Http: Cookie: sessionid=a1b2c3d4e5f6; theme=dark
+            12-22 12:44:35.400 D Vault: card holder ssn 123-45-6789 matched
+            12-22 12:44:35.500 D Files: reading ~/Documents/Reveila/notes.md
+        """.trimIndent()
+
+        val scrubbed = SupportLogSanitizer.sanitize(raw)
+
+        assertFalse(scrubbed.contains("abc123secret"))
+        assertFalse(scrubbed.contains("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"))
+        assertFalse(scrubbed.contains("AKIAIOSFODNN7EXAMPLE"))
+        assertFalse(scrubbed.contains("a1b2c3d4e5f6"))
+        assertFalse(scrubbed.contains("123-45-6789"))
+        assertFalse(scrubbed.contains("Documents/Reveila/notes.md"))
+        assertTrue(scrubbed.contains("?token=[REDACTED]"))
+        assertTrue(scrubbed.contains("[REDACTED_JWT]"))
+        assertTrue(scrubbed.contains("[REDACTED_KEY]"))
+        assertTrue(scrubbed.contains("[REDACTED_NUMBER]"))
+        assertTrue(scrubbed.contains("[USER_HOME]"))
+        // Unrelated request parameters and diagnostics stay readable.
+        assertTrue(scrubbed.contains("model=fast"))
+        assertTrue(scrubbed.contains("theme=dark"))
+    }
+
+    @Test
+    fun sanitizerKeepsVoiceDetectionDiagnosticsIntact() {
+        // The lines the voice engine emits for support must survive sanitization verbatim.
+        val diagnostic = "12-22 12:44:36.000 I AeginVoiceLog: AeginVoice: Continuous mic level avg=0.0416 " +
+            "peak=0.0850 cleanAvg=0.0091 floor=0.0152 gate=0.0274 vadFrames=75 sileroSpeech=7 " +
+            "gateBlocked=3(0.0198) inUtterance=false state=FOLLOW_UP_WAIT source=9"
+        val onset = "12-22 12:44:36.100 I AeginVoiceLog: AeginVoice: speech onset: state=FOLLOW_UP_WAIT " +
+            "cleanRms=0.0912 rawRms=0.1400 floor=0.0152 gate=0.0274 vad=neural(speech=true) gateBlockedFrames=3"
+        val ended = "12-22 12:44:38.200 I AeginVoiceLog: AeginVoice: utterance capture ended: reason=speechEnd " +
+            "durMs=2140 wakeConfirmed=true discard=false wakeOnlyPause=false samples=34240 floor=0.0152"
+        val wake = "12-22 12:44:31.000 I AeginVoiceLog: AeginVoice: Standby command detected: keyword=Reveila_Listen"
+
+        assertEquals(diagnostic, SupportLogSanitizer.sanitizeLine(diagnostic))
+        assertEquals(onset, SupportLogSanitizer.sanitizeLine(onset))
+        assertEquals(ended, SupportLogSanitizer.sanitizeLine(ended))
+        assertEquals(wake, SupportLogSanitizer.sanitizeLine(wake))
+    }
+
+    @Test
     fun sanitizerEnforcesMaxLinesAndMaxCharsLimitsKeepingNewestTail() {
         val raw = (1..50).joinToString("\n") { i -> "Line $i: diagnostic event payload #$i" }
         val tailLines = SupportLogSanitizer.sanitize(raw, maxLines = 10, maxChars = 10_000)
@@ -63,6 +139,44 @@ class SupportDiagnosticsTest {
         assertTrue(report.contains("Aegin Sanitized Diagnostic Report"))
         assertTrue(report.contains("1.2.3-test"))
         assertTrue(report.contains("No Knowledge Vault files"))
+    }
+
+    @Test
+    fun buildReportIncludesVoiceSessionAndTargetedSections() {
+        val report = SupportDiagnosticsCollector.buildReport(buildVersion = "9.9.9-test")
+        assertTrue(report.contains("--- Environment ---"))
+        assertTrue(report.contains("--- Voice Session Diagnostics (Sanitized) ---"))
+        assertTrue(report.contains("--- Targeted App Logs (Sanitized) ---"))
+        assertTrue(report.contains("Spoken transcripts"))
+    }
+
+    @Test
+    fun selectorPrioritizesVoiceAndErrorLinesOverChattyNoise() {
+        val raw = buildString {
+            for (i in 1..120) {
+                appendLine("12-22 12:44:${"%02d".format(i % 60)}.000  1000  1001 D Compose: recomposition frame=$i noise")
+                if (i % 20 == 0) {
+                    appendLine("12-22 12:44:${"%02d".format(i % 60)}.100  1000  1002 I AeginVoice: Continuous mic level avg=0.0416 state=FOLLOW_UP_WAIT #$i")
+                }
+                if (i == 77) {
+                    appendLine("12-22 12:44:17.000  1000  1003 E AndroidRuntime: FATAL EXCEPTION: main boom")
+                }
+            }
+        }
+
+        val selected = SupportLogSelector.selectTargeted(raw, maxLines = 30)
+        val lines = selected.lines()
+
+        assertEquals(6, lines.count { it.contains(" AeginVoice:") }, "every voice line must survive the budget")
+        assertTrue(selected.contains("FATAL EXCEPTION"), "errors must survive the budget")
+        assertTrue(selected.contains("log lines omitted"), "omissions must be visible")
+        assertEquals(30, lines.count { !it.contains("log lines omitted") }, "budget is filled with newest context")
+        val voiceIdx = lines.mapIndexedNotNull { idx, l -> if (l.contains(" AeginVoice:")) idx else null }
+        assertEquals(voiceIdx.sorted(), voiceIdx, "chronological order must be preserved")
+
+        // Under budget the stream is returned untouched.
+        val small = "line A\nline B"
+        assertEquals(small, SupportLogSelector.selectTargeted(small, maxLines = 30))
     }
 
     @Test

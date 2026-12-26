@@ -42,6 +42,9 @@ import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
+import com.reveila.aegin.ui.i18n.uiTextFor
 
 /**
  * Secure, zero-trust Credential Input Card linked to a target URL / URI.
@@ -61,6 +64,7 @@ fun CredentialVaultInputDialog(
     if (!visible) return
 
     val theme = LocalAeginColors.current
+    val uiLanguage = LocalAppLanguage.current
     val scope = rememberCoroutineScope()
 
     var mode by remember(visible) { mutableStateOf("WEBSITE_LOGIN") } // "WEBSITE_LOGIN" | "API_KEY"
@@ -87,17 +91,17 @@ fun CredentialVaultInputDialog(
         val cleanUrl = urlOrUri.trim()
         if (cleanUrl.isEmpty()) {
             statusIsError = true
-            statusMessage = "Enter a target URL or URI (e.g., https://portal.example.com)."
+            statusMessage = uiTextFor(uiLanguage, "Enter a target URL or URI (e.g., https://portal.example.com).")
             return
         }
         if (mode == "WEBSITE_LOGIN" && username.trim().isEmpty()) {
             statusIsError = true
-            statusMessage = "Enter a username or email for this login."
+            statusMessage = uiTextFor(uiLanguage, "Enter a username or email for this login.")
             return
         }
         if (secretValue.isBlank()) {
             statusIsError = true
-            statusMessage = if (mode == "WEBSITE_LOGIN") "Enter a password." else "Enter an API key or bearer token."
+            statusMessage = if (mode == "WEBSITE_LOGIN") uiTextFor(uiLanguage, "Enter a password.") else uiTextFor(uiLanguage, "Enter an API key or bearer token.")
             return
         }
 
@@ -159,7 +163,7 @@ fun CredentialVaultInputDialog(
                 Column(modifier = Modifier.weight(1f)) {
                     AeginIconLabel(
                         icon = AeginIconType.LOCK,
-                        text = "Save Credential To Password Vault",
+                        text = uiText("Save Credential To Password Vault"),
                         tint = theme.primary,
                         textColor = theme.text,
                         iconSize = 16.dp,
@@ -167,7 +171,7 @@ fun CredentialVaultInputDialog(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Encrypted locally for autonomous agents — never enters chat in plain text.",
+                        text = uiText("Encrypted locally for autonomous agents — never enters chat in plain text."),
                         color = theme.subText,
                         fontSize = 11.sp
                     )
@@ -205,7 +209,7 @@ fun CredentialVaultInputDialog(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.KEY,
-                        text = "Username & Password",
+                        text = uiText("Username & Password"),
                         tint = if (loginSelected) theme.primary else theme.subText,
                         iconSize = 13.dp,
                         fontSize = 12.sp,
@@ -231,7 +235,7 @@ fun CredentialVaultInputDialog(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.BOLT,
-                        text = "API Key / Token",
+                        text = uiText("API Key / Token"),
                         tint = if (apiSelected) theme.cyan else theme.subText,
                         iconSize = 13.dp,
                         fontSize = 12.sp,
@@ -245,7 +249,7 @@ fun CredentialVaultInputDialog(
             OutlinedTextField(
                 value = urlOrUri,
                 onValueChange = { urlOrUri = it },
-                label = { Text("Target URL / URI") },
+                label = { Text(uiText("Target URL / URI")) },
                 placeholder = {
                     Text(
                         if (mode == "WEBSITE_LOGIN") "https://portal.example.com/login" else "https://api.example.com/v1",
@@ -261,7 +265,7 @@ fun CredentialVaultInputDialog(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("Username / Email") },
+                    label = { Text(uiText("Username / Email")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = fieldColors
@@ -270,8 +274,8 @@ fun CredentialVaultInputDialog(
                 OutlinedTextField(
                     value = keyName,
                     onValueChange = { keyName = it },
-                    label = { Text("Secret Key Name (Optional)") },
-                    placeholder = { Text("Auto-derived from URL if blank (e.g. api:stripe.com)", fontSize = 12.sp) },
+                    label = { Text(uiText("Secret Key Name (Optional)")) },
+                    placeholder = { Text(uiText("Auto-derived from URL if blank (e.g. api:stripe.com)"), fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = fieldColors
@@ -282,7 +286,7 @@ fun CredentialVaultInputDialog(
             OutlinedTextField(
                 value = secretValue,
                 onValueChange = { secretValue = it },
-                label = { Text(if (mode == "WEBSITE_LOGIN") "Password" else "API Key / Bearer Token") },
+                label = { Text(if (mode == "WEBSITE_LOGIN") "Password" else uiText("API Key / Bearer Token")) },
                 singleLine = true,
                 visualTransformation = if (revealSecret) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -320,7 +324,7 @@ fun CredentialVaultInputDialog(
                         strokeWidth = 1.6.dp
                     )
                     Text(
-                        text = "Stored encrypted in Reveila Password & Secret Vault. Autonomous agents receive only a masked reference (SEC:...) and inject credentials blindly at runtime.",
+                        text = uiText("Stored encrypted in Reveila Password & Secret Vault. Autonomous agents receive only a masked reference (SEC:...) and inject credentials blindly at runtime."),
                         color = theme.text,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
@@ -355,7 +359,7 @@ fun CredentialVaultInputDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (isSaving) "Saving..." else "Save to Vault",
+                        text = if (isSaving) "Saving..." else uiText("Save to Vault"),
                         color = theme.text,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -373,7 +377,7 @@ fun CredentialVaultInputDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (isSaving) "Saving..." else "Save & Reference in Chat",
+                            text = if (isSaving) "Saving..." else uiText("Save & Reference in Chat"),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold

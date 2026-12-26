@@ -895,6 +895,38 @@ class HandsFreeConversationControllerTest {
     }
 
     @Test
+    fun discardedCaptureReArmsTheListenWatchdog() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val platform = FakeVoicePlatform(
+            isWakeWordKwsAvailable = false, // wake word off: "Listening…" (not wake-gated standby)
+            isHeadsetConnected = false,
+            continuousSupported = true
+        )
+        val host = FakeHost()
+        val controller = HandsFreeConversationController(platform, host, scope, listenWatchdogMs = 60L)
+        try {
+            controller.start()
+            assertEquals(HandsFreePhase.LISTENING, controller.state.value.phase)
+            val listener = platform.continuousListener!!
+            // A vent gust false-starts a capture that produces no transcript, so the engine discards it:
+            // onSpeechStarted cancelled the watchdog and nothing else would re-arm it.
+            listener.onRmsLevel(0.02f)
+            listener.onSpeechStarted()
+            assertTrue(controller.state.value.isCapturingSpeech)
+            listener.onUtteranceDiscarded()
+            assertFalse(controller.state.value.isCapturingSpeech)
+            Thread.sleep(220)
+            assertTrue(
+                platform.diagMessages.any { it.contains("listen watchdog") },
+                "a discarded capture must re-arm the stuck-listening watchdog"
+            )
+        } finally {
+            controller.dispose()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun speechOnsetDisarmsTheListenWatchdog() {
         val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
         val platform = FakeVoicePlatform(

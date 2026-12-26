@@ -9,7 +9,7 @@
 
 ## 1. Context & Problem Statement
 
-Previously, Reveila's multi-node coordination depended on PostgreSQL `NOTIFY/LISTEN` ([`ClusterSyncService`](../../spring/core/src/main/java/com/reveila/spring/service/ClusterSyncService.java)) and relational tables (`global_settings`, `plugin_registry`) to synchronize state and discover services across nodes. This introduced two architectural constraints:
+Previously, Reveila's multi-node coordination depended on PostgreSQL `NOTIFY/LISTEN` (`ClusterSyncService`) and relational tables (`global_settings`, `plugin_registry`) to synchronize state and discover services across nodes. This introduced two architectural constraints:
 1. **Infrastructure Coupling:** Running a Reveila cluster required deploying, securing, and maintaining a PostgreSQL daemon even for lightweight or edge/sovereign clusters.
 2. **Single Point of Failure & Fire-and-Forget Pub/Sub:** PostgreSQL `NOTIFY/LISTEN` drops notifications for momentarily disconnected nodes and couples cluster liveness to database connectivity.
 
@@ -115,6 +115,6 @@ flowchart TD
 * [`ClusterTransport.kt`](../../reveila/core/src/commonMain/kotlin/com/reveila/cluster/ClusterTransport.kt)
 * [`ClusterService.kt`](../../reveila/core/src/commonMain/kotlin/com/reveila/cluster/ClusterService.kt)
 * [`Reveila.kt`](../../reveila/core/src/jvmMain/kotlin/com/reveila/system/Reveila.kt)
-* [`ClusterSyncService.java`](../../spring/core/src/main/java/com/reveila/spring/service/ClusterSyncService.java)
+* [`ClusterBridgeService.java`](../../server/core/src/main/java/com/reveila/server/cluster/ClusterBridgeService.java)
 * [`ClusterController.java`](../../spring/core/src/main/java/com/reveila/spring/system/ClusterController.java)
 * [`ClusterServiceTest.kt`](../../reveila/core/src/commonTest/kotlin/com/reveila/cluster/ClusterServiceTest.kt)

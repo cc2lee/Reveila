@@ -154,6 +154,7 @@ import com.reveila.aegin.ui.theme.AeginColors
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import com.reveila.aegin.ui.i18n.uiText
 
 // Dialogs & takeover windows extracted from HomeScreen to keep its DEX method size below ART's JIT limit.
 
@@ -184,7 +185,7 @@ internal fun CapabilityMismatchDialog(
             onDismissRequest = {
                 onDismiss()
             },
-            title = { Text("Model Not Configured for Task") },
+            title = { Text(uiText("Model Not Configured for Task")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val displayReason = mismatch.reason
@@ -202,7 +203,7 @@ internal fun CapabilityMismatchDialog(
                         fontSize = 13.sp
                     )
                     Text(
-                        text = "Select a capable model to run this prompt:",
+                        text = uiText("Select a capable model to run this prompt:"),
                         color = theme.subText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -220,12 +221,12 @@ internal fun CapabilityMismatchDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (chosenModel == "Auto") "Auto (Smart Routing)" else chosenModel,
+                                text = if (chosenModel == "Auto") uiText("Auto (Smart Routing)") else chosenModel,
                                 color = theme.text,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text("Select ▾", color = theme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(uiText("Select ▾"), color = theme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                         DropdownMenu(
                             expanded = dropdownOpen,
@@ -236,7 +237,7 @@ internal fun CapabilityMismatchDialog(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = if (opt == "Auto") "Auto (Smart Routing)" else opt,
+                                            text = if (opt == "Auto") uiText("Auto (Smart Routing)") else opt,
                                             color = if (opt == chosenModel) theme.primary else theme.text,
                                             fontSize = 12.sp,
                                             fontWeight = if (opt == chosenModel) FontWeight.Bold else FontWeight.Medium
@@ -260,7 +261,7 @@ internal fun CapabilityMismatchDialog(
                         onSwitchAndSend(target)
                     }
                 ) {
-                    Text("Switch & Send")
+                    Text(uiText("Switch & Send"))
                 }
             },
             dismissButton = {
@@ -269,7 +270,7 @@ internal fun CapabilityMismatchDialog(
                         onDismiss()
                     }
                 ) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )
@@ -302,7 +303,7 @@ internal fun NewChatSpaceDialog(
             textContentColor = theme.text,
             title = {
                 Text(
-                    text = "New Chat Space",
+                    text = uiText("New Chat Space"),
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp
                 )
@@ -310,7 +311,7 @@ internal fun NewChatSpaceDialog(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Give this chat space a name so it is easy to find in your recent spaces.",
+                        text = uiText("Give this chat space a name so it is easy to find in your recent spaces."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -321,7 +322,7 @@ internal fun NewChatSpaceDialog(
                         singleLine = true,
                         placeholder = {
                             Text(
-                                text = "e.g. Urgent Tasks, Q3 Roadmap, Taxes",
+                                text = uiText("e.g. Urgent Tasks, Q3 Roadmap, Taxes"),
                                 color = theme.subText.copy(alpha = 0.7f),
                                 fontSize = 13.sp
                             )
@@ -337,12 +338,12 @@ internal fun NewChatSpaceDialog(
                     enabled = name.trim().isNotEmpty(),
                     onClick = { confirmCreateNewSpace() }
                 ) {
-                    Text("Create Space", fontWeight = FontWeight.Bold)
+                    Text(uiText("Create Space"), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { onDismiss() }) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )
@@ -368,7 +369,7 @@ internal fun GovernanceNoticeDialog(
                 ) {
                     AeginVectorIcon(type = AeginIconType.SHIELD, tint = theme.warning, size = 18.dp)
                     Text(
-                        text = "Governance Policy Notice",
+                        text = uiText("Governance Policy Notice"),
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )
@@ -388,7 +389,7 @@ internal fun GovernanceNoticeDialog(
                         onContinue()
                     }
                 ) {
-                    Text("Continue Anyway", color = theme.primary, fontWeight = FontWeight.Bold)
+                    Text(uiText("Continue Anyway"), color = theme.primary, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -397,7 +398,7 @@ internal fun GovernanceNoticeDialog(
                         onCancel()
                     }
                 ) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )

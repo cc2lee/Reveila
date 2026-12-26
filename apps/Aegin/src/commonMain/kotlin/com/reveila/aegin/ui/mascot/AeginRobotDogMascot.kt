@@ -68,6 +68,8 @@ import reveila_suite.apps.aegin.generated.resources.enterprise_bulldog
 import reveila_suite.apps.aegin.generated.resources.robot_dog_happy
 import reveila_suite.apps.aegin.generated.resources.robot_dog_sitting
 import reveila_suite.apps.aegin.generated.resources.robot_dog_typing
+import com.reveila.aegin.ui.i18n.uiTextFormat
+import com.reveila.aegin.ui.i18n.mascotStatusText
 
 enum class AeginMascotMode(val defaultSize: Dp) {
     SMALL_BADGE(36.dp),
@@ -925,10 +927,13 @@ fun AeginRobotDogMascot(
                         Box(modifier = Modifier.fillMaxSize()) {
                             Image(
                                 bitmap = poseBitmap,
-                                contentDescription = when {
-                                    isCorporateLogo -> "Brand Assistant (${state.statusLabel})"
-                                    isEnterpriseEdition -> "Aegis Enterprise Guardian (${state.statusLabel})"
-                                    else -> "Aegis Assistant (${state.statusLabel})"
+                                contentDescription = run {
+                                    val status = mascotStatusText(state.statusLabel)
+                                    when {
+                                        isCorporateLogo -> uiTextFormat("Brand Assistant ({0})", status)
+                                        isEnterpriseEdition -> uiTextFormat("Aegis Enterprise Guardian ({0})", status)
+                                        else -> uiTextFormat("Aegis Assistant ({0})", status)
+                                    }
                                 },
                                 contentScale = ContentScale.Fit,
                                 filterQuality = FilterQuality.Low,

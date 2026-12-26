@@ -1,6 +1,6 @@
 # ADR 0014: Agentic AI Runtime Fabric Architecture
 
-**Status:** Accepted  
+**Status:** Superseded by ADR 0023 (Agentic AI Runtime Fabric and Sovereign Governance)  
 **Date:** Revised October 2026 (Updated for Kotlin Multiplatform, Guardrails & Sovereign Runtime)  
 **Deciders:** Charles Lee (Principal Architect)  
 **Consulted:** Reveila Engineering Team, InfoSec Stakeholders  

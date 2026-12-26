@@ -1,0 +1,7 @@
+﻿---
+description: Enforce UiText externalization for all end-user Aegin UI strings (English/Mandarin live toggle)
+globs:
+  - "apps/Aegin/src/commonMain/kotlin/com/reveila/aegin/ui/**/*.kt"
+alwaysApply: true
+---
+Read and obey `.agents/rules/i18n-ui-text.md` and externalize all displayable strings via `apps/Aegin/src/commonMain/kotlin/com/reveila/aegin/ui/i18n/UiText.kt`.

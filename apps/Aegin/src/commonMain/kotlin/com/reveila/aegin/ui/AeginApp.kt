@@ -87,6 +87,7 @@ enum class AeginRoute {
 @Composable
 fun AeginApp(
     mascotController: AeginMascotController = remember { AeginMascotController() },
+    windowController: AeginWindowController = remember { AeginWindowController() },
     themeJsonOverride: String? = null,
     initialPresetId: String? = null,
     sharedDraftText: String? = null,
@@ -296,6 +297,7 @@ fun AeginApp(
             LocalAeginColors provides colors,
             LocalAeginTheme provides resolvedTheme,
             LocalAeginMascotController provides mascotController,
+            LocalAeginWindowController provides windowController,
             LocalAeginWindowSizeClass provides windowSizeClass,
             LocalAppLanguage provides appLanguage,
             LocalAeginStrings provides strings

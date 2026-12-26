@@ -84,6 +84,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -115,6 +117,7 @@ import com.reveila.aegin.bridge.TurnStatus
 import com.reveila.aegin.bridge.VaultStats
 import com.reveila.aegin.ui.PlatformBackHandler
 import com.reveila.aegin.ui.components.ActiveLargeToolWindow
+import com.reveila.aegin.ui.components.ScrollableRowWithEdgeHint
 import com.reveila.aegin.ui.components.FormattedChatText
 import com.reveila.aegin.ui.components.LargeBrowserTakeoverDialog
 import com.reveila.aegin.ui.components.LargeDownloadTakeoverDialog
@@ -125,7 +128,12 @@ import com.reveila.aegin.ui.components.CredentialVaultInputDialog
 import com.reveila.aegin.ui.components.VaultScopeSelectorDialog
 import com.reveila.aegin.ui.components.ActiveWorkflowChecklistBanner
 import com.reveila.aegin.ui.components.WaitingForUserBanner
+import com.reveila.aegin.ui.LocalAeginWindowController
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormatFor
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
+import com.reveila.aegin.ui.i18n.uiTextFor
 import com.reveila.aegin.ui.mascot.AeginMascotMode
 import com.reveila.aegin.ui.mascot.AeginRobotDogMascot
 import com.reveila.aegin.ui.mascot.LocalAeginMascotController
@@ -137,7 +145,6 @@ import com.reveila.aegin.ui.theme.AeginPillButton
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.aegin.ui.theme.LocalAeginWindowSizeClass
-import com.reveila.aegin.ui.theme.LocalAeginTheme
 import com.reveila.voice.HandsFreePhase
 import com.reveila.voice.HandsFreeConversationController
 import com.reveila.voice.MessageReadAloudController
@@ -269,6 +276,7 @@ fun HomeScreen(
 ) {
     val theme = LocalAeginColors.current
     val strings = LocalAeginStrings.current
+    val uiLanguage = LocalAppLanguage.current
     // Plain UI state lives in one remembered holder (one remember slot instead of ~100) to keep HomeScreen under ART's JIT limit.
     val ui = remember { HomeScreenStateHolder() }
     val windowSizeClass = LocalAeginWindowSizeClass.current
@@ -338,7 +346,7 @@ fun HomeScreen(
     val isAutoMode = activeSelection == "AUTO"
     val isLocalMode = activeSelection == "LOCAL"
     val isCloudMode = activeSelection == "CLOUD"
-    val externalModeTitle = if (cloudProviderIsSelfHosted) "Self-Hosted" else "Cloud"
+    val externalModeTitle = if (cloudProviderIsSelfHosted) strings.modeSelfHosted else strings.modeCloud
     val isClusterMode = activeSelection == "CLUSTER"
     val hasNoActiveModel = activeSelection == "NONE"
 
@@ -512,6 +520,7 @@ fun HomeScreen(
     var showSummarizeScopeDialog by ui.showSummarizeScopeDialog
     var showCredentialVaultDialog by ui.showCredentialVaultDialog
     var showNewChatSpaceDialog by ui.showNewChatSpaceDialog
+    var showOverlayPermissionDialog by remember { mutableStateOf(false) }
     var newChatSpaceNameInput by ui.newChatSpaceNameInput
     var vaultScopeDialogMode by ui.vaultScopeDialogMode
     var pinnedVaultScopePaths by ui.pinnedVaultScopePaths
@@ -539,7 +548,7 @@ fun HomeScreen(
                 ChatMessage(
                     id = "init-main",
                     sender = "agent",
-                    text = "Please configure and select an AI mode to begin. Tap \"No AI Model\" at the top-left or open Menu → Settings.",
+                    text = uiTextFor(uiLanguage, "Please configure and select an AI mode to begin. Tap \"No AI Model\" at the top-left or open Menu → Settings."),
                     modeBadge = ""
                 )
             )
@@ -558,7 +567,7 @@ fun HomeScreen(
             ChatMessage(
                 id = "init-$normalizedSpaceId",
                 sender = "agent",
-                text = "Please configure and select an AI mode to begin. Tap \"No AI Model\" at the top-left or open Menu → Settings.",
+                text = uiTextFor(uiLanguage, "Please configure and select an AI mode to begin. Tap \"No AI Model\" at the top-left or open Menu → Settings."),
                 modeBadge = ""
             )
         } else {
@@ -742,14 +751,14 @@ fun HomeScreen(
             cloudProviderIsSelfHosted = configuredExternals
                 .firstOrNull { it.first.name.equals(cloudProviderName, ignoreCase = true) }
                 ?.first?.type?.equals("Self-Hosted", ignoreCase = true) == true
-            val resolvedExternalTitle = if (cloudProviderIsSelfHosted) "Self-Hosted" else "Cloud"
+            val resolvedExternalTitle = if (cloudProviderIsSelfHosted) uiTextFor(uiLanguage, "Self-Hosted") else uiTextFor(uiLanguage, "Cloud")
 
             activeProcessNote = when (activeSelection) {
-                "AUTO" -> "Auto • Smart routing ready"
-                "LOCAL" -> "On-Device • Private offline AI ready"
-                "CLOUD" -> "$resolvedExternalTitle • $cloudProviderName ready"
-                "CLUSTER" -> "Cluster • Connected to Lead (${clusterStatus?.leaderUrl?.removePrefix("http://")?.removePrefix("https://").orEmpty()})"
-                else -> "No AI model configured — open Studio Configuration or join a Cluster"
+                "AUTO" -> uiTextFor(uiLanguage, "Auto • Smart routing ready")
+                "LOCAL" -> uiTextFor(uiLanguage, "On-Device • Private offline AI ready")
+                "CLOUD" -> uiTextFormatFor(uiLanguage, "{0} • {1} ready", resolvedExternalTitle, cloudProviderName)
+                "CLUSTER" -> uiTextFormatFor(uiLanguage, "Cluster • Connected to Lead ({0})", clusterStatus?.leaderUrl?.removePrefix("http://")?.removePrefix("https://").orEmpty())
+                else -> uiTextFor(uiLanguage, "No AI model configured — open Studio Configuration or join a Cluster")
             }
             refreshMainGreetingCard()
         } catch (_: Exception) {
@@ -780,8 +789,8 @@ fun HomeScreen(
                     activeSelection = "AUTO"
                     targetProvider = "Auto"
                     modeKey = "auto"
-                    modeLabel = "Smart Auto"
-                    modeBadgeLabel = "Auto"
+                    modeLabel = strings.modeSmartAuto
+                    modeBadgeLabel = strings.modeAuto
                 }
                 targetMode.equals("On-Device Model", ignoreCase = true) -> {
                     if (!isLocalReady) {
@@ -792,8 +801,8 @@ fun HomeScreen(
                     activeSelection = "LOCAL"
                     targetProvider = "On-Device Model"
                     modeKey = "local"
-                    modeLabel = "On-Device AI (Offline)"
-                    modeBadgeLabel = "On-Device"
+                    modeLabel = strings.modeOnDeviceOffline
+                    modeBadgeLabel = strings.modeOnDevice
                 }
                 else -> {
                     val chosen = targetMode.trim().ifBlank { cloudProviderName }
@@ -805,7 +814,7 @@ fun HomeScreen(
                     }
                     cloudProviderName = matchedCfg?.name ?: chosen
                     cloudProviderIsSelfHosted = matchedCfg?.type?.equals("Self-Hosted", ignoreCase = true) == true
-                    val extTitle = if (cloudProviderIsSelfHosted) "Self-Hosted" else "Cloud"
+                    val extTitle = if (cloudProviderIsSelfHosted) strings.modeSelfHosted else strings.modeCloud
                     activeSelection = "CLOUD"
                     targetProvider = cloudProviderName
                     modeKey = "cloud"
@@ -815,7 +824,7 @@ fun HomeScreen(
             }
 
             isStatusExpanded = false
-            activeProcessNote = "Switched Assistant mode to $modeLabel"
+            activeProcessNote = strings.modeSwitchedFormat(modeLabel)
 
             AeginBridge.setStorageItem("selected_llm_mode", modeKey)
             AeginBridge.setStorageItem("selected_llm_provider", targetProvider)
@@ -960,7 +969,7 @@ fun HomeScreen(
                     AeginBridge.isContextResetEntry(entry) -> ChatMessage(
                         id = "db-reset-$spaceKey-$idx-${entry.timestamp}",
                         sender = "context_reset",
-                        text = "Context Reset • AI starts fresh from here",
+                        text = uiTextFor(uiLanguage, "Context Reset • AI starts fresh from here"),
                         modeBadge = "Context Reset",
                         timestampLabel = formatChatTimestampLabel(entry.timestamp),
                         timestampMs = entry.timestamp
@@ -1075,7 +1084,7 @@ fun HomeScreen(
                 val looksLikeStreamingAgentJson = rawStream.startsWith("{") ||
                     rawStream.startsWith("```json", ignoreCase = true)
                 val displayText = if (rawStream.isBlank() || looksLikeStreamingAgentJson) {
-                    "Synthesizing response..."
+                    uiTextFor(uiLanguage, "Synthesizing response...")
                 } else {
                     turn.streamedText
                 }
@@ -1116,7 +1125,7 @@ fun HomeScreen(
                         return
                     }
                 }
-                val promotedText = "Moved to Background Task. Keep chatting here — I'll post the result when it finishes, or check Tasks anytime."
+                val promotedText = uiTextFor(uiLanguage, "Moved to Background Task. Keep chatting here — I'll post the result when it finishes, or check Tasks anytime.")
                 val promotedTs = turn.completedAtMs.takeIf { it > 0L }
                     ?: turn.createdAtMs.takeIf { it > 0L }
                     ?: Clock.System.now().toEpochMilliseconds()
@@ -1161,7 +1170,7 @@ fun HomeScreen(
                     pendingGovernanceConfirmPrompt = turn.rawPrompt
                     pendingGovernanceConfirmScope = turn.vaultScopePaths
                     pendingGovernanceConfirmMessage = turn.governancePromptMessage
-                    activeProcessNote = "Awaiting your confirmation..."
+                    activeProcessNote = uiTextFor(uiLanguage, "Awaiting your confirmation...")
                 } else {
                     val rawFinal = turn.streamedText
                     val finalDisplayText = if (rawFinal.trimStart().startsWith("{")) {
@@ -1214,8 +1223,8 @@ fun HomeScreen(
             TurnStatus.CANCELLED -> {
                 if (agentIdx >= 0) {
                     val existing = messages[agentIdx]
-                    val updatedText = if (existing.text.isBlank() || existing.text == "Synthesizing response...") {
-                        "Generation stopped by user."
+                    val updatedText = if (existing.text.isBlank() || (existing.text == "Synthesizing response..." || existing.text == uiTextFor(uiLanguage, "Synthesizing response..."))) {
+                        uiTextFor(uiLanguage, "Generation stopped by user.")
                     } else if (existing.text.endsWith("*(Stopped)*")) {
                         existing.text
                     } else {
@@ -1249,7 +1258,7 @@ fun HomeScreen(
             ChatTurnCoordinator.Default.cancelActiveTurn(normalizedSpaceId)
         }
         activeInferenceStepLabel = ""
-        activeProcessNote = "Stopped by user."
+        activeProcessNote = uiTextFor(uiLanguage, "Stopped by user.")
         mascotController.onIdle()
     }
 
@@ -1285,14 +1294,14 @@ fun HomeScreen(
             if (promoted != null) {
                 applyTurnStateToMessages(promoted)
                 activeInferenceStepLabel = ""
-                activeProcessNote = "Moved to Background Task • Check Tasks tab for progress"
+                activeProcessNote = uiTextFor(uiLanguage, "Moved to Background Task • Check Tasks tab for progress")
                 mascotController.onIdle()
                 try {
                     toolSnapshot = AeginBridge.getToolActivitySnapshot()
                 } catch (_: Exception) {
                 }
             } else {
-                activeProcessNote = "Could not create background task — continuing inline."
+                activeProcessNote = uiTextFor(uiLanguage, "Could not create background task — continuing inline.")
             }
         }
     }
@@ -1314,7 +1323,7 @@ fun HomeScreen(
                 val dividerMsg = ChatMessage(
                     id = "ctx-reset-$targetSpaceId-$nowMs",
                     sender = "context_reset",
-                    text = "Context Reset • AI starts fresh from here",
+                    text = uiTextFor(uiLanguage, "Context Reset • AI starts fresh from here"),
                     modeBadge = "Context Reset"
                 )
                 if (normalizedSpaceId == targetSpaceId) {
@@ -1324,9 +1333,9 @@ fun HomeScreen(
                         listState.animateScrollToItem(messages.lastIndex)
                     }
                 }
-                activeProcessNote = "AI context cleared • Audit logs preserved"
+                activeProcessNote = uiTextFor(uiLanguage, "AI context cleared • Audit logs preserved")
             } else {
-                activeProcessNote = "Unable to reset AI context right now."
+                activeProcessNote = uiTextFor(uiLanguage, "Unable to reset AI context right now.")
             }
         }
     }
@@ -1401,10 +1410,23 @@ fun HomeScreen(
 
     fun tryHandleInAppSlashCommand(trimmedInput: String): Boolean {
         if (!trimmedInput.startsWith("/")) return false
-        val match = Regex("^/([a-zA-Z][a-zA-Z0-9_-]*)(?:\\s+(.*))?$", RegexOption.DOT_MATCHES_ALL).matchEntire(trimmedInput)
-            ?: return false
-        val cmd = match.groupValues[1].lowercase()
-        val args = match.groupValues.getOrNull(2)?.trim().orEmpty()
+        val body = trimmedInput.substring(1)
+        if (body.isEmpty()) return false
+        val first = body[0]
+        if (!(first in 'a'..'z' || first in 'A'..'Z')) return false
+        var end = 1
+        while (end < body.length) {
+            val c = body[end]
+            if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '-') end++ else break
+        }
+        val cmd = body.substring(0, end).lowercase()
+        val rest = body.substring(end)
+        val args = if (rest.isEmpty()) {
+            ""
+        } else {
+            if (!rest[0].isWhitespace()) return false
+            rest.trim()
+        }
 
         if (cmd == "stop" || (cmd == "kill" && args.isBlank())) {
             cancelActivePrompt()
@@ -1632,7 +1654,7 @@ fun HomeScreen(
                 ChatMessage(
                     id = Clock.System.now().toEpochMilliseconds().toString(),
                     sender = "agent",
-                    text = "No AI model is configured yet. Select a mode above or open Menu → Settings to configure an On-Device or cloud AI model.",
+                    text = uiTextFor(uiLanguage, "No AI model is configured yet. Select a mode above or open Menu → Settings to configure an On-Device or cloud AI model."),
                     modeBadge = "Setup Required"
                 )
             )
@@ -1699,17 +1721,17 @@ fun HomeScreen(
             if (liveLocalMode || liveAutoMode) {
                 mascotController.onLocalSlmRouting()
             } else {
-                mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
+                mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { uiTextFor(uiLanguage, "Cloud AI") })
             }
             activeInferenceStepLabel = when {
-                liveAutoMode || liveLocalMode -> "Working..."
-                liveCloudProviderName.isNotBlank() -> "Working ($liveCloudProviderName)..."
-                else -> "Working..."
+                liveAutoMode || liveLocalMode -> uiTextFor(uiLanguage, "Working...")
+                liveCloudProviderName.isNotBlank() -> uiTextFormatFor(uiLanguage, "Working ({0})...", liveCloudProviderName)
+                else -> uiTextFor(uiLanguage, "Working...")
             }
             activeProcessNote = when {
-                liveAutoMode -> "Choosing the best AI for your request..."
-                liveLocalMode -> "Searching your Knowledge Vault & thinking privately..."
-                else -> "Routing prompt via $liveCloudProviderName..."
+                liveAutoMode -> uiTextFor(uiLanguage, "Choosing the best AI for your request...")
+                liveLocalMode -> uiTextFor(uiLanguage, "Searching your Knowledge Vault & thinking privately...")
+                else -> uiTextFormatFor(uiLanguage, "Routing prompt via {0}...", liveCloudProviderName)
             }
         }
 
@@ -1800,7 +1822,7 @@ fun HomeScreen(
                         detailed.text
                     }
                 } else {
-                    mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { "Cloud AI" })
+                    mascotController.onCoordinatingWithModel(liveCloudProviderName.ifBlank { uiTextFor(uiLanguage, "Cloud AI") })
                     sink.onStep(
                         if (liveCloudProviderName.isNotBlank()) "Working ($liveCloudProviderName)..." else "Working..."
                     )
@@ -1912,7 +1934,7 @@ fun HomeScreen(
                 scope.launch {
                     when (finalTurn.status) {
                         TurnStatus.COMPLETED -> {
-                            activeProcessNote = "Ready • ${vaultStats.chunkCount} indexed sections"
+                            activeProcessNote = uiTextFormatFor(uiLanguage, "Ready • {0} indexed sections", vaultStats.chunkCount)
                             mascotController.onHappySuccess()
                             delay(1800L)
                             if (!isThinking && mascotController.state.value.phase == com.reveila.aegin.ui.mascot.AeginMascotPhase.HAPPY_SUCCESS) {
@@ -1921,10 +1943,10 @@ fun HomeScreen(
                         }
                         TurnStatus.FAILED_RETRYABLE -> {
                             mascotController.onError("Check connectivity & retry")
-                            activeProcessNote = "Connection issue • Check connectivity and retry"
+                            activeProcessNote = uiTextFor(uiLanguage, "Connection issue • Check connectivity and retry")
                         }
                         TurnStatus.PROMOTED_TO_TASK -> {
-                            activeProcessNote = "Moved to Background Task • Check Tasks tab for progress"
+                            activeProcessNote = uiTextFor(uiLanguage, "Moved to Background Task • Check Tasks tab for progress")
                         }
                         else -> {}
                     }
@@ -2232,9 +2254,9 @@ fun HomeScreen(
                         persistCurrentThreadMessages()
                         if (!isThinking) {
                             activeProcessNote = when (latestReconciledStatus) {
-                                PROMOTED_TASK_STATUS_COMPLETED -> "Background task finished"
-                                PROMOTED_TASK_STATUS_WAITING_APPROVAL -> "Background task needs approval"
-                                PROMOTED_TASK_STATUS_FAILED -> "Background task failed"
+                                PROMOTED_TASK_STATUS_COMPLETED -> uiTextFor(uiLanguage, "Background task finished")
+                                PROMOTED_TASK_STATUS_WAITING_APPROVAL -> uiTextFor(uiLanguage, "Background task needs approval")
+                                PROMOTED_TASK_STATUS_FAILED -> uiTextFor(uiLanguage, "Background task failed")
                                 else -> activeProcessNote
                             }
                         }
@@ -2296,7 +2318,7 @@ fun HomeScreen(
                             } else {
                                 evt.status
                             }
-                            val friendlyEvtStatus = AeginDisplayMapper.taskStatus(effectiveEvtStatus)
+                            val friendlyEvtStatus = AeginDisplayMapper.localize(AeginDisplayMapper.taskStatus(effectiveEvtStatus), uiLanguage)
                             val (displayBody, fullBody) = if (effectiveEvtStatus == "COMPLETED") {
                                 formatAdaptiveTaskResult(cleanEvtSummary.ifBlank { "Task completed." })
                             } else {
@@ -2516,11 +2538,11 @@ fun HomeScreen(
             }
             val maxPillChars = if (isWideDesktop) 18 else 13
             val rawPillLabel = when {
-                isAutoMode -> "Auto"
-                isLocalMode -> "On-Device"
-                isClusterMode -> "Cluster"
+                isAutoMode -> strings.modeAuto
+                isLocalMode -> strings.modeOnDevice
+                isClusterMode -> strings.modeCluster
                 isCloudMode -> cloudProviderName.ifBlank { externalModeTitle }
-                else -> "No AI Model"
+                else -> strings.modeNoModel
             }
             val cappedPillLabel = if (rawPillLabel.length > maxPillChars) {
                 rawPillLabel.take(maxPillChars - 1).trimEnd() + "…"
@@ -2637,13 +2659,32 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val startFreshChat = {
-                    isStatusExpanded = false
-                    isMenuExpanded = false
-                    newChatSpaceNameInput = ""
-                    showNewChatSpaceDialog = true
+                val windowCtl = LocalAeginWindowController.current
+                val windowUi by windowCtl.state.collectAsState()
+                if (windowUi.supportsMinimize && !windowUi.isMinimized && !windowUi.isStandaloneWindow) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(theme.card)
+                            .border(1.dp, theme.glassBorder, CircleShape)
+                            .clickable {
+                                if (windowUi.overlayPermissionGranted) {
+                                    windowCtl.minimizeApp()
+                                } else {
+                                    showOverlayPermissionDialog = true
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.MINIMIZE,
+                            tint = theme.text,
+                            size = 15.dp,
+                            strokeWidth = 1.8.dp
+                        )
+                    }
                 }
-
                 if (windowSizeClass.hasPersistentNavChrome) {
                     Row(
                         modifier = Modifier
@@ -2662,54 +2703,15 @@ fun HomeScreen(
                             fontWeight = FontWeight.Black
                         )
                         Text(
-                            text = "Reset Context",
+                            text = strings.resetContext,
                             color = if (isThinking) theme.subText else theme.text,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(theme.card)
-                            .border(1.dp, theme.glassBorder, CircleShape)
-                            .clickable { startFreshChat() }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = "+",
-                            color = theme.primary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = "New Chat",
-                            color = theme.text,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    // New Chat Space "+" button moved to the bottom spaces strip (RecentSpacesStrip).
                 } else {
-                    // Compact/Mobile: "+" New Chat icon button + Theme Toggle + Sandwich Menu
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(theme.card)
-                            .border(1.dp, theme.glassBorder, CircleShape)
-                            .clickable { startFreshChat() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "+",
-                            color = theme.primary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
+                    // Compact/Mobile: Theme Toggle + Sandwich Menu ("+" New Chat Space lives in the bottom spaces strip)
                     // Theme Toggle Button
                     Box(
                         modifier = Modifier
@@ -2766,7 +2768,7 @@ fun HomeScreen(
             ?.label
         val runningTaskStep = inFlightTasks
             .firstOrNull { it.status == "RUNNING" && it.currentStep.isNotBlank() }
-            ?.let { AeginDisplayMapper.taskStep(it.currentStep, isSuspended = false) }
+            ?.let { AeginDisplayMapper.localize(AeginDisplayMapper.taskStep(it.currentStep, isSuspended = false), uiLanguage) }
         // Sync companion greeting when user changes companion species in Settings
         LaunchedEffect(mascotState.species) {
             refreshMainGreetingCard()
@@ -2787,9 +2789,9 @@ fun HomeScreen(
         val overlayPillText = when {
             backendInferenceStep != null -> backendInferenceStep
             isThinking && activeInferenceStepLabel.isNotBlank() -> activeInferenceStepLabel
-            isThinking -> "Working..."
+            isThinking -> strings.workingDots
             runningTaskStep != null -> runningTaskStep
-            else -> "Powered by Reveila"
+            else -> strings.poweredByReveila
         }
         val glowColor = if (isLocalMode) theme.primary else theme.cyan
         val letterColor = if (theme.isDark) Color.White else Color(0xFF0B1220)
@@ -2904,7 +2906,7 @@ fun HomeScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${bgTask.title} • ${AeginDisplayMapper.taskStatus(bgTask.status)}",
+                                    text = "${bgTask.title} • ${AeginDisplayMapper.localize(AeginDisplayMapper.taskStatus(bgTask.status), uiLanguage)}",
                                     color = theme.text,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -2912,7 +2914,7 @@ fun HomeScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = AeginDisplayMapper.taskStep(bgTask.currentStep, isSuspended = !isRunning),
+                                    text = AeginDisplayMapper.localize(AeginDisplayMapper.taskStep(bgTask.currentStep, isSuspended = !isRunning), uiLanguage),
                                     color = theme.subText,
                                     fontSize = 10.sp,
                                     maxLines = 1,
@@ -3101,7 +3103,7 @@ fun HomeScreen(
                                 .padding(horizontal = 12.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = msg.text.ifBlank { "Context Reset • AI starts fresh from here" },
+                                text = msg.text.ifBlank { uiText("Context Reset • AI starts fresh from here") },
                                 color = theme.cyan,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
@@ -3142,7 +3144,7 @@ fun HomeScreen(
                                     size = 13.dp
                                 )
                                 Text(
-                                    text = "Earlier Conversation Summary",
+                                    text = uiText("Earlier Conversation Summary"),
                                     color = theme.cyan,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -3250,7 +3252,7 @@ fun HomeScreen(
                                             .padding(horizontal = 8.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = if (msg.queuePosition > 0) "Queued #${msg.queuePosition}" else "Queued",
+                                            text = if (msg.queuePosition > 0) "${uiText("Queued")} #${msg.queuePosition}" else uiText("Queued"),
                                             color = theme.subText,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
@@ -3265,7 +3267,7 @@ fun HomeScreen(
                                             .padding(horizontal = 8.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = "↗ Task",
+                                            text = uiText("↗ Task"),
                                             color = theme.cyan,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
@@ -3417,7 +3419,7 @@ fun HomeScreen(
 
                             if (isTaskResultCard && !msg.promotedTaskPrompt.isNullOrBlank()) {
                                 Text(
-                                    text = "For: \"${msg.promotedTaskPrompt.trim()}\"",
+                                    text = "${uiText("For:")} \"${msg.promotedTaskPrompt.trim()}\"",
                                     color = theme.subText,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
@@ -3471,7 +3473,7 @@ fun HomeScreen(
                                         .ifBlank { "Web Source" }
                                         .take(36)
                                     AeginPillButton(
-                                        text = "Source: $sourceLabel • Open",
+                                        text = "${uiText("Source:")} $sourceLabel • ${uiText("Open")}",
                                         leadingIcon = AeginIconType.CLOUD,
                                         onClick = openAttachedBrowser
                                     )
@@ -3507,7 +3509,7 @@ fun HomeScreen(
                                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
                                             Text(
-                                                text = if (taskResultExpanded) "Collapse" else "Show full",
+                                                text = if (taskResultExpanded) uiText("Collapse") else uiText("Show full"),
                                                 color = theme.subText,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -3540,7 +3542,7 @@ fun HomeScreen(
                                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
                                             Text(
-                                                text = "Follow up",
+                                                text = uiText("Follow up"),
                                                 color = theme.primary,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -3579,7 +3581,7 @@ fun HomeScreen(
                                                 .padding(horizontal = 12.dp, vertical = 4.dp)
                                         ) {
                                             Text(
-                                                text = "↻ Retry",
+                                                text = uiText("↻ Retry"),
                                                 color = theme.primary,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold
@@ -3687,7 +3689,7 @@ fun HomeScreen(
                             color = if (isLocalMode) theme.primary else theme.cyan
                         )
                         Text(
-                            text = if (queuedTurnCount > 0) "$thinkingLabel • $queuedTurnCount queued" else thinkingLabel,
+                            text = if (queuedTurnCount > 0) "$thinkingLabel • $queuedTurnCount ${uiText("queued")}" else thinkingLabel,
                             color = theme.subText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -3703,7 +3705,7 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "↗ Background",
+                                    text = uiText("↗ Background"),
                                     color = theme.cyan,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
@@ -3720,7 +3722,7 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "■ Stop",
+                                text = uiText("■ Stop"),
                                 color = theme.danger,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -3755,7 +3757,7 @@ fun HomeScreen(
                                 fontWeight = FontWeight.Black
                             )
                             Text(
-                                text = "Reset Context",
+                                text = strings.resetContext,
                                 color = theme.subText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -3801,6 +3803,7 @@ fun HomeScreen(
             mascotController = mascotController,
             normalizedSpaceId = normalizedSpaceId,
             activeSpaceName = activeSpaceName,
+            voiceLanguage = effectiveVoiceLanguage,
             scope = scope,
             onSelectSpace = onSelectSpace,
             onNavigateToSpaces = onNavigateToSpaces,
@@ -3850,6 +3853,28 @@ fun HomeScreen(
         )
     }
 
+    if (showOverlayPermissionDialog) {
+        val overlayWindowCtl = LocalAeginWindowController.current
+        AlertDialog(
+            onDismissRequest = { showOverlayPermissionDialog = false },
+            title = { Text(strings.overlayPermissionTitle, color = theme.text) },
+            text = { Text(strings.overlayPermissionMessage, color = theme.subText, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showOverlayPermissionDialog = false
+                    overlayWindowCtl.requestOverlayPermission()
+                }) {
+                    Text(strings.overlayPermissionOpenSettings, color = theme.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverlayPermissionDialog = false }) {
+                    Text(strings.cancel, color = theme.subText)
+                }
+            }
+        )
+    }
+
     if (showNewChatSpaceDialog) {
         NewChatSpaceDialog(
             name = newChatSpaceNameInput,
@@ -3889,7 +3914,7 @@ fun HomeScreen(
             onCancel = {
                 pendingGovernanceConfirmMessage = null
                 pendingGovernanceConfirmPrompt = null
-                activeProcessNote = "Cancelled by governance notice."
+                activeProcessNote = uiTextFor(uiLanguage, "Cancelled by governance notice.")
             }
         )
     }
@@ -4008,14 +4033,14 @@ fun HomeScreen(
         }
     )
 
-    PlatformBackHandler(enabled = showNewChatSpaceDialog || showSummarizeScopeDialog || isStatusExpanded || isMenuExpanded || activeLargeWindow != ActiveLargeToolWindow.NONE) {
+    PlatformBackHandler(enabled = showNewChatSpaceDialog || showSummarizeScopeDialog || ui.isStatusExpanded.value || ui.isMenuExpanded.value || activeLargeWindow != ActiveLargeToolWindow.NONE) {
         when {
             showNewChatSpaceDialog -> showNewChatSpaceDialog = false
             showSummarizeScopeDialog -> showSummarizeScopeDialog = false
             activeLargeWindow != ActiveLargeToolWindow.NONE -> activeLargeWindow = ActiveLargeToolWindow.NONE
             else -> {
-                isStatusExpanded = false
-                isMenuExpanded = false
+                ui.isStatusExpanded.value = false
+                ui.isMenuExpanded.value = false
             }
         }
     }
@@ -4079,10 +4104,9 @@ internal fun HomeQuickActionPillsBar(
     onOpenFolderPin: () -> Unit,
     onDispatchShortcut: (key: String, prompt: String) -> Unit
 ) {
-    val theme = LocalAeginColors.current
-    val resolvedTheme = LocalAeginTheme.current
     val strings = LocalAeginStrings.current
-    val pillStyle = resolvedTheme.pillButton
+    val uiLanguage = LocalAppLanguage.current
+    val theme = LocalAeginColors.current
     val quickChips = remember(strings) {
         listOf(
             QuickChipSpec(strings.chipSummarize, "Summarize Files", AeginIconType.SPARKLES, "Summarize the key insights, main points, and decisions across my Knowledge Vault."),
@@ -4093,6 +4117,13 @@ internal fun HomeQuickActionPillsBar(
         )
     }
     val hasPinnedScope = pinnedFolderCount > 0
+    // Icon-only accent circle (same pill-button family as the "+" New Space button) so it reads as a
+    // scope toggle instead of being mistaken for one of the labelled quick-action chips to its right.
+    val folderScopeDescription = if (hasPinnedScope) {
+        "${strings.chipFolders} · $pinnedFolderCount"
+    } else {
+        strings.chipFolders
+    }
 
     Row(
         modifier = Modifier
@@ -4101,71 +4132,19 @@ internal fun HomeQuickActionPillsBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val folderTint = when {
-            !pillsEnabled -> pillStyle.disabledIcon
-            hasPinnedScope -> pillStyle.selectedIcon
-            else -> pillStyle.enabledIcon
-        }
-        // Circular icon-only Folder scope button (driven by configurable pill button tokens)
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clickable(enabled = pillsEnabled, onClick = onOpenFolderPin),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            !pillsEnabled -> pillStyle.disabledBackground
-                            hasPinnedScope -> pillStyle.selectedBackground
-                            else -> pillStyle.enabledBackground
-                        }
-                    )
-                    .border(
-                        width = pillStyle.borderWidth,
-                        color = when {
-                            !pillsEnabled -> pillStyle.disabledBorder
-                            hasPinnedScope -> pillStyle.selectedBorder
-                            else -> pillStyle.enabledBorder
-                        },
-                        shape = CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                AeginVectorIcon(
-                    type = AeginIconType.FOLDERS_STACK,
-                    tint = folderTint,
-                    size = 15.dp,
-                    strokeWidth = 1.7.dp
-                )
-            }
-            if (hasPinnedScope) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .clip(CircleShape)
-                        .background(if (pillsEnabled) pillStyle.selectedBorder else pillStyle.disabledText)
-                        .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "$pinnedFolderCount",
-                        color = theme.onPrimary,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Black,
-                        lineHeight = 9.sp
-                    )
-                }
-            }
-        }
+        AeginPillButton(
+            leadingIcon = AeginIconType.FOLDERS_STACK,
+            selected = hasPinnedScope,
+            enabled = pillsEnabled,
+            onClick = onOpenFolderPin,
+            modifier = Modifier.semantics { contentDescription = folderScopeDescription }
+        )
 
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
+        // Chips scroll horizontally on narrow phones: fade + chevron hints at the off-screen side.
+        ScrollableRowWithEdgeHint(
+            modifier = Modifier.weight(1f),
+            edgeBackground = theme.navBarBg,
+            chevronColor = theme.cyan,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             quickChips.forEach { chip ->

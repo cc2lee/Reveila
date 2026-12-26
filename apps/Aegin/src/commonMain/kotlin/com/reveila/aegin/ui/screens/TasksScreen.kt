@@ -70,6 +70,10 @@ import kotlinx.coroutines.launch
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
+import com.reveila.aegin.ui.i18n.uiTextFor
 
 private data class TaskPresetTemplate(
     val title: String,
@@ -99,6 +103,7 @@ fun TasksScreen(
     onConsumedInitialDraft: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
+    val uiLanguage = LocalAppLanguage.current
     val scope = rememberCoroutineScope()
 
     val tasks = remember { mutableStateListOf<TaskItem>() }
@@ -124,10 +129,10 @@ fun TasksScreen(
     var showKillAllConfirm by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    val taskPresets = remember {
+    val taskPresets = remember(uiLanguage) {
         listOf(
             TaskPresetTemplate(
-                title = "News Brief",
+                title = uiTextFor(uiLanguage, "News Brief"),
                 category = "NEWS BRIEF",
                 prompt = "Retrieve the latest news headlines using the virtual browser and summarize the top stories with clickable source links.",
                 defaultRecurrence = "DAILY",
@@ -135,28 +140,28 @@ fun TasksScreen(
                 defaultSourceUrl = "https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
             ),
             TaskPresetTemplate(
-                title = "Knowledge Vault Watch",
+                title = uiTextFor(uiLanguage, "Knowledge Vault Watch"),
                 category = "RAG MONITOR",
                 prompt = "Scan my Knowledge Vault for newly added or updated files and summarize key changes.",
                 defaultRecurrence = "HOURLY",
                 accentColor = Color(0xFFFF6B2C)
             ),
             TaskPresetTemplate(
-                title = "Morning Digest",
+                title = uiTextFor(uiLanguage, "Morning Digest"),
                 category = "DAILY BRIEF",
                 prompt = "Compile a structured morning briefing with top 3 priorities and risk items from the files in my Knowledge Vault.",
                 defaultRecurrence = "DAILY",
                 accentColor = Color(0xFF06B6D4)
             ),
             TaskPresetTemplate(
-                title = "Privacy Audit",
+                title = uiTextFor(uiLanguage, "Privacy Audit"),
                 category = "GUARDRAIL",
                 prompt = "Perform a privacy and compliance audit across my indexed reference documents and flag sensitive items.",
                 defaultRecurrence = "DAILY",
                 accentColor = Color(0xFF10B981)
             ),
             TaskPresetTemplate(
-                title = "Roadmap Pulse",
+                title = uiTextFor(uiLanguage, "Roadmap Pulse"),
                 category = "STRATEGY",
                 prompt = "Synthesize a weekly roadmap status report and highlight upcoming architectural milestones.",
                 defaultRecurrence = "WEEKLY",
@@ -222,14 +227,14 @@ fun TasksScreen(
         if (!initialDraftPrompt.isNullOrBlank()) {
             onConsumedInitialDraft()
             openCreateDialog(
-                prefillTitle = "Follow-Up Task",
+                prefillTitle = uiTextFor(uiLanguage, "Follow-Up Task"),
                 prefillPrompt = initialDraftPrompt
             )
         }
     }
 
     fun handleSaveTask(runImmediately: Boolean = false) {
-        val title = taskTitleInput.trim().ifBlank { "Automated Task" }
+        val title = taskTitleInput.trim().ifBlank { uiTextFor(uiLanguage, "Automated Task") }
         val prompt = taskPromptInput.trim()
         if (prompt.isBlank()) return
 
@@ -441,7 +446,7 @@ fun TasksScreen(
                         size = 13.dp
                     )
                     Text(
-                        text = "New Task",
+                        text = uiText("New Task"),
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -597,13 +602,13 @@ fun TasksScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = "${activeTasks.size} active task(s)",
+                                        text = uiTextFormat("{0} active task(s)", activeTasks.size),
                                         color = theme.text,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                     Text(
-                                        text = "Tap Stop All to pause or cancel running tasks anytime.",
+                                        text = uiText("Tap Stop All to pause or cancel running tasks anytime."),
                                         color = theme.subText,
                                         fontSize = 11.sp
                                     )
@@ -618,7 +623,7 @@ fun TasksScreen(
                                     .padding(horizontal = 14.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = "Stop All",
+                                    text = uiText("Stop All"),
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 11.sp
@@ -642,14 +647,14 @@ fun TasksScreen(
                             ) {
                                 AeginVectorIcon(type = AeginIconType.SHIELD, tint = theme.success, size = 15.dp)
                                 Text(
-                                    text = "All quiet • Safety checks enabled",
+                                    text = uiText("All quiet • Safety checks enabled"),
                                     color = theme.subText,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
                             Text(
-                                text = "Safety Portal",
+                                text = uiText("Safety Portal"),
                                 color = theme.cyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -671,14 +676,14 @@ fun TasksScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${waitingApprovalTasks.size} task(s) waiting for your approval",
+                                text = uiTextFormat("{0} task(s) waiting for your approval", waitingApprovalTasks.size),
                                 color = theme.text,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "Review →",
+                                text = uiText("Review →"),
                                 color = theme.warning,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -689,7 +694,7 @@ fun TasksScreen(
                     // Quick Automation Presets
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Quick Task Presets",
+                            text = uiText("Quick Task Presets"),
                             color = theme.subText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -747,7 +752,7 @@ fun TasksScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "Active & Scheduled",
+                                    text = uiText("Active & Scheduled"),
                                     color = theme.text,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -775,7 +780,7 @@ fun TasksScreen(
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "+ New Task",
+                                    text = uiText("+ New Task"),
                                     color = theme.primary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
@@ -794,13 +799,13 @@ fun TasksScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "No Active Tasks Scheduled",
+                                    text = uiText("No Active Tasks Scheduled"),
                                     color = theme.text,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Tap '+ New Task' or choose a preset above to automate recurring summaries, checks, or briefings.",
+                                    text = uiText("Tap '+ New Task' or choose a preset above to automate recurring summaries, checks, or briefings."),
                                     color = theme.subText,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp
@@ -845,14 +850,14 @@ fun TasksScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Completed & Paused (${finishedTasks.size})",
+                                    text = uiTextFormat("Completed & Paused ({0})", finishedTasks.size),
                                     color = theme.text,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 if (activeTasks.isNotEmpty()) {
                                     Text(
-                                        text = if (isHistoryExpanded) "Hide ▴" else "Show ▾",
+                                        text = if (isHistoryExpanded) uiText("Hide ▴") else uiText("Show ▾"),
                                         color = theme.subText,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
@@ -871,7 +876,7 @@ fun TasksScreen(
                                             .padding(16.dp)
                                     ) {
                                         Text(
-                                            text = "Completed, paused, or saved tasks will appear here.",
+                                            text = uiText("Completed, paused, or saved tasks will appear here."),
                                             color = theme.subText,
                                             fontSize = 12.sp
                                         )
@@ -899,7 +904,7 @@ fun TasksScreen(
                 TasksTabSection.APPROVALS -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Waiting For Approval (${waitingApprovalTasks.size})",
+                            text = uiTextFormat("Waiting For Approval ({0})", waitingApprovalTasks.size),
                             color = theme.text,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -922,13 +927,13 @@ fun TasksScreen(
                                     size = 26.dp
                                 )
                                 Text(
-                                    text = "All Caught Up",
+                                    text = uiText("All Caught Up"),
                                     color = theme.text,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "When an automated task asks for permission before running a sensitive step, it will appear here for you to approve or decline.",
+                                    text = uiText("When an automated task asks for permission before running a sensitive step, it will appear here for you to approve or decline."),
                                     color = theme.subText,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
@@ -979,7 +984,7 @@ fun TasksScreen(
                                         .background(theme.cyan)
                                 )
                                 Text(
-                                    text = "Recent Activity",
+                                    text = uiText("Recent Activity"),
                                     color = theme.text,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -992,7 +997,7 @@ fun TasksScreen(
                                 val hiddenTechnicalCount = (auditLogs.size - AeginDisplayMapper.filterAuditLogs(auditLogs, includeTechnical = false).size).coerceAtLeast(0)
                                 if (hiddenTechnicalCount > 0) {
                                     Text(
-                                        text = if (showTechnicalActivity) "Hide technical" else "Technical ($hiddenTechnicalCount)",
+                                        text = if (showTechnicalActivity) uiText("Hide technical") else uiTextFormat("Technical ({0})", hiddenTechnicalCount),
                                         color = if (showTechnicalActivity) theme.cyan else theme.subText,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -1009,7 +1014,7 @@ fun TasksScreen(
                                     )
                                 }
                                 Text(
-                                    text = "Refresh ↻",
+                                    text = uiText("Refresh ↻"),
                                     color = theme.cyan,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1026,7 +1031,7 @@ fun TasksScreen(
                         )
                         if (visibleActivityLogs.isEmpty()) {
                             Text(
-                                text = "No activity recorded yet.",
+                                text = uiText("No activity recorded yet."),
                                 color = theme.subText,
                                 fontSize = 12.sp
                             )
@@ -1063,7 +1068,7 @@ fun TasksScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (editingTaskId == null) "New Automated Task" else "Edit Automated Task",
+                        text = if (editingTaskId == null) uiText("New Automated Task") else uiText("Edit Automated Task"),
                         color = theme.text,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Black
@@ -1081,14 +1086,14 @@ fun TasksScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Task Name", color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(uiText("Task Name"), color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = taskTitleInput,
                         onValueChange = { taskTitleInput = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        placeholder = { Text("e.g., Daily Document Summary", color = theme.subText, fontSize = 13.sp) },
+                        placeholder = { Text(uiText("e.g., Daily Document Summary"), color = theme.subText, fontSize = 13.sp) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = theme.text,
                             unfocusedTextColor = theme.text,
@@ -1101,7 +1106,7 @@ fun TasksScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("What Should Aegin Do?", color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(uiText("What Should Aegin Do?"), color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = taskPromptInput,
                         onValueChange = { taskPromptInput = it },
@@ -1126,7 +1131,7 @@ fun TasksScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Source / Search URL (Optional)", color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(uiText("Source / Search URL (Optional)"), color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = taskSourceUrlInput,
                         onValueChange = { taskSourceUrlInput = it },
@@ -1184,7 +1189,7 @@ fun TasksScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Where Should This Run?", color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(uiText("Where Should This Run?"), color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1204,7 +1209,7 @@ fun TasksScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = AeginDisplayMapper.executionTarget(targetKey),
+                                    text = AeginDisplayMapper.localize(AeginDisplayMapper.executionTarget(targetKey), uiLanguage),
                                     color = if (selected) theme.cyan else theme.subText,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1217,7 +1222,7 @@ fun TasksScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("How Often", color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(uiText("How Often"), color = theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1237,7 +1242,7 @@ fun TasksScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = AeginDisplayMapper.taskFrequency(opt),
+                                    text = AeginDisplayMapper.localize(AeginDisplayMapper.taskFrequency(opt), uiLanguage),
                                     color = if (selected) Color.White else theme.subText,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1260,7 +1265,7 @@ fun TasksScreen(
                         modifier = Modifier.weight(0.45f),
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        label = { Text("Time (e.g. 08:00)", color = theme.subText, fontSize = 11.sp) },
+                        label = { Text(uiText("Time (e.g. 08:00)"), color = theme.subText, fontSize = 11.sp) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = theme.text,
                             unfocusedTextColor = theme.text,
@@ -1282,7 +1287,7 @@ fun TasksScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Ask Before Running",
+                            text = uiText("Ask Before Running"),
                             color = theme.text,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1309,7 +1314,7 @@ fun TasksScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (editingTaskId == null) "Save Task" else "Save Changes",
+                            text = if (editingTaskId == null) uiText("Save Task") else uiText("Save Changes"),
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 12.sp,
@@ -1330,7 +1335,7 @@ fun TasksScreen(
                         ) {
                             AeginIconLabel(
                                 icon = AeginIconType.BOLT,
-                                text = "Save & Run",
+                                text = uiText("Save & Run"),
                                 tint = theme.cyan,
                                 iconSize = 13.dp,
                                 fontSize = 12.sp,
@@ -1348,18 +1353,18 @@ fun TasksScreen(
     if (showKillAllConfirm) {
         AlertDialog(
             onDismissRequest = { showKillAllConfirm = false },
-            title = { Text("Stop All Background Tasks?") },
+            title = { Text(uiText("Stop All Background Tasks?")) },
             text = {
-                Text("This will immediately stop all running, scheduled, and pending-approval tasks.")
+                Text(uiText("This will immediately stop all running, scheduled, and pending-approval tasks."))
             },
             confirmButton = {
                 TextButton(onClick = { handleKillAll() }) {
-                    Text("Stop All Tasks", color = theme.danger, fontWeight = FontWeight.Black)
+                    Text(uiText("Stop All Tasks"), color = theme.danger, fontWeight = FontWeight.Black)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showKillAllConfirm = false }) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )
@@ -1401,10 +1406,10 @@ private fun TaskControlCard(
         task.status == "ACTIVE"
     val canPauseOrResume = isActiveGroup || isPausedTask
 
-    val frequencyLabel = AeginDisplayMapper.taskFrequency(task.frequency)
-    val routeLabel = AeginDisplayMapper.routeTarget(task.routeTarget)
-    val categoryLabel = AeginDisplayMapper.taskCategory(task.taskCategory)
-    val scheduleText = if (task.scheduleTime.isNotBlank()) "$frequencyLabel at ${task.scheduleTime}" else frequencyLabel
+    val frequencyLabel = AeginDisplayMapper.localize(AeginDisplayMapper.taskFrequency(task.frequency), LocalAppLanguage.current)
+    val routeLabel = AeginDisplayMapper.localize(AeginDisplayMapper.routeTarget(task.routeTarget), LocalAppLanguage.current)
+    val categoryLabel = AeginDisplayMapper.localize(AeginDisplayMapper.taskCategory(task.taskCategory), LocalAppLanguage.current)
+    val scheduleText = if (task.scheduleTime.isNotBlank()) uiTextFormat("{0} at {1}", frequencyLabel, task.scheduleTime) else frequencyLabel
 
     Column(
         modifier = Modifier
@@ -1446,7 +1451,7 @@ private fun TaskControlCard(
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = AeginDisplayMapper.taskStatus(task.status),
+                        text = AeginDisplayMapper.localize(AeginDisplayMapper.taskStatus(task.status), LocalAppLanguage.current),
                         color = statusColor,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
@@ -1537,7 +1542,7 @@ private fun TaskControlCard(
                     )
                 }
                 Text(
-                    text = AeginDisplayMapper.taskStep(task.currentStep, isSuspended = isSuspendedInSandbox),
+                    text = AeginDisplayMapper.localize(AeginDisplayMapper.taskStep(task.currentStep, isSuspended = isSuspendedInSandbox), LocalAppLanguage.current),
                     color = theme.text,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1575,7 +1580,7 @@ private fun TaskControlCard(
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("✓ Approve & Run", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(uiText("✓ Approve & Run"), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Box(
                         modifier = Modifier
@@ -1587,15 +1592,16 @@ private fun TaskControlCard(
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Decline", color = theme.danger, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(uiText("Decline"), color = theme.danger, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
 
         if (task.lastResult.isNotBlank() || task.lastRunAt > 0L) {
-            val friendlyLastResult = remember(task.lastResult) {
-                AeginDisplayMapper.taskResult(task.lastResult)
+            val taskUiLanguage = LocalAppLanguage.current
+            val friendlyLastResult = remember(task.lastResult, taskUiLanguage) {
+                AeginDisplayMapper.localize(AeginDisplayMapper.taskResult(task.lastResult), taskUiLanguage)
             }
             var lastResultExpanded by remember(task.taskId, task.lastRunAt) { mutableStateOf(false) }
             val hasRawDiff = task.lastResult.isNotBlank() &&
@@ -1619,7 +1625,7 @@ private fun TaskControlCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Last run • ${formatEpochMs(task.lastRunAt)}",
+                            text = uiTextFormat("Last run • {0}", formatEpochMs(task.lastRunAt)),
                             color = theme.subText,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -1656,7 +1662,7 @@ private fun TaskControlCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "Technical details",
+                            text = uiText("Technical details"),
                             color = theme.subText,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -1739,10 +1745,10 @@ private fun TaskControlCard(
                                 color = Color.White
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Starting...", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text(uiText("Starting..."), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }
                     } else {
-                        Text("▶ Run Now", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                        Text(uiText("▶ Run Now"), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                     }
                 }
 
@@ -1754,7 +1760,7 @@ private fun TaskControlCard(
                         .clickable { onEdit() }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
-                    Text("Edit", color = theme.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                    Text(uiText("Edit"), color = theme.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
                 }
 
                 if (canPauseOrResume) {
@@ -1786,7 +1792,7 @@ private fun TaskControlCard(
                             .clickable { onKill() }
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
-                        Text("Stop", color = theme.danger, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                        Text(uiText("Stop"), color = theme.danger, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                     }
                 } else {
                     Box(
@@ -1796,7 +1802,7 @@ private fun TaskControlCard(
                             .clickable { onDelete() }
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
-                        Text("Delete", color = theme.danger, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                        Text(uiText("Delete"), color = theme.danger, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
                     }
                 }
             }
@@ -1815,8 +1821,8 @@ private fun AuditLogRow(log: AuditLogItem) {
         else -> theme.cyan
     }
 
-    val friendlyTitle = AeginDisplayMapper.auditEntryTitle(log.action, log.details)
-    val friendlyDetails = AeginDisplayMapper.auditDetails(log.details)
+    val friendlyTitle = AeginDisplayMapper.localize(AeginDisplayMapper.auditEntryTitle(log.action, log.details), LocalAppLanguage.current)
+    val friendlyDetails = AeginDisplayMapper.localize(AeginDisplayMapper.auditDetails(log.details), LocalAppLanguage.current)
     var expanded by remember(log.timestamp, log.action, log.details) { mutableStateOf(false) }
     val hasTechnicalDetails = log.details.isNotBlank() && (
         log.details.trim() != friendlyDetails.trim() ||
@@ -1890,7 +1896,7 @@ private fun AuditLogRow(log: AuditLogItem) {
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = "Technical details • ${log.action}",
+                    text = uiTextFormat("Technical details • {0}", log.action),
                     color = theme.subText,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -1991,7 +1997,7 @@ fun SecurityPortalModal(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Privacy & Safety Audit Logs",
+                            text = uiText("Privacy & Safety Audit Logs"),
                             color = theme.text,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Black,
@@ -1999,7 +2005,7 @@ fun SecurityPortalModal(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "On-device protection & activity overview",
+                            text = uiText("On-device protection & activity overview"),
                             color = theme.subText,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -2096,14 +2102,14 @@ fun SecurityPortalModal(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Recent Safety Activity",
+                        text = uiText("Recent Safety Activity"),
                         color = theme.text,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     if (hiddenTechnicalCount > 0) {
                         Text(
-                            text = if (showTechnicalLogs) "Hide technical" else "Technical ($hiddenTechnicalCount)",
+                            text = if (showTechnicalLogs) uiText("Hide technical") else uiTextFormat("Technical ({0})", hiddenTechnicalCount),
                             color = if (showTechnicalLogs) theme.cyan else theme.subText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -2122,7 +2128,7 @@ fun SecurityPortalModal(
                 }
                 if (filteredAuditLogs.isEmpty()) {
                     Text(
-                        text = "No safety alerts or approvals recorded.",
+                        text = uiText("No safety alerts or approvals recorded."),
                         color = theme.subText,
                         fontSize = 12.sp
                     )

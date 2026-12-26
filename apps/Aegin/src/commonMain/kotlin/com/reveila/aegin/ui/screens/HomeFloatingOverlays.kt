@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reveila.aegin.bridge.AeginBridge
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.uiText
 import com.reveila.aegin.ui.theme.AeginColors
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
@@ -134,7 +135,7 @@ internal fun BoxScope.HomeFloatingOverlays(
             ) {
                 AeginVectorIcon(type = AeginIconType.SPARKLES, tint = theme.primary, size = 14.dp)
                 Text(
-                    text = "Select AI Model",
+                    text = uiText("Select AI Model"),
                     color = theme.subText,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Black,
@@ -308,7 +309,7 @@ internal fun BoxScope.HomeFloatingOverlays(
                 ) {
                     AeginVectorIcon(type = AeginIconType.SETTINGS, tint = theme.primary, size = 14.dp)
                     Text(
-                        text = "Configure Models...",
+                        text = uiText("Configure Models..."),
                         color = theme.primary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -339,7 +340,7 @@ internal fun BoxScope.HomeFloatingOverlays(
                         size = 14.dp
                     )
                     Text(
-                        text = "Cluster Option",
+                        text = uiText("Cluster Option"),
                         color = theme.subText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,
@@ -352,7 +353,7 @@ internal fun BoxScope.HomeFloatingOverlays(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Enable Cluster",
+                        text = uiText("Enable Cluster"),
                         color = if (isClusterEnabled) theme.text else theme.subText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -509,7 +510,7 @@ internal fun BoxScope.HomeFloatingOverlays(
                             )
                         }
                         Text(
-                            text = "Configure →",
+                            text = uiText("Configure →"),
                             color = theme.primary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold

@@ -2,7 +2,7 @@ package com.reveila.aegin.updates
 
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 
 /**
  * Local patch repository hosted by a Cluster Lead node (`<systemHome>/updates/`).
@@ -220,7 +220,7 @@ object AeginUpdateClient {
             }
         }
 
-        if (hasLocalManifest && localManifestFile != null) {
+        if (hasLocalManifest) {
             try {
                 val manifest = AeginUpdateVerifier.parseManifest(localManifestFile.readText(Charsets.UTF_8))
                 val sigOk = if (!trustedPublicKeyBase64.isNullOrBlank()) {
@@ -265,7 +265,7 @@ object AeginUpdateClient {
         destinationFile.parentFile?.mkdirs()
         val tempFile = File(destinationFile.parentFile, "${destinationFile.name}.part")
         try {
-            val conn = (URL(artifact.downloadUrl).openConnection() as HttpURLConnection).apply {
+            val conn = (URI(artifact.downloadUrl).toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 30_000
@@ -300,7 +300,7 @@ object AeginUpdateClient {
 }
 
 private fun httpGetText(url: String, clusterToken: String?): String {
-    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+    val conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = 8_000
         readTimeout = 15_000

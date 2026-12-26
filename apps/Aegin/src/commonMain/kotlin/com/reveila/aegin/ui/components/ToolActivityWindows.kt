@@ -72,6 +72,8 @@ import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginOrbAvatar
 import com.reveila.aegin.ui.theme.AeginVectorIcon
 import com.reveila.aegin.ui.theme.LocalAeginColors
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 private val AeginToolBubbleShape = RoundedCornerShape(
     topStart = 6.dp,
@@ -364,7 +366,7 @@ fun WaitingForUserBanner(
                     ) {
                         AeginIconLabel(
                             icon = AeginIconType.HOURGLASS,
-                            text = "Input Required • Waiting For You",
+                            text = uiText("Input Required • Waiting For You"),
                             tint = Color.Black,
                             iconSize = 11.dp,
                             fontSize = 10.sp,
@@ -386,7 +388,7 @@ fun WaitingForUserBanner(
             }
 
             Text(
-                text = pending.title.ifBlank { "Authorization Required" },
+                text = pending.title.ifBlank { uiText("Authorization Required") },
                 color = theme.text,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -403,7 +405,7 @@ fun WaitingForUserBanner(
                     OutlinedTextField(
                         value = editedScriptDraft,
                         onValueChange = { editedScriptDraft = it },
-                        label = { Text("Edit Script Before Running", fontSize = 11.sp) },
+                        label = { Text(uiText("Edit Script Before Running"), fontSize = 11.sp) },
                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -439,7 +441,7 @@ fun WaitingForUserBanner(
                     OutlinedTextField(
                         value = usernameDraft,
                         onValueChange = { usernameDraft = it },
-                        label = { Text("Username / Email (${pending.credentialDomain})", fontSize = 11.sp) },
+                        label = { Text(uiTextFormat("Username / Email ({0})", pending.credentialDomain), fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -452,7 +454,7 @@ fun WaitingForUserBanner(
                     OutlinedTextField(
                         value = passwordDraft,
                         onValueChange = { passwordDraft = it },
-                        label = { Text("Password (saved encrypted in Vault)", fontSize = 11.sp) },
+                        label = { Text(uiText("Password (saved encrypted in Vault)"), fontSize = 11.sp) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
@@ -487,7 +489,7 @@ fun WaitingForUserBanner(
                     OutlinedTextField(
                         value = secretValDraft,
                         onValueChange = { secretValDraft = it },
-                        label = { Text("Secret Value for ${pending.credentialKey}", fontSize = 11.sp) },
+                        label = { Text(uiTextFormat("Secret Value for {0}", pending.credentialKey), fontSize = 11.sp) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
@@ -533,7 +535,7 @@ fun WaitingForUserBanner(
                         }
                     }
                     Text(
-                        text = "Don't prompt me again for this type of action (${pending.toolName}.${pending.action})",
+                        text = uiTextFormat("Don't prompt me again for this type of action ({0}.{1})", pending.toolName, pending.action),
                         color = theme.text,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
@@ -607,7 +609,7 @@ fun WaitingForUserBanner(
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = "Use Once (Don't Save)",
+                            text = uiText("Use Once (Don't Save)"),
                             color = theme.cyan,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -633,7 +635,7 @@ fun WaitingForUserBanner(
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        text = "★ Always Allow",
+                        text = uiText("★ Always Allow"),
                         color = theme.cyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -659,7 +661,7 @@ fun WaitingForUserBanner(
                         if (!showScriptEditor) {
                             AeginIconLabel(
                                 icon = AeginIconType.EDIT,
-                                text = "Edit Script",
+                                text = uiText("Edit Script"),
                                 tint = theme.text,
                                 iconSize = 12.dp,
                                 fontSize = 11.sp,
@@ -668,7 +670,7 @@ fun WaitingForUserBanner(
                             )
                         } else {
                             Text(
-                                text = "Open Terminal",
+                                text = uiText("Open Terminal"),
                                 color = theme.text,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -688,7 +690,7 @@ fun WaitingForUserBanner(
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        text = "✕ Deny",
+                        text = uiText("✕ Deny"),
                         color = theme.danger,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -718,7 +720,7 @@ fun WaitingForUserBanner(
                 Column {
                     AeginIconLabel(
                         icon = AeginIconType.HOURGLASS,
-                        text = "Browser Needs Your Help",
+                        text = uiText("Browser Needs Your Help"),
                         tint = theme.warning,
                         iconSize = 12.dp,
                         fontSize = 11.sp,
@@ -743,7 +745,7 @@ fun WaitingForUserBanner(
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 Text(
-                    text = "Open & Take Over",
+                    text = uiText("Open & Take Over"),
                     color = Color.Black,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Black
@@ -858,7 +860,7 @@ fun MiniBrowserCard(
                 )
                 AeginIconLabel(
                     icon = AeginIconType.GLOBE,
-                    text = "Web Browser",
+                    text = uiText("Web Browser"),
                     tint = theme.cyan,
                     textColor = theme.text,
                     iconSize = 12.dp,
@@ -882,7 +884,7 @@ fun MiniBrowserCard(
                 if (isUser) {
                     AeginIconLabel(
                         icon = AeginIconType.USER,
-                        text = "Your Control",
+                        text = uiText("Your Control"),
                         tint = theme.cyan,
                         iconSize = 11.dp,
                         fontSize = 10.sp,
@@ -892,7 +894,7 @@ fun MiniBrowserCard(
                 } else if (state.waitingForUser) {
                     AeginIconLabel(
                         icon = AeginIconType.HOURGLASS,
-                        text = "Input Needed",
+                        text = uiText("Input Needed"),
                         tint = theme.warning,
                         iconSize = 11.dp,
                         fontSize = 10.sp,
@@ -901,7 +903,7 @@ fun MiniBrowserCard(
                     )
                 }
                 Text(
-                    text = "↗ Expand",
+                    text = uiText("↗ Expand"),
                     color = theme.primary,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -943,7 +945,7 @@ fun MiniBrowserCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Web Browser",
+                text = uiText("Web Browser"),
                 color = theme.text,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
@@ -993,7 +995,7 @@ private fun MiniTerminalCard(
                     CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = theme.cyan)
                 }
                 Text(
-                    text = ">_ Command Terminal",
+                    text = uiText(">_ Command Terminal"),
                     color = Color(0xFFE2E8F0),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
@@ -1010,7 +1012,7 @@ private fun MiniTerminalCard(
                 if (isUser) {
                     AeginIconLabel(
                         icon = AeginIconType.USER,
-                        text = "Your Control",
+                        text = uiText("Your Control"),
                         tint = theme.cyan,
                         iconSize = 11.dp,
                         fontSize = 10.sp,
@@ -1026,7 +1028,7 @@ private fun MiniTerminalCard(
                     )
                 }
                 Text(
-                    text = "↗ Expand",
+                    text = uiText("↗ Expand"),
                     color = theme.primary,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -1048,7 +1050,7 @@ private fun MiniTerminalCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Command Terminal",
+                text = uiText("Command Terminal"),
                 color = Color(0xFFCBD5E1),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
@@ -1103,7 +1105,7 @@ private fun MiniDownloadCard(
         ) {
             AeginIconLabel(
                 icon = AeginIconType.DOWNLOAD,
-                text = if (lead != null) "${lead.fileName} (${state.items.size})" else "File Downloader",
+                text = if (lead != null) uiTextFormat("{0} ({1})", lead.fileName, state.items.size) else uiText("File Downloader"),
                 tint = theme.cyan,
                 textColor = theme.text,
                 iconSize = 12.dp,
@@ -1116,7 +1118,7 @@ private fun MiniDownloadCard(
                 if (isUser) {
                     AeginIconLabel(
                         icon = AeginIconType.USER,
-                        text = "Your Control",
+                        text = uiText("Your Control"),
                         tint = theme.cyan,
                         iconSize = 11.dp,
                         fontSize = 10.sp,
@@ -1131,7 +1133,7 @@ private fun MiniDownloadCard(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Text("↗ Expand", color = theme.primary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text(uiText("↗ Expand"), color = theme.primary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -1159,7 +1161,7 @@ private fun MiniDownloadCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "File Downloader",
+                text = uiText("File Downloader"),
                 color = theme.text,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
@@ -1273,7 +1275,7 @@ private fun LargeToolWindowFrame(
                     }
                     AeginIconLabel(
                         icon = if (isUser) AeginIconType.USER else AeginIconType.ROBOT,
-                        text = if (isUser) "You Are In Live Control" else "AI Agent Controlled",
+                        text = if (isUser) uiText("You Are In Live Control") else uiText("AI Agent Controlled"),
                         tint = if (isUser) theme.cyan else theme.success,
                         iconSize = 12.dp,
                         fontSize = 11.sp,
@@ -1310,7 +1312,7 @@ private fun LargeToolWindowFrame(
                                 strokeWidth = 1.6.dp
                             )
                             Text(
-                                text = if (isUser) "Return Control to AI" else "Take Over Control",
+                                text = if (isUser) uiText("Return Control to AI") else uiText("Take Over Control"),
                                 color = Color.White,
                                 style = centeredPillTextStyle
                             )
@@ -1401,7 +1403,7 @@ fun LargeBrowserTakeoverDialog(
     var captureTrigger by remember { mutableStateOf(0) }
 
     LargeToolWindowFrame(
-        title = "Web Browser",
+        title = uiText("Web Browser"),
         titleIcon = AeginIconType.GLOBE,
         controlOwner = state.controlOwner,
         onTakeOver = onTakeOver,
@@ -1510,7 +1512,7 @@ fun LargeBrowserTakeoverDialog(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.ROBOT,
-                        text = "View-only while AI controls browser • Tap to Take Over",
+                        text = uiText("View-only while AI controls browser • Tap to Take Over"),
                         tint = theme.cyan,
                         iconSize = 12.dp,
                         fontSize = 11.sp,
@@ -1540,7 +1542,7 @@ fun LargeTerminalTakeoverDialog(
     var workingDirDraft by remember(state.workingDir) { mutableStateOf(state.workingDir) }
 
     LargeToolWindowFrame(
-        title = ">_ Command Terminal (${state.shellName.ifBlank { "shell" }})",
+        title = uiTextFormat(">_ Command Terminal ({0})", state.shellName.ifBlank { "shell" }),
         controlOwner = state.controlOwner,
         onTakeOver = onTakeOver,
         onReturnControl = onReturnControl,
@@ -1563,7 +1565,7 @@ fun LargeTerminalTakeoverDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Status: ${state.status}" + (state.exitCode?.let { " • Exit Code: $it" } ?: ""),
+                        text = uiTextFormat("Status: {0}", state.status) + (state.exitCode?.let { uiTextFormat(" • Exit Code: {0}", it) } ?: ""),
                         color = if (state.exitCode == 0) Color(0xFF34D399) else Color(0xFFFBBF24),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
@@ -1576,7 +1578,7 @@ fun LargeTerminalTakeoverDialog(
                     )
                 }
                 Text(
-                    text = state.outputText.ifBlank { "(No terminal output yet)" },
+                    text = state.outputText.ifBlank { uiText("(No terminal output yet)") },
                     color = Color(0xFFE2E8F0),
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -1590,7 +1592,7 @@ fun LargeTerminalTakeoverDialog(
             value = workingDirDraft,
             onValueChange = { workingDirDraft = it },
             enabled = isUser,
-            label = { Text("Working Directory (Optional)", fontSize = 11.sp) },
+            label = { Text(uiText("Working Directory (Optional)"), fontSize = 11.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             colors = OutlinedTextFieldDefaults.colors(
@@ -1607,7 +1609,7 @@ fun LargeTerminalTakeoverDialog(
             enabled = isUser,
             label = {
                 Text(
-                    text = if (isUser) "Modify Script / Command & Execute" else "Take over control above to edit script",
+                    text = if (isUser) uiText("Modify Script / Command & Execute") else uiText("Take over control above to edit script"),
                     fontSize = 11.sp
                 )
             },
@@ -1642,7 +1644,7 @@ fun LargeTerminalTakeoverDialog(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "▶ Execute Script",
+                    text = uiText("▶ Execute Script"),
                     color = if (isUser && scriptDraft.isNotBlank() && !isRunning) Color.White else theme.subText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold
@@ -1685,7 +1687,7 @@ fun LargeDownloadTakeoverDialog(
 ) {
     val theme = LocalAeginColors.current
     LargeToolWindowFrame(
-        title = "File Downloader",
+        title = uiText("File Downloader"),
         titleIcon = AeginIconType.DOWNLOAD,
         controlOwner = state.controlOwner,
         onTakeOver = onTakeOver,
@@ -1698,7 +1700,7 @@ fun LargeDownloadTakeoverDialog(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Available Storage: ${formatBytesCompact(state.availableStorageBytes)}",
+                text = uiTextFormat("Available Storage: {0}", formatBytesCompact(state.availableStorageBytes)),
                 color = theme.subText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
@@ -1711,7 +1713,7 @@ fun LargeDownloadTakeoverDialog(
                     .clickable { onCleanupTemp() }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
-                Text("Clean Temp", color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text(uiText("Clean Temp"), color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -1731,7 +1733,7 @@ fun LargeDownloadTakeoverDialog(
                         .padding(20.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("No active or recent downloads.", color = theme.subText, fontSize = 12.sp)
+                    Text(uiText("No active or recent downloads."), color = theme.subText, fontSize = 12.sp)
                 }
             } else {
                 state.items.forEach { item ->
@@ -1829,7 +1831,7 @@ fun LargeDownloadTakeoverDialog(
                                         .clickable { onCancelDownload(item.downloadId) }
                                         .padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
-                                    Text("✕ Cancel", color = theme.danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(uiText("✕ Cancel"), color = theme.danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

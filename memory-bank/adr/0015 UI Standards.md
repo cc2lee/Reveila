@@ -1,6 +1,6 @@
 # ADR 0015: UI Typography Standards
 
-**Status:** Accepted  
+**Status:** Superseded by ADR 0021 (Aegin Theme) and ADR 0027 (Expo retired)  
 **Date:** 2026-04-09  
 **Decision Maker:** Design System Team  
 **Category:** User Interface / Design System

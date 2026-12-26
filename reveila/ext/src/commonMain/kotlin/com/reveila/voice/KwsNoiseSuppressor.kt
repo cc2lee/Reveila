@@ -6,12 +6,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Streaming single-channel spectral noise suppressor for on-device keyword spotting (KWS).
+ * Streaming single-channel spectral noise suppressor for on-device keyword spotting (KWS) and neural voice
+ * activity detection (Silero VAD / utterance endpointer onset gating).
  *
  * A moving car is dominated by quasi-stationary broadband road, wind and engine noise that buries the
- * wake command inside the log-mel features of the Zipformer keyword spotter. This filter keeps a per-bin
+ * wake command inside the log-mel features of the Zipformer keyword spotter (and hides the user's speech
+ * onset from the VAD). This filter keeps a per-bin
  * minimum-statistics noise-floor estimate and applies a frequency- and time-smoothed Wiener-style gain,
- * which lifts the effective KWS SNR by ~6-14 dB in a loud cabin while leaving clean speech essentially
+ * which lifts the effective SNR by ~6-14 dB in a loud cabin while leaving clean speech essentially
  * untouched (the gain relaxes to 1.0 whenever the tracked noise floor is far below the signal).
  *
  * Pure Kotlin and deterministic, ~2 MFLOP/s at 16 kHz. Fixed delay of [fftSize] - 1 samples (~32 ms at the

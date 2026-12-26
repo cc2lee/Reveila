@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.reveila.aegin.bridge.AeginBridge
+import com.reveila.aegin.bridge.PlatformEngineBridge
 import com.reveila.aegin.bridge.ModelTierCatalog
 import com.reveila.aegin.bridge.AeginDisplayMapper
 import com.reveila.aegin.bridge.DeviceCapabilityReport
@@ -73,6 +75,7 @@ import com.reveila.aegin.bridge.LocalModelDownloadState
 import com.reveila.aegin.bridge.LocalModelManifestEntry
 import androidx.compose.foundation.layout.windowInsetsPadding
 import com.reveila.aegin.ui.PlatformBackHandler
+import com.reveila.aegin.ui.components.ScrollableRowWithEdgeHint
 import com.reveila.aegin.ui.components.SkillsStoreModal
 import com.reveila.aegin.ui.components.SupportContactCard
 import com.reveila.aegin.ui.components.SupportPlanAndSkillsSection
@@ -83,8 +86,14 @@ import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginPillButton
 import com.reveila.aegin.ui.theme.AeginPillButtonVariant
 import com.reveila.aegin.ui.theme.AeginVectorIcon
+import com.reveila.aegin.ui.i18n.AeginStrings
 import com.reveila.aegin.ui.i18n.AppLanguage
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFor
+import com.reveila.aegin.ui.i18n.uiTextFormat
+import com.reveila.aegin.ui.i18n.uiTextFormatFor
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
 import com.reveila.aegin.ui.i18n.VoiceLanguagePreference
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import com.reveila.aegin.ui.theme.LocalAeginTheme
@@ -115,6 +124,7 @@ fun SettingsScreen(
     val theme = LocalAeginColors.current
     val resolvedTheme = LocalAeginTheme.current
     val strings = LocalAeginStrings.current
+    val settingsLanguage = LocalAppLanguage.current
     val scope = rememberCoroutineScope()
 
     val tabs = listOf("General", "Security", "Advanced", "Help")
@@ -295,7 +305,7 @@ fun SettingsScreen(
             val ok = try {
                 AeginBridge.downloadLocalModel(modelName, deleteExistingModels)
             } catch (e: Exception) {
-                showAlert("Model download failed", e.message ?: "Unable to download $modelName.")
+                showAlert(uiTextFor(settingsLanguage, "Model download failed"), e.message ?: uiTextFormatFor(settingsLanguage, "Unable to download {0}.", modelName))
                 false
             }
             try {
@@ -306,7 +316,7 @@ fun SettingsScreen(
             if (!ok) {
                 val dlState = AeginBridge.observeLocalModelDownloadState().value
                 if (dlState.status == "FAILED" && dlState.message.isNotBlank()) {
-                    showAlert("Model download failed", dlState.message)
+                    showAlert(uiTextFor(settingsLanguage, "Model download failed"), dlState.message)
                 }
             }
         }
@@ -350,8 +360,8 @@ fun SettingsScreen(
         val spec = AeginBridge.parseCustomGgufUrl(rawUrl)
         if (spec == null) {
             showAlert(
-                "Invalid GGUF URL",
-                "Enter a direct .gguf URL (https://.../model.gguf) or Hugging Face path (owner/repo/model.gguf)."
+                uiTextFor(settingsLanguage, "Invalid GGUF URL"),
+                uiTextFor(settingsLanguage, "Enter a direct .gguf URL (https://.../model.gguf) or Hugging Face path (owner/repo/model.gguf).")
             )
             return
         }
@@ -398,7 +408,7 @@ fun SettingsScreen(
             val ok = try {
                 AeginBridge.downloadCustomLocalModel(rawUrl, deleteExistingModels)
             } catch (e: Exception) {
-                showAlert("Custom model download failed", e.message ?: "Unable to download ${spec.filename}.")
+                showAlert(uiTextFor(settingsLanguage, "Custom model download failed"), e.message ?: uiTextFormatFor(settingsLanguage, "Unable to download {0}.", spec.filename))
                 false
             }
             try {
@@ -410,7 +420,7 @@ fun SettingsScreen(
             if (!ok) {
                 val dlState = AeginBridge.observeLocalModelDownloadState().value
                 if (dlState.status == "FAILED" && dlState.message.isNotBlank()) {
-                    showAlert("Custom model download failed", dlState.message)
+                    showAlert(uiTextFor(settingsLanguage, "Custom model download failed"), dlState.message)
                 }
             }
         }
@@ -445,7 +455,7 @@ fun SettingsScreen(
             refreshConfiguredAndTestedStates()
             if (showFeedbackDialog) {
                 showAlert(
-                    if (result.ok) "Connection verified" else "Connection test failed",
+                    if (result.ok) uiTextFor(settingsLanguage, "Connection verified") else uiTextFor(settingsLanguage, "Connection test failed"),
                     result.message
                 )
             }
@@ -590,13 +600,31 @@ fun SettingsScreen(
             governanceProvider = gProv
             governanceAction = AeginBridge.getGovernanceAction()
             assistantProvider = AeginBridge.extractAssistantLlm(res)
-            selectedModelName = if (wProv != "Auto" && wProv != "Disable" && providersList.any { it.name == wProv }) {
-                wProv
-            } else {
-                providersList.firstOrNull { it.name == "On-Device Model" }?.name
-                    ?: providersList.firstOrNull()?.name
-                    ?: "On-Device Model"
+            // Select a model this device can actually use; never default to the embedded On-Device
+            // Model on hardware that cannot run it (leave the selection empty and prompt instead).
+            val preferredWorker = wProv.takeIf { it != "Auto" && it != "Disable" && providersList.any { p -> p.name == it } }
+            selectedModelName = preferredWorker?.takeIf { name ->
+                val p = providersList.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                val isLocalModel = p != null && (p.type.equals("Local", ignoreCase = true) || p.name == "On-Device Model")
+                p != null && (!isLocalModel || capabilities.canRunLocalGguf)
             }
+                ?: providersList
+                    .filter { p -> p.name != "Disable" && p.name != "Custom" }
+                    .firstOrNull { p ->
+                        val isLocalModel = p.type.equals("Local", ignoreCase = true) || p.name == "On-Device Model"
+                        if (isLocalModel && !capabilities.canRunLocalGguf) return@firstOrNull false
+                        if (p.tested) return@firstOrNull true
+                        if (isLocalModel) {
+                            false
+                        } else if (p.type.equals("Self-Hosted", ignoreCase = true)) {
+                            p.endpoint.isNotBlank() && p.model.isNotBlank()
+                        } else {
+                            p.endpoint.isNotBlank() && p.model.isNotBlank() &&
+                                p.apiKey.isNotBlank() && !p.apiKey.startsWith("REF:")
+                        }
+                    }
+                    ?.name
+                ?: ""
         } catch (_: Exception) {
             val (defaults, wProv, gProv) = AeginBridge.parseLlmSettingsJson("{}", capabilities)
             providersList.clear()
@@ -604,7 +632,7 @@ fun SettingsScreen(
             workerProvider = wProv
             governanceProvider = gProv
             governanceAction = AeginBridge.getGovernanceAction()
-            selectedModelName = providersList.firstOrNull()?.name ?: "On-Device Model"
+            selectedModelName = ""
         } finally {
             isLoadingProviders = false
             val localIdx = providersList.indexOfFirst { it.name.equals("On-Device Model", ignoreCase = true) }
@@ -625,6 +653,27 @@ fun SettingsScreen(
             } catch (_: Exception) {
             }
             refreshConfiguredAndTestedStates()
+            // With verified/configured states now known, fall back to the best usable model when the
+            // initial heuristic found none (never to an unsupported On-Device Model).
+            if (selectedModelName.isBlank()) {
+                selectedModelName = providersList
+                    .filter { p -> p.name != "Disable" && p.name != "Custom" }
+                    .firstOrNull { p ->
+                        val isLocalModel = p.type.equals("Local", ignoreCase = true) || p.name == "On-Device Model"
+                        val supported = !isLocalModel || capabilities.canRunLocalGguf
+                        supported && testedMap[p.name] == true
+                    }
+                    ?.name
+                    ?: providersList
+                        .filter { p -> p.name != "Disable" && p.name != "Custom" }
+                        .firstOrNull { p ->
+                            val isLocalModel = p.type.equals("Local", ignoreCase = true) || p.name == "On-Device Model"
+                            val supported = !isLocalModel || capabilities.canRunLocalGguf
+                            supported && configuredMap[p.name] == true
+                        }
+                        ?.name
+                    ?: ""
+            }
             val localFile = activeLocalModelName()
             val localSafetyReady = (localModelCheck?.existsLocally == true) &&
                 (localModelCatalog.firstOrNull {
@@ -793,11 +842,11 @@ fun SettingsScreen(
     fun handleSaveProviderEdit() {
         val candidate = effectiveDialogConfig()
         if (candidate.name.isBlank()) {
-            showAlert("Validation error", "Please enter a provider name before saving.")
+            showAlert(uiTextFor(settingsLanguage, "Validation error"), uiTextFor(settingsLanguage, "Please enter a provider name before saving."))
             return
         }
         if (isAddingNewProvider && providersList.any { it.name.equals(candidate.name, ignoreCase = true) }) {
-            showAlert("Duplicate provider", "A provider named '${candidate.name}' already exists.")
+            showAlert(uiTextFor(settingsLanguage, "Duplicate provider"), uiTextFormatFor(settingsLanguage, "A provider named '{0}' already exists.", candidate.name))
             return
         }
         val mergedOptions = if (candidate.model.isNotBlank() && candidate.modelOptions.none { it == candidate.model }) {
@@ -846,8 +895,8 @@ fun SettingsScreen(
                     val passed = runConnectionTestAndPersist(savedEdit.name, showFeedbackDialog = false)
                     if (!passed) {
                         showAlert(
-                            "Verification needed",
-                            "'${savedEdit.name}' was saved, but connection verification failed. Run Test connection before assigning it to Worker or Governance AI Model."
+                            uiTextFor(settingsLanguage, "Verification needed"),
+                            uiTextFormatFor(settingsLanguage, "'{0}' was saved, but connection verification failed. Run Test connection before assigning it to Worker or Governance AI Model.", savedEdit.name)
                         )
                     }
                 } else if (!savedEdit.tested) {
@@ -880,7 +929,7 @@ fun SettingsScreen(
                 persistSettingsPreservingAssistant()
                 refreshConfiguredAndTestedStates()
             } catch (e: Exception) {
-                showAlert("Error", "Failed to save AI model assignment: ${e.message}")
+                showAlert(uiTextFor(settingsLanguage, "Error"), uiTextFormatFor(settingsLanguage, "Failed to save AI model assignment: {0}", e.message))
             }
         }
     }
@@ -908,17 +957,18 @@ fun SettingsScreen(
                 }
                 val noticeSuffix = if (refreshedCfg.statusNotice.isNotBlank()) "\n\n${refreshedCfg.statusNotice}" else ""
                 showAlert(
-                    "Files indexed",
-                    "Knowledge Vault: '$effectivePath'. Files indexed: ${res.filesScanned}, searchable sections: ${stats.chunkCount}.$unextractableSuffix$noticeSuffix"
+                    uiTextFor(settingsLanguage, "Files indexed"),
+                    uiTextFormatFor(settingsLanguage, "Knowledge Vault: '{0}'. Files indexed: {1}, searchable sections: {2}.", effectivePath, res.filesScanned, stats.chunkCount) + unextractableSuffix + noticeSuffix
                 )
             } catch (e: Exception) {
-                showAlert("Indexing error", e.message ?: "Failed to index Knowledge Vault.")
+                showAlert(uiTextFor(settingsLanguage, "Indexing error"), e.message ?: uiTextFor(settingsLanguage, "Failed to index Knowledge Vault."))
             } finally {
                 isVaultScanning = false
             }
         }
     }
 
+    val importFilesAlertTitle = uiText("Import Files")
     fun handleImportFilesToVault() {
         scope.launch {
             isImportingVaultFiles = true
@@ -939,10 +989,10 @@ fun SettingsScreen(
                         "${result.message}\n\nDocuments indexed: ${stats.documentCount} (${stats.chunkCount} searchable sections)."
                     )
                 } else if (result.message.isNotBlank() && result.message != "No files selected.") {
-                    showAlert("Import Files", result.message)
+                    showAlert(importFilesAlertTitle, result.message)
                 }
             } catch (e: Exception) {
-                showAlert("Import Error", e.message ?: "Failed to copy files into Knowledge Vault.")
+                showAlert(uiTextFor(settingsLanguage, "Import Error"), e.message ?: uiTextFor(settingsLanguage, "Failed to copy files into Knowledge Vault."))
             } finally {
                 isImportingVaultFiles = false
             }
@@ -955,11 +1005,11 @@ fun SettingsScreen(
                 AeginBridge.invoke("OrchestrationService", "toggleSuspend", listOf(value.toString()))
                 isSuspended = value
                 showAlert(
-                    if (value) "System suspended" else "System resumed",
-                    if (value) "All background AI tasks are paused." else "System restored to normal operation."
+                    if (value) uiTextFor(settingsLanguage, "System suspended") else uiTextFor(settingsLanguage, "System resumed"),
+                    if (value) uiTextFor(settingsLanguage, "All background AI tasks are paused.") else uiTextFor(settingsLanguage, "System restored to normal operation.")
                 )
             } catch (e: Exception) {
-                showAlert("Error", "Failed to toggle suspend state: ${e.message}")
+                showAlert(uiTextFor(settingsLanguage, "Error"), uiTextFormatFor(settingsLanguage, "Failed to toggle suspend state: {0}", e.message))
             }
         }
     }
@@ -1036,9 +1086,9 @@ fun SettingsScreen(
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.Black
                             )
-                            val fileCountLabel = if (vaultDocCount == 1) "1 file" else "$vaultDocCount files"
+                            val fileCountLabel = if (vaultDocCount == 1) uiText("1 file") else "$vaultDocCount files"
                             Text(
-                                text = "Background AI: ${AeginDisplayMapper.providerDisplayName(workerProvider)} • Knowledge Vault: $fileCountLabel",
+                                text = uiTextFormat("Background AI: {0} • Knowledge Vault: {1}", AeginDisplayMapper.localize(AeginDisplayMapper.providerDisplayName(workerProvider), LocalAppLanguage.current), fileCountLabel),
                                 color = theme.subText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1186,9 +1236,9 @@ fun SettingsScreen(
                                 capabilities = AeginBridge.getDeviceCapabilities()
                                 localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
                                 refreshConfiguredAndTestedStates()
-                                showAlert(if (ok) "Runtime Installed" else "Install Failed", msg)
+                                showAlert(if (ok) uiTextFor(settingsLanguage, "Runtime Installed") else uiTextFor(settingsLanguage, "Install Failed"), msg)
                             } catch (e: Exception) {
-                                showAlert("Install Failed", e.message ?: "Unable to install On-Device AI runtime.")
+                                showAlert(uiTextFor(settingsLanguage, "Install Failed"), e.message ?: uiTextFor(settingsLanguage, "Unable to install On-Device AI runtime."))
                             } finally {
                                 isInstallingLocalRuntime = false
                             }
@@ -1207,7 +1257,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.VAULT,
-                        text = "Knowledge Vault (Reference Library)",
+                        text = uiText("Knowledge Vault (Reference Library)"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -1215,7 +1265,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Your curated, read-only reference library (authoritative docs such as policies, specs, manuals, and records). Aegin searches relevant files on demand — pin specific files or subfolders to a Space for active working context. Supports PDF, DOCX, TXT, MD, CSV, JSON, XML, YAML, and HTML.",
+                        text = uiText("Your curated, read-only reference library (authoritative docs such as policies, specs, manuals, and records). Aegin searches relevant files on demand — pin specific files or subfolders to a Space for active working context. Supports PDF, DOCX, TXT, MD, CSV, JSON, XML, YAML, and HTML."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -1227,7 +1277,7 @@ fun SettingsScreen(
                         readOnly = true,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        placeholder = { Text("Active Folder Path", color = theme.subText) },
+                        placeholder = { Text(uiText("Active Folder Path"), color = theme.subText) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = theme.text,
                             unfocusedTextColor = theme.text,
@@ -1331,7 +1381,7 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(12.dp)
                         ) {
-                            Text("Documents", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Documents"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
                                 text = "$vaultDocCount",
                                 fontSize = 20.sp,
@@ -1346,7 +1396,7 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(12.dp)
                         ) {
-                            Text("Indexed Sections", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Indexed Sections"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
                                 text = "$vaultChunkCount",
                                 fontSize = 20.sp,
@@ -1407,7 +1457,7 @@ fun SettingsScreen(
                             } else {
                                 AeginIconLabel(
                                     icon = AeginIconType.PLUS,
-                                    text = "Import Files",
+                                    text = uiText("Import Files"),
                                     tint = theme.cyan,
                                     iconSize = 13.dp,
                                     fontSize = 13.sp,
@@ -1431,7 +1481,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.CLIPBOARD,
-                        text = "AI Generated Docs (AI Memory)",
+                        text = uiText("AI Generated Docs (AI Memory)"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -1439,7 +1489,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Stores Aegin's outputs and persistent AI memory — including summaries, drafted documents, saved notes, exports, and personal profile details you ask Aegin to remember.",
+                        text = uiText("Stores Aegin's outputs and persistent AI memory — including summaries, drafted documents, saved notes, exports, and personal profile details you ask Aegin to remember."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -1450,7 +1500,7 @@ fun SettingsScreen(
                         onValueChange = { aiDocsFolder = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        placeholder = { Text("AI Generated Docs Folder Path", color = theme.subText) },
+                        placeholder = { Text(uiText("AI Generated Docs Folder Path"), color = theme.subText) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = theme.text,
                             unfocusedTextColor = theme.text,
@@ -1503,9 +1553,9 @@ fun SettingsScreen(
                                             isAiDocsWritable = cfg.isWritable
                                             aiDocsStatusNotice = cfg.statusNotice
                                             aiDocsFileCount = cfg.fileCount
-                                            showAlert("AI Generated Docs", "Reset to default persistent folder:\n${cfg.resolvedPath}")
+                                            showAlert(uiTextFor(settingsLanguage, "AI Generated Docs"), uiTextFormatFor(settingsLanguage, "Reset to default persistent folder:\n{0}", cfg.resolvedPath))
                                         } catch (e: Exception) {
-                                            showAlert("AI Generated Docs", "Failed to reset folder: ${e.message ?: "Unknown error"}")
+                                            showAlert(uiTextFor(settingsLanguage, "AI Generated Docs"), uiTextFormatFor(settingsLanguage, "Failed to reset folder: {0}", e.message ?: uiTextFor(settingsLanguage, "Unknown error")))
                                         } finally {
                                             isSavingAiDocs = false
                                         }
@@ -1568,9 +1618,9 @@ fun SettingsScreen(
                                             isAiDocsWritable = cfg.isWritable
                                             aiDocsStatusNotice = cfg.statusNotice
                                             aiDocsFileCount = cfg.fileCount
-                                            showAlert("AI Generated Docs", "Saved AI Generated Docs folder:\n${cfg.resolvedPath}")
+                                            showAlert(uiTextFor(settingsLanguage, "AI Generated Docs"), uiTextFormatFor(settingsLanguage, "Saved AI Generated Docs folder:\n{0}", cfg.resolvedPath))
                                         } catch (e: Exception) {
-                                            showAlert("AI Generated Docs", "Failed to save folder: ${e.message ?: "Unknown error"}")
+                                            showAlert(uiTextFor(settingsLanguage, "AI Generated Docs"), uiTextFormatFor(settingsLanguage, "Failed to save folder: {0}", e.message ?: uiTextFor(settingsLanguage, "Unknown error")))
                                         } finally {
                                             isSavingAiDocs = false
                                         }
@@ -1588,7 +1638,7 @@ fun SettingsScreen(
                                 )
                             } else {
                                 Text(
-                                    text = "Save Path",
+                                    text = uiText("Save Path"),
                                     color = resolvedTheme.pillButton.primaryEnabledText,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp,
@@ -1598,7 +1648,7 @@ fun SettingsScreen(
                         }
 
                         Text(
-                            text = "$aiDocsFileCount saved ${if (aiDocsFileCount == 1) "file" else "files"}",
+                            text = if (aiDocsFileCount == 1) uiTextFormat("{0} file saved", aiDocsFileCount) else uiTextFormat("{0} files saved", aiDocsFileCount),
                             color = theme.subText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1618,7 +1668,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.GLOBE,
-                        text = "Web Search",
+                        text = uiText("Web Search"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -1626,7 +1676,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Choose the default search engine used for web and news lookups. Individual tasks (like News Brief) can override this with their own saved URL.",
+                        text = uiText("Choose the default search engine used for web and news lookups. Individual tasks (like News Brief) can override this with their own saved URL."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -1667,7 +1717,7 @@ fun SettingsScreen(
                                                 browserSearchUrlDraft = saved.defaultSearchUrl
                                                 savedBrowserSearchUrl = saved.defaultSearchUrl
                                             } catch (e: Exception) {
-                                                showAlert("Save Error", e.message ?: "Could not save web search URL.")
+                                                showAlert(uiTextFor(settingsLanguage, "Save Error"), e.message ?: uiTextFor(settingsLanguage, "Could not save web search URL."))
                                             } finally {
                                                 isSavingBrowserSearch = false
                                             }
@@ -1729,11 +1779,11 @@ fun SettingsScreen(
                                         browserSearchUrlDraft = saved.defaultSearchUrl
                                         savedBrowserSearchUrl = saved.defaultSearchUrl
                                         showAlert(
-                                            "Web Search Updated",
-                                            "Default web search URL saved:\n${saved.defaultSearchUrl}"
+                                            uiTextFor(settingsLanguage, "Web Search Updated"),
+                                            uiTextFormatFor(settingsLanguage, "Default web search URL saved:\n{0}", saved.defaultSearchUrl)
                                         )
                                     } catch (e: Exception) {
-                                        showAlert("Save Error", e.message ?: "Could not save web search URL.")
+                                        showAlert(uiTextFor(settingsLanguage, "Save Error"), e.message ?: uiTextFor(settingsLanguage, "Could not save web search URL."))
                                     } finally {
                                         isSavingBrowserSearch = false
                                     }
@@ -1763,7 +1813,7 @@ fun SettingsScreen(
                             if (ok) {
                                 chatConnectors = AeginBridge.listChatConnectors()
                             } else {
-                                showAlert("Save Failed", msg)
+                                showAlert(uiTextFor(settingsLanguage, "Save Failed"), msg)
                             }
                         }
                     },
@@ -1773,7 +1823,7 @@ fun SettingsScreen(
                             testingConnectorId = connector.pluginId
                             try {
                                 val (ok, msg) = AeginBridge.testChatConnector(connector.pluginId)
-                                showAlert(if (ok) "Connector Test Passed" else "Connector Test Failed", msg)
+                                showAlert(if (ok) uiTextFor(settingsLanguage, "Connector Test Passed") else uiTextFor(settingsLanguage, "Connector Test Failed"), msg)
                             } finally {
                                 testingConnectorId = null
                             }
@@ -1798,9 +1848,9 @@ fun SettingsScreen(
                                     if (ok) {
                                         chatConnectors = AeginBridge.listChatConnectors()
                                         editingChatConnector = null
-                                        showAlert("Connector Saved", "${connectorToEdit.displayName} settings stored securely.")
+                                        showAlert(uiTextFor(settingsLanguage, "Connector Saved"), uiTextFormatFor(settingsLanguage, "{0} settings stored securely.", connectorToEdit.displayName))
                                     } else {
-                                        showAlert("Save Failed", msg)
+                                        showAlert(uiTextFor(settingsLanguage, "Save Failed"), msg)
                                     }
                                 } finally {
                                     isSavingConnector = false
@@ -1813,15 +1863,15 @@ fun SettingsScreen(
                 if (showAddConnectorDialog) {
                     AlertDialog(
                         onDismissRequest = { showAddConnectorDialog = false },
-                        title = { Text("Add Chat Connector Plugin") },
+                        title = { Text(uiText("Add Chat Connector Plugin")) },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Aegin discovers external chat connectors as standard Reveila Plugins with \"type\": \"chat-connector\".",
+                                    text = uiText("Aegin discovers external chat connectors as standard Reveila Plugins with \"type\": \"chat-connector\"."),
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    text = "To add Slack, Teams, WhatsApp, Telegram, or Discord:\n" +
+                                    text = uiText("To add Slack, Teams, WhatsApp, Telegram, or Discord:\n") +
                                         "1. Place the plugin manifest JSON (declaring \"type\": \"chat-connector\" and \"configFields\") in <system.home>/configs/plugins/.\n" +
                                         "2. Place its plugin JAR in <system.home>/plugins/.\n" +
                                         "3. Click Rescan Plugins below — it will appear in the Connect Apps dropdown with its own configuration form.",
@@ -1842,12 +1892,12 @@ fun SettingsScreen(
                                     }
                                 }
                             ) {
-                                Text("Rescan Plugins")
+                                Text(uiText("Rescan Plugins"))
                             }
                         },
                         dismissButton = {
                             TextButton(onClick = { showAddConnectorDialog = false }) {
-                                Text("Close")
+                                Text(uiText("Close"))
                             }
                         }
                     )
@@ -1870,7 +1920,7 @@ fun SettingsScreen(
                                     remoteUrl = desktopRemoteUrlDraft
                                 )
                             } catch (e: Exception) {
-                                showAlert("Lead Mode Error", e.message ?: "Failed to start Cluster Lead.")
+                                showAlert(uiTextFor(settingsLanguage, "Lead Mode Error"), e.message ?: uiTextFor(settingsLanguage, "Failed to start Cluster Lead."))
                             } finally {
                                 isPairingBusy = false
                             }
@@ -1893,9 +1943,9 @@ fun SettingsScreen(
                                 val found = AeginBridge.discoverLanDesktopLeads()
                                 if (found.isNotEmpty()) {
                                     pairingInputDraft = found.first()
-                                    showAlert("Lead Node Found", "Discovered a Cluster Lead on Wi-Fi: ${found.first()}")
+                                    showAlert(uiTextFor(settingsLanguage, "Lead Node Found"), uiTextFormatFor(settingsLanguage, "Discovered a Cluster Lead on Wi-Fi: {0}", found.first()))
                                 } else {
-                                    showAlert("Not Found", "No Cluster Lead found on Wi-Fi. Ensure a Lead Node is active on the same network.")
+                                    showAlert(uiTextFor(settingsLanguage, "Not Found"), uiTextFor(settingsLanguage, "No Cluster Lead found on Wi-Fi. Ensure a Lead Node is active on the same network."))
                                 }
                             } finally {
                                 isPairingBusy = false
@@ -1907,9 +1957,9 @@ fun SettingsScreen(
                             isPairingBusy = true
                             try {
                                 pairedStatus = AeginBridge.pairWithDesktop(pairingInputDraft)
-                                showAlert("Cluster Connection", pairedStatus.statusMessage)
+                                showAlert(uiTextFor(settingsLanguage, "Cluster Connection"), pairedStatus.statusMessage)
                             } catch (e: Exception) {
-                                showAlert("Connection Failed", e.message ?: "Unable to connect to Cluster Lead.")
+                                showAlert(uiTextFor(settingsLanguage, "Connection Failed"), e.message ?: uiTextFor(settingsLanguage, "Unable to connect to Cluster Lead."))
                             } finally {
                                 isPairingBusy = false
                             }
@@ -1957,7 +2007,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.LOCK,
-                        text = "Quick Privacy Controls",
+                        text = uiText("Quick Privacy Controls"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -1976,13 +2026,13 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
-                                text = "Pause Background AI",
+                                text = uiText("Pause Background AI"),
                                 color = theme.text,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Temporarily pause scheduled tasks and document indexing.",
+                                text = uiText("Temporarily pause scheduled tasks and document indexing."),
                                 color = theme.subText,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp
@@ -2012,16 +2062,16 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
-                                text = "Biometric App Lock",
+                                text = uiText("Biometric App Lock"),
                                 color = if (biometricSupport.isSupported) theme.text else theme.subText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = if (biometricSupport.isSupported) {
-                                    "Require fingerprint or face authentication when opening Aegin."
+                                    uiText("Require fingerprint or face authentication when opening Aegin.")
                                 } else {
-                                    biometricSupport.reason.ifBlank { "Not supported on this device." }
+                                    biometricSupport.reason.ifBlank { uiText("Not supported on this device.") }
                                 },
                                 color = theme.subText,
                                 fontSize = 11.sp,
@@ -2055,7 +2105,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.CLIPBOARD,
-                        text = "Privacy & Safety Audit Logs",
+                        text = uiText("Privacy & Safety Audit Logs"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -2063,13 +2113,13 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Inspect active on-device privacy protections, pending action approvals, and recent safety audit events.",
+                        text = uiText("Inspect active on-device privacy protections, pending action approvals, and recent safety audit events."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
                     AeginPillButton(
-                        text = "Open Audit Logs",
+                        text = uiText("Open Audit Logs"),
                         onClick = { onOpenSecurityPortal() },
                         variant = AeginPillButtonVariant.SURFACE,
                         fontSize = 12.sp,
@@ -2089,9 +2139,9 @@ fun SettingsScreen(
                                 val (ok, msg) = AeginBridge.saveGovernancePolicy(updated)
                                 if (ok) {
                                     governancePolicy = AeginBridge.getGovernancePolicy()
-                                    showAlert("Policy Saved", msg)
+                                    showAlert(uiTextFor(settingsLanguage, "Policy Saved"), msg)
                                 } else {
-                                    showAlert("Save Failed", msg)
+                                    showAlert(uiTextFor(settingsLanguage, "Save Failed"), msg)
                                 }
                             } finally {
                                 isSavingGovernancePolicy = false
@@ -2105,9 +2155,9 @@ fun SettingsScreen(
                                 val (ok, msg) = AeginBridge.resetGovernancePolicy()
                                 if (ok) {
                                     governancePolicy = AeginBridge.getGovernancePolicy()
-                                    showAlert("Policy Reset", msg)
+                                    showAlert(uiTextFor(settingsLanguage, "Policy Reset"), msg)
                                 } else {
-                                    showAlert("Reset Failed", msg)
+                                    showAlert(uiTextFor(settingsLanguage, "Reset Failed"), msg)
                                 }
                             } finally {
                                 isSavingGovernancePolicy = false
@@ -2129,9 +2179,9 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     val engineStatusLabel = when {
-                        !isRunning -> "Stopped"
-                        isSuspended -> "Paused"
-                        else -> "Healthy"
+                        !isRunning -> uiText("Stopped")
+                        isSuspended -> uiText("Paused")
+                        else -> uiText("Healthy")
                     }
                     val engineStatusColor = when {
                         !isRunning -> theme.danger
@@ -2145,7 +2195,7 @@ fun SettingsScreen(
                     ) {
                         AeginIconLabel(
                             icon = AeginIconType.BOLT,
-                            text = "System Health",
+                            text = uiText("System Health"),
                             tint = theme.cyan,
                             textColor = theme.text,
                             iconSize = 15.dp,
@@ -2175,7 +2225,7 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(10.dp)
                         ) {
-                            Text("Edition", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Edition"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
                                 text = appEdition.replaceFirstChar { it.uppercase() },
                                 fontSize = 13.sp,
@@ -2190,7 +2240,7 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(10.dp)
                         ) {
-                            Text("Cluster Mode", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Cluster Mode"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             val linked = pairedStatus.isServerRunning || pairedStatus.leaderReachable
                             Text(
                                 text = if (linked) "Connected" else "Standalone",
@@ -2212,9 +2262,9 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(10.dp)
                         ) {
-                            Text("Knowledge Index", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Knowledge Index"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
-                                text = "$vaultDocCount files • $vaultChunkCount sections",
+                                text = uiTextFormat("{0} files • {1} sections", vaultDocCount, vaultChunkCount),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = theme.text
@@ -2234,9 +2284,9 @@ fun SettingsScreen(
                                         val stats = AeginBridge.getVaultStats()
                                         vaultDocCount = stats.documentCount
                                         vaultChunkCount = stats.chunkCount
-                                        showAlert("Index Sync", "Knowledge Vault scan completed ($vaultDocCount files, $vaultChunkCount sections).")
+                                        showAlert(uiTextFor(settingsLanguage, "Index Sync"), uiTextFormatFor(settingsLanguage, "Knowledge Vault scan completed ({0} files, {1} sections).", vaultDocCount, vaultChunkCount))
                                     } catch (e: Exception) {
-                                        showAlert("Scan Failed", e.message ?: "Error triggering scan")
+                                        showAlert(uiTextFor(settingsLanguage, "Scan Failed"), e.message ?: uiTextFor(settingsLanguage, "Error triggering scan"))
                                     }
                                 }
                             }
@@ -2245,7 +2295,7 @@ fun SettingsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Re-Scan Knowledge Index",
+                            text = uiText("Re-Scan Knowledge Index"),
                             color = resolvedTheme.pillButton.primaryEnabledText,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 12.sp,
@@ -2277,7 +2327,7 @@ fun SettingsScreen(
                     ) {
                         AeginIconLabel(
                             icon = AeginIconType.PULSE,
-                            text = "On-Device AI Readiness",
+                            text = uiText("On-Device AI Readiness"),
                             tint = theme.cyan,
                             textColor = theme.text,
                             iconSize = 15.dp,
@@ -2308,9 +2358,9 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(10.dp)
                         ) {
-                            Text("Hardware Tier", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Hardware Tier"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
-                                text = AeginDisplayMapper.hardwareTier(capabilities.hardwareTier),
+                                text = AeginDisplayMapper.localize(AeginDisplayMapper.hardwareTier(capabilities.hardwareTier), LocalAppLanguage.current),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = theme.text
@@ -2323,7 +2373,7 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(10.dp)
                         ) {
-                            Text("Recommended Model", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Recommended Model"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
                                 text = AeginDisplayMapper.modelDisplayName(capabilities.recommendedModel),
                                 fontSize = 12.sp,
@@ -2354,9 +2404,9 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(10.dp)
                         ) {
-                            Text("Memory (RAM)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Memory (RAM)"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
-                                text = "${capabilities.availableRamGb} GB free / ${capabilities.totalRamGb} GB",
+                                text = uiTextFormat("{0} GB free / {1} GB", capabilities.availableRamGb, capabilities.totalRamGb),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = theme.text
@@ -2369,9 +2419,9 @@ fun SettingsScreen(
                                 .background(theme.inputBg)
                                 .padding(10.dp)
                         ) {
-                            Text("Disk Storage", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                            Text(uiText("Disk Storage"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                             Text(
-                                text = "${capabilities.freeDiskGb} GB free",
+                                text = uiTextFormat("{0} GB free", capabilities.freeDiskGb),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = theme.text
@@ -2386,9 +2436,9 @@ fun SettingsScreen(
                             .background(theme.inputBg)
                             .padding(10.dp)
                     ) {
-                        Text("Processor & Graphics", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
+                        Text(uiText("Processor & Graphics"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = theme.subText)
                         Text(
-                            text = "${capabilities.cpuAbi}${if (capabilities.cpuCores > 0) " (${capabilities.cpuCores} cores)" else ""} • $gpuSummary",
+                            text = uiTextFormat("{0}{1} • {2}", capabilities.cpuAbi, if (capabilities.cpuCores > 0) uiTextFormat(" ({0} cores)", capabilities.cpuCores) else "", gpuSummary),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = theme.text,
@@ -2419,7 +2469,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.VAULT,
-                        text = "Storage Locations",
+                        text = uiText("Storage Locations"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -2427,7 +2477,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Offline Models", color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(uiText("Offline Models"), color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = capabilities.modelsStagingPath.ifBlank { "$storageMountPath/models" },
                             color = theme.text,
@@ -2436,7 +2486,7 @@ fun SettingsScreen(
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Knowledge Vault", color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(uiText("Knowledge Vault"), color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = vaultFolder,
                             color = theme.text,
@@ -2445,7 +2495,7 @@ fun SettingsScreen(
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("System Data", color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(uiText("System Data"), color = theme.subText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = storageMountPath,
                             color = theme.text,
@@ -2467,7 +2517,7 @@ fun SettingsScreen(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.WARNING,
-                        text = "Reset Application",
+                        text = uiText("Reset Application"),
                         tint = theme.danger,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -2475,7 +2525,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Choose between a soft reset (keeps downloaded models & Knowledge Vault) or a full factory reset.",
+                        text = uiText("Choose between a soft reset (keeps downloaded models & Knowledge Vault) or a full factory reset."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -2491,7 +2541,7 @@ fun SettingsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Reset Options...",
+                            text = uiText("Reset Options..."),
                             color = theme.danger,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
@@ -2517,13 +2567,13 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "AI Disclaimer",
+                        text = uiText("AI Disclaimer"),
                         color = theme.warning,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Aegin relies on Large Language Models (LLMs) for reasoning, summarization, and action decisions, so the quality and reliability of outcomes depend directly on the capabilities of the LLM you configure. While AI is powerful, it can still make mistakes — always apply your own judgment and verify any result that does not make sense. If you notice unexpected behavior such as hallucinations, fabricated facts, or stubborn tool-calling loops, try upgrading or switching to a more capable LLM (or using Reset Context to start fresh) before contacting support.",
+                        text = uiText("Aegin relies on Large Language Models (LLMs) for reasoning, summarization, and action decisions, so the quality and reliability of outcomes depend directly on the capabilities of the LLM you configure. While AI is powerful, it can still make mistakes — always apply your own judgment and verify any result that does not make sense. If you notice unexpected behavior such as hallucinations, fabricated facts, or stubborn tool-calling loops, try upgrading or switching to a more capable LLM (or using Reset Context to start fresh) before contacting support."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
@@ -2579,25 +2629,25 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "How Your 3 Document Folders Work",
+                        text = uiText("How Your 3 Document Folders Work"),
                         color = theme.text,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "1. Knowledge Vault (Reference Library — Truth)\nCurated, read-only reference docs (policies, contracts, manuals, records) in Documents/Reveila (or your custom folder). Aegin searches relevant files on demand and never modifies them. Auto-syncs when you return to the app.",
+                        text = uiText("1. Knowledge Vault (Reference Library — Truth)\nCurated, read-only reference docs (policies, contracts, manuals, records) in Documents/Reveila (or your custom folder). Aegin searches relevant files on demand and never modifies them. Auto-syncs when you return to the app."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
                     Text(
-                        text = "2. Space Working Docs (Active Source Inputs)\nFiles attached via + in chat or placed in Documents/Reveila-Working/<space>/. Isolated per Space so temporary statements, receipts, or drafts never pollute your Reference Library. Read live on every turn.",
+                        text = uiText("2. Space Working Docs (Active Source Inputs)\nFiles attached via + in chat or placed in Documents/Reveila-Working/<space>/. Isolated per Space so temporary statements, receipts, or drafts never pollute your Reference Library. Read live on every turn."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
                     Text(
-                        text = "3. AI Memory (AI Generated Docs)\nAegin's read/write folder (Documents/Reveila-Memory) for summaries, reports, notes, and personal details you ask Aegin to remember permanently. Read live — edit or delete files anytime in your OS file manager.",
+                        text = uiText("3. AI Memory (AI Generated Docs)\nAegin's read/write folder (Documents/Reveila-Memory) for summaries, reports, notes, and personal details you ask Aegin to remember permanently. Read live — edit or delete files anytime in your OS file manager."),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -2631,7 +2681,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "App Updates",
+                                text = uiText("App Updates"),
                                 color = theme.text,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -2675,7 +2725,7 @@ fun SettingsScreen(
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
-                                text = if (isCheckingAppUpdate) "Checking..." else "Check for Updates",
+                                text = if (isCheckingAppUpdate) "Checking..." else uiText("Check for Updates"),
                                 color = theme.primary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -2687,9 +2737,9 @@ fun SettingsScreen(
                         when {
                             st.updateAvailable -> {
                                 Text(
-                                    text = "Version ${st.latestVersion} is available" +
-                                        (if (st.source.isNotBlank()) " via ${st.source}" else "") +
-                                        (if (st.signatureVerified) " (Ed25519 verified)" else "") + ".",
+                                    text = uiTextFormat("Version {0} is available", st.latestVersion) +
+                                        (if (st.source.isNotBlank()) uiTextFormat(" via {0}", st.source) else "") +
+                                        (if (st.signatureVerified) uiText(" (Ed25519 verified)") else "") + ".",
                                     color = theme.success,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -2726,7 +2776,7 @@ fun SettingsScreen(
                                     Text(
                                         text = when {
                                             isInstallingAppUpdate -> "Downloading & Verifying Update..."
-                                            st.supportsInAppInstall -> "Download & Install v${st.latestVersion}"
+                                            st.supportsInAppInstall -> uiTextFormat("Download & Install v{0}", st.latestVersion)
                                             st.distributionChannel == "play" -> "Open Google Play Store"
                                             else -> "Update via App Store"
                                         },
@@ -2746,7 +2796,7 @@ fun SettingsScreen(
                             }
                             else -> {
                                 Text(
-                                    text = "✓ You are on the latest version (${st.currentVersion}).",
+                                    text = uiTextFormat("✓ You are on the latest version ({0}).", st.currentVersion),
                                     color = theme.success,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
@@ -2777,13 +2827,13 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Open-Source Software Notices",
+                        text = uiText("Open-Source Software Notices"),
                         color = theme.text,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Aegin includes the following open-source libraries and on-device model weights:",
+                        text = uiText("Aegin includes the following open-source libraries and on-device model weights:"),
                         color = theme.subText,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -2842,7 +2892,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AeginPillButton(
-                            text = if (showMitLicenseText) "Hide MIT Text" else "View MIT License",
+                            text = if (showMitLicenseText) uiText("Hide MIT Text") else uiText("View MIT License"),
                             onClick = { showMitLicenseText = !showMitLicenseText },
                             variant = AeginPillButtonVariant.SURFACE,
                             fontSize = 11.sp
@@ -2866,10 +2916,11 @@ fun SettingsScreen(
         val testedCandidates = eligibleCandidateNames()
         val workerItems = listOf("Auto") + testedCandidates
         ProviderListDialog(
-            title = "Select Worker Model",
+            title = uiText("Select Worker Model"),
             items = workerItems,
             isConfigured = { isProviderConfigured(it) },
             isTested = { isProviderTested(it) },
+            highlightedItem = workerProvider,
             emptyHint = if (testedCandidates.isEmpty()) {
                 "No verified AI models yet. Select a model in AI Setup above, configure it, and run Test connection."
             } else null,
@@ -2907,10 +2958,11 @@ fun SettingsScreen(
             addAll(testedCandidates)
         }
         ProviderListDialog(
-            title = "Select Governance Model",
+            title = uiText("Select Governance Model"),
             items = govChoices,
             isConfigured = { isProviderConfigured(it) },
             isTested = { isProviderTested(it) },
+            highlightedItem = governanceProvider,
             emptyHint = if (testedCandidates.isEmpty()) {
                 "Embedded On-Device model is too small or not downloaded for reliable AI Safety Review. Connect a Self-Hosted private-network model (or a 7B+ desktop On-Device model) and run Test connection, or keep Safety Review set to Off."
             } else null,
@@ -2929,10 +2981,11 @@ fun SettingsScreen(
             .filter { it.name != "Disable" && it.name != "Custom" }
             .map { it.name } + listOf("+ New")
         ProviderListDialog(
-            title = "Select AI model",
+            title = uiText("Select AI model"),
             items = allModels,
             isConfigured = { isProviderConfigured(it) },
             isTested = { isProviderTested(it) },
+            highlightedItem = selectedModelName,
             onSelect = { chosen ->
                 isModelCatalogModalVisible = false
                 if (chosen == "+ New") {
@@ -3002,9 +3055,9 @@ fun SettingsScreen(
                             editData.model.ifBlank { capabilities.recommendedModel }
                         )
                         refreshConfiguredAndTestedStates()
-                        showAlert(if (ok) "Runtime Installed" else "Install Failed", msg)
+                        showAlert(if (ok) uiTextFor(settingsLanguage, "Runtime Installed") else uiTextFor(settingsLanguage, "Install Failed"), msg)
                     } catch (e: Exception) {
-                        showAlert("Install Failed", e.message ?: "Unable to install On-Device AI runtime.")
+                        showAlert(uiTextFor(settingsLanguage, "Install Failed"), e.message ?: uiTextFor(settingsLanguage, "Unable to install On-Device AI runtime."))
                     } finally {
                         isInstallingLocalRuntime = false
                     }
@@ -3085,8 +3138,8 @@ fun SettingsScreen(
     if (showConfirmDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showConfirmDeleteDialog = false },
-            title = { Text("Remove AI Model?") },
-            text = { Text("Are you sure you want to remove '${AeginDisplayMapper.providerDisplayName(editData.name)}'?") },
+            title = { Text(uiText("Remove AI Model?")) },
+            text = { Text(uiTextFormat("Are you sure you want to remove '{0}'?", AeginDisplayMapper.localize(AeginDisplayMapper.providerDisplayName(editData.name), LocalAppLanguage.current))) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -3117,12 +3170,12 @@ fun SettingsScreen(
                         }
                     }
                 ) {
-                    Text("Delete", color = theme.danger)
+                    Text(uiText("Delete"), color = theme.danger)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showConfirmDeleteDialog = false }) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )
@@ -3131,11 +3184,11 @@ fun SettingsScreen(
     if (showConfirmResetDialog) {
         AlertDialog(
             onDismissRequest = { showConfirmResetDialog = false },
-            title = { Text("Choose Reset Level") },
+            title = { Text(uiText("Choose Reset Level")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Select how much local state to clear:",
+                        text = uiText("Select how much local state to clear:"),
                         color = theme.subText,
                         fontSize = 12.sp
                     )
@@ -3155,11 +3208,11 @@ fun SettingsScreen(
                                         vaultDocCount = 0
                                         vaultChunkCount = 0
                                         showAlert(
-                                            "Soft Reset Complete",
-                                            "Chat sessions, search index, and preferences were cleared. Downloaded GGUF models and Knowledge Vault files were preserved."
+                                            uiTextFor(settingsLanguage, "Soft Reset Complete"),
+                                            uiTextFor(settingsLanguage, "Chat sessions, search index, and preferences were cleared. Downloaded GGUF models and Knowledge Vault files were preserved.")
                                         )
                                     } catch (e: Exception) {
-                                        showAlert("Reset Warning", e.message ?: "Reset executed.")
+                                        showAlert(uiTextFor(settingsLanguage, "Reset Warning"), e.message ?: uiTextFor(settingsLanguage, "Reset executed."))
                                     }
                                 }
                             }
@@ -3167,13 +3220,13 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Soft Reset (Keep Models & Vault)",
+                            text = uiText("Soft Reset (Keep Models & Vault)"),
                             color = theme.text,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Clears chat sessions, search index, and saved preferences. Preserves downloaded GGUF models and Knowledge Vault files.",
+                            text = uiText("Clears chat sessions, search index, and saved preferences. Preserves downloaded GGUF models and Knowledge Vault files."),
                             color = theme.subText,
                             fontSize = 11.sp,
                             lineHeight = 15.sp
@@ -3194,9 +3247,9 @@ fun SettingsScreen(
                                         vaultChunkCount = 0
                                         localModelCheck = AeginBridge.checkLocalModelAvailability(activeLocalModelName())
                                         capabilities = AeginBridge.getDeviceCapabilities()
-                                        showAlert(if (ok) "Factory Reset Complete" else "Reset Warning", msg)
+                                        showAlert(if (ok) uiTextFor(settingsLanguage, "Factory Reset Complete") else uiTextFor(settingsLanguage, "Reset Warning"), msg)
                                     } catch (e: Exception) {
-                                        showAlert("Reset Warning", e.message ?: "Factory reset failed.")
+                                        showAlert(uiTextFor(settingsLanguage, "Reset Warning"), e.message ?: uiTextFor(settingsLanguage, "Factory reset failed."))
                                     }
                                 }
                             }
@@ -3204,13 +3257,13 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Full Factory Reset (Wipe Everything)",
+                            text = uiText("Full Factory Reset (Wipe Everything)"),
                             color = theme.danger,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Deletes all configs, logs, downloaded GGUF models, and app-private vault data, returning Reveila to its original unconfigured state.",
+                            text = uiText("Deletes all configs, logs, downloaded GGUF models, and app-private vault data, returning Reveila to its original unconfigured state."),
                             color = theme.subText,
                             fontSize = 11.sp,
                             lineHeight = 15.sp
@@ -3221,7 +3274,7 @@ fun SettingsScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showConfirmResetDialog = false }) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
             }
         )
@@ -3248,7 +3301,7 @@ fun SettingsScreen(
 
         AlertDialog(
             onDismissRequest = { pendingModelDownloadPrompt = null },
-            title = { Text("Download Offline AI Model?") },
+            title = { Text(uiText("Download Offline AI Model?")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val friendlyModelName = AeginDisplayMapper.modelDisplayName(pendingPrompt.modelName)
@@ -3275,7 +3328,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Delete existing GGUF model(s) after download",
+                                    text = uiText("Delete existing GGUF model(s) after download"),
                                     color = theme.text,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
@@ -3320,7 +3373,7 @@ fun SettingsScreen(
                     )
                     if (pendingPrompt.downloadUrl.isNotBlank()) {
                         Text(
-                            text = "Source: ${pendingPrompt.downloadUrl}",
+                            text = uiTextFormat("Source: {0}", pendingPrompt.downloadUrl),
                             color = theme.subText,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
@@ -3338,12 +3391,12 @@ fun SettingsScreen(
                         startLocalModelDownload(targetModel, shouldDeleteExisting)
                     }
                 ) {
-                    Text(if (pendingPrompt.partialBytes > 0L) "Resume download" else "Download now")
+                    Text(if (pendingPrompt.partialBytes > 0L) uiText("Resume download") else uiText("Download now"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingModelDownloadPrompt = null }) {
-                    Text("Later")
+                    Text(uiText("Later"))
                 }
             }
         )
@@ -3467,7 +3520,7 @@ private fun ProviderSelectorRow(
                     onValueChange = onCustomNameChange,
                     modifier = Modifier.weight(1f),
                     singleLine = true,
-                    placeholder = { Text("Enter custom provider name") },
+                    placeholder = { Text(uiText("Enter custom provider name")) },
                     trailingIcon = {
                         Text(
                             text = "▼",
@@ -3494,7 +3547,7 @@ private fun ProviderSelectorRow(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = AeginDisplayMapper.providerDisplayName(selectedProvider),
+                            text = AeginDisplayMapper.localize(AeginDisplayMapper.providerDisplayName(selectedProvider), LocalAppLanguage.current),
                             color = theme.text,
                             fontWeight = FontWeight.Medium,
                             fontSize = 14.sp,
@@ -3531,7 +3584,7 @@ private fun ProviderSelectorRow(
         }
         if (!isLoading && selectedProvider != "Disable" && selectedProvider != "Auto" && selectedProvider != "Custom" && !isVerified) {
             Text(
-                text = "'$selectedProvider' is not verified yet — configure and pass Test connection under AI Setup, or choose Auto.",
+                text = uiTextFormat("'{0}' is not verified yet — configure and pass Test connection under AI Setup, or choose Auto.", selectedProvider),
                 color = theme.warning,
                 fontSize = 11.sp
             )
@@ -3546,10 +3599,26 @@ private fun ProviderListDialog(
     isConfigured: (String) -> Boolean,
     isTested: (String) -> Boolean = isConfigured,
     emptyHint: String? = null,
+    /**
+     * Item the dialog should scroll to when it opens (e.g. the currently selected model), so the
+     * user immediately sees the valid selection instead of having to hunt for it in a long list.
+     */
+    highlightedItem: String? = null,
     onSelect: (String) -> Unit,
     onCancel: () -> Unit
 ) {
     val theme = LocalAeginColors.current
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    LaunchedEffect(highlightedItem) {
+        val target = highlightedItem ?: return@LaunchedEffect
+        val index = items.indexOfFirst { it.equals(target, ignoreCase = true) }
+        if (index > 0) {
+            // Rows are a uniform height, so scroll by index to bring the current selection into view.
+            val rowHeightPx = with(density) { 50.dp.toPx() }
+            runCatching { scrollState.animateScrollTo((index * rowHeightPx).toInt()) }
+        }
+    }
     Dialog(onDismissRequest = onCancel) {
         Column(
             modifier = Modifier
@@ -3558,7 +3627,7 @@ private fun ProviderListDialog(
                 .clip(RoundedCornerShape(16.dp))
                 .background(theme.card)
                 .border(1.dp, theme.border, RoundedCornerShape(16.dp))
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -3591,11 +3660,11 @@ private fun ProviderListDialog(
                         badgeColor = theme.success
                     }
                     configured -> {
-                        badgeText = "Needs Test"
+                        badgeText = uiText("Needs Test")
                         badgeColor = Color(0xFFF59E0B)
                     }
                     else -> {
-                        badgeText = "Setup Needed"
+                        badgeText = uiText("Setup Needed")
                         badgeColor = theme.danger
                     }
                 }
@@ -3609,7 +3678,7 @@ private fun ProviderListDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (item == "+ New") "+ Add New AI" else AeginDisplayMapper.providerDisplayName(item),
+                        text = if (item == "+ New") uiText("+ Add New AI") else AeginDisplayMapper.localize(AeginDisplayMapper.providerDisplayName(item), LocalAppLanguage.current),
                         color = theme.text,
                         fontSize = 14.sp
                     )
@@ -3650,7 +3719,7 @@ private fun ProviderListDialog(
                     .padding(12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Cancel", color = theme.subText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(uiText("Cancel"), color = theme.subText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
     }
@@ -3688,6 +3757,7 @@ private fun AiSetupCard(
     onInstallLocalRuntime: () -> Unit = {}
 ) {
     val theme = LocalAeginColors.current
+    val strings = LocalAeginStrings.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3699,7 +3769,7 @@ private fun AiSetupCard(
     ) {
         AeginIconLabel(
             icon = AeginIconType.ROBOT,
-            text = "Configure AI Providers",
+            text = uiText("Configure AI Providers"),
             tint = theme.cyan,
             textColor = theme.text,
             iconSize = 15.dp,
@@ -3707,14 +3777,21 @@ private fun AiSetupCard(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Choose an AI provider to edit its properties.",
+            text = uiText("Choose an AI provider to edit its properties."),
             color = theme.subText,
             fontSize = 12.sp,
             lineHeight = 17.sp
         )
 
-        val activeModel = models.find { it.name.equals(selectedModelName, ignoreCase = true) }
-            ?: models.firstOrNull()
+        // Never auto-select a model this device cannot run (e.g. "On-Device Model" on unsupported
+        // hardware): leave the selection empty and show a prompt instead of an unusable model.
+        val activeModel = models
+            .find { it.name.equals(selectedModelName, ignoreCase = true) }
+            ?.takeIf { model ->
+                val isLocalModel = model.type.equals("Local", ignoreCase = true) ||
+                    model.name.equals("On-Device Model", ignoreCase = true)
+                !isLocalModel || capabilities.canRunLocalGguf
+            }
         val activeName = activeModel?.name.orEmpty()
         val isLocal = activeModel != null && (activeModel.type.equals("Local", ignoreCase = true) || activeModel.name == "On-Device Model")
         val isConfigured = activeModel != null && isProviderConfigured(activeModel.name)
@@ -3743,7 +3820,7 @@ private fun AiSetupCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = if (activeName.isNotBlank()) AeginDisplayMapper.providerDisplayName(activeName) else "Select AI Model",
+                        text = if (activeName.isNotBlank()) AeginDisplayMapper.localize(AeginDisplayMapper.providerDisplayName(activeName), LocalAppLanguage.current) else uiText("Select AI Model"),
                         color = theme.text,
                         fontWeight = FontWeight.Medium,
                         fontSize = 14.sp,
@@ -3798,7 +3875,7 @@ private fun AiSetupCard(
 
             if (isLocal && activeModel.model.isNotBlank()) {
                 Text(
-                    text = "GGUF Profile: ${AeginDisplayMapper.modelDisplayName(activeModel.model)}",
+                    text = uiTextFormat("GGUF Profile: {0}", AeginDisplayMapper.modelDisplayName(activeModel.model)),
                     color = theme.text,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -3812,7 +3889,7 @@ private fun AiSetupCard(
                     AeginBridge.formatIntentLabel(it)
                 }
                 Text(
-                    text = "Capabilities: $friendlyCapabilities",
+                    text = uiTextFormat("Capabilities: {0}", friendlyCapabilities),
                     color = theme.subText,
                     fontSize = 11.sp,
                     maxLines = 2,
@@ -3851,6 +3928,15 @@ private fun AiSetupCard(
                     )
                 }
             }
+        } else {
+            // No usable model selected (e.g. only On-Device Model exists and this device cannot run
+            // it): prompt the user to pick a model instead of showing unsupported model details.
+            Text(
+                text = strings.aiProvidersSelectPrompt,
+                color = theme.subText,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
         }
 
         Row(
@@ -3870,7 +3956,7 @@ private fun AiSetupCard(
                 ) {
                     if (isInstallingRuntime) {
                         Text(
-                            text = "Installing Runtime...",
+                            text = uiText("Installing Runtime..."),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -3878,7 +3964,7 @@ private fun AiSetupCard(
                     } else {
                         AeginIconLabel(
                             icon = AeginIconType.DOWNLOAD,
-                            text = "Install Runtime",
+                            text = uiText("Install Runtime"),
                             tint = Color.White,
                             iconSize = 13.dp,
                             fontSize = 12.sp,
@@ -3913,7 +3999,7 @@ private fun AiSetupCard(
             }
 
             AeginPillButton(
-                text = "+ New",
+                text = uiText("+ New"),
                 onClick = { onOpenAddNewModal() },
                 variant = AeginPillButtonVariant.SURFACE,
                 fontSize = 12.sp
@@ -3932,7 +4018,7 @@ private fun AiSetupCard(
     ) {
         AeginIconLabel(
             icon = AeginIconType.BOLT,
-            text = "Assign AI Models",
+            text = uiText("Assign AI Models"),
             tint = theme.cyan,
             textColor = theme.text,
             iconSize = 15.dp,
@@ -3940,8 +4026,8 @@ private fun AiSetupCard(
             fontWeight = FontWeight.Bold
         )
         ProviderSelectorRow(
-            label = "Worker Model",
-            description = "Default model for automated tasks and smart routing.",
+            label = uiText("Worker Model"),
+            description = uiText("Default model for automated tasks and smart routing."),
             selectedProvider = workerProvider,
             isLoading = isLoadingProviders,
             isVerified = isWorkerVerified,
@@ -3949,8 +4035,8 @@ private fun AiSetupCard(
         )
 
         ProviderSelectorRow(
-            label = "Governance Model",
-            description = "Reviews requests and tasks for safety and policy risks (prefers private on-device or self-hosted models).",
+            label = uiText("Governance Model"),
+            description = uiText("Reviews requests and tasks for safety and policy risks (prefers private on-device or self-hosted models)."),
             selectedProvider = governanceProvider,
             isLoading = isLoadingProviders,
             isVerified = isGovVerified,
@@ -3959,7 +4045,7 @@ private fun AiSetupCard(
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "ON POLICY MATCH",
+                text = uiText("ON POLICY MATCH"),
                 color = theme.accent,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black
@@ -4062,6 +4148,7 @@ private fun isPublicCloudEndpoint(endpoint: String): Boolean {
 }
 
 private fun mergeLocalGgufChoices(
+    language: AppLanguage,
     catalog: List<LocalModelManifestEntry>,
     providerOptions: List<String>,
     currentModel: String,
@@ -4088,7 +4175,7 @@ private fun mergeLocalGgufChoices(
             result.add(
                 LocalModelManifestEntry(
                     modelId = fname.removeSuffix(".gguf").removeSuffix(".GGUF"),
-                    displayName = "${fname.removeSuffix(".gguf").removeSuffix(".GGUF")} (Custom GGUF)",
+                    displayName = uiTextFormatFor(language, "{0} (Custom GGUF)", fname.removeSuffix(".gguf").removeSuffix(".GGUF")),
                     filename = fname
                 )
             )
@@ -4122,7 +4209,7 @@ private fun LocalModelDownloadBanner(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = modelDownloadState.message.ifBlank { "Downloading ${modelDownloadState.modelName}..." },
+                    text = modelDownloadState.message.ifBlank { uiTextFormat("Downloading {0}...", modelDownloadState.modelName) },
                     color = theme.text,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -4176,7 +4263,7 @@ private fun LocalModelDownloadBanner(
                         .clickable { onCancelLocalDownload() }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    Text("✕ Cancel", color = theme.danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(uiText("✕ Cancel"), color = theme.danger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -4224,7 +4311,7 @@ private fun LocalModelDownloadActionButtons(
     ) {
         AeginIconLabel(
             icon = if (partialBytes > 0L) AeginIconType.PLAY else AeginIconType.DOWNLOAD,
-            text = if (partialBytes > 0L) "Resume (${AeginBridge.formatByteSize(partialBytes)})" else "Download Offline AI",
+            text = if (partialBytes > 0L) "Resume (${AeginBridge.formatByteSize(partialBytes)})" else uiText("Download Offline AI"),
             tint = Color.White,
             iconSize = 13.dp,
             fontSize = 12.sp,
@@ -4241,7 +4328,7 @@ private fun LocalModelDownloadActionButtons(
                 .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Text(
-                text = "✕ Cancel",
+                text = uiText("✕ Cancel"),
                 color = theme.danger,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
@@ -4340,7 +4427,7 @@ private fun EditProviderDialog(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.LOCK,
-                        text = "On-Device AI",
+                        text = uiText("On-Device AI"),
                         tint = theme.primary,
                         iconSize = 12.dp,
                         fontSize = 11.sp,
@@ -4348,7 +4435,7 @@ private fun EditProviderDialog(
                         spacing = 5.dp
                     )
                     Text(
-                        text = "Runs offline directly on this device for full privacy, unlike cloud providers that send requests off-device.",
+                        text = uiText("Runs offline directly on this device for full privacy, unlike cloud providers that send requests off-device."),
                         color = theme.subText,
                         fontSize = 11.sp,
                         lineHeight = 15.sp
@@ -4360,7 +4447,7 @@ private fun EditProviderDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${AeginDisplayMapper.downloadStatus(modelDownloadState.status)} ${modelDownloadState.percent}%",
+                                text = "${AeginDisplayMapper.localize(AeginDisplayMapper.downloadStatus(modelDownloadState.status), LocalAppLanguage.current)} ${modelDownloadState.percent}%",
                                 color = theme.cyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -4392,7 +4479,7 @@ private fun EditProviderDialog(
                                         .clickable { onCancelLocalDownload() }
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
-                                    Text("✕ Cancel", color = theme.danger, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(uiText("✕ Cancel"), color = theme.danger, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -4415,7 +4502,7 @@ private fun EditProviderDialog(
                             ) {
                                 if (isInstallingRuntime) {
                                     Text(
-                                        text = "Installing On-Device AI Runtime...",
+                                        text = uiText("Installing On-Device AI Runtime..."),
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
@@ -4423,7 +4510,7 @@ private fun EditProviderDialog(
                                 } else {
                                     AeginIconLabel(
                                         icon = AeginIconType.DOWNLOAD,
-                                        text = "Install On-Device AI Runtime (llama-server)",
+                                        text = uiText("Install On-Device AI Runtime (llama-server)"),
                                         tint = Color.White,
                                         iconSize = 13.dp,
                                         fontSize = 12.sp,
@@ -4478,7 +4565,7 @@ private fun EditProviderDialog(
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                     ) {
                                         Text(
-                                            text = "✕ Cancel",
+                                            text = uiText("✕ Cancel"),
                                             color = theme.danger,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
@@ -4489,7 +4576,7 @@ private fun EditProviderDialog(
                         }
                     } else {
                         Text(
-                            text = "✓ Offline AI model and runtime are ready on this device.",
+                            text = uiText("✓ Offline AI model and runtime are ready on this device."),
                             color = theme.success,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -4521,13 +4608,13 @@ private fun EditProviderDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "✨ Already Running a Self-Hosted AI App?",
+                            text = uiText("✨ Already Running a Self-Hosted AI App?"),
                             color = theme.success,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Connect directly without downloading duplicate model files:",
+                            text = uiText("Connect directly without downloading duplicate model files:"),
                             color = theme.subText,
                             fontSize = 10.sp
                         )
@@ -4564,7 +4651,7 @@ private fun EditProviderDialog(
                                         .clickable { onConnectDetectedApp(app) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Connect", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(uiText("Connect"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -4573,13 +4660,13 @@ private fun EditProviderDialog(
             } else {
                 if (isAddingNewProvider) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Provider Name", color = theme.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(uiText("Provider Name"), color = theme.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = editData.name,
                             onValueChange = { onEditDataChange(editData.copy(name = it)) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            placeholder = { Text("e.g. Anthropic, OpenRouter, Ollama Server", color = theme.subText, fontSize = 13.sp) }
+                            placeholder = { Text(uiText("e.g. Anthropic, OpenRouter, Ollama Server"), color = theme.subText, fontSize = 13.sp) }
                         )
                     }
                 }
@@ -4594,7 +4681,7 @@ private fun EditProviderDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "HOSTING TYPE",
+                        text = uiText("HOSTING TYPE"),
                         color = theme.accent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black
@@ -4662,7 +4749,7 @@ private fun EditProviderDialog(
             if (!isLocalProvider) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (isSelfHosted) "API KEY (OPTIONAL)" else "API KEY",
+                        text = if (isSelfHosted) uiText("API KEY (OPTIONAL)") else uiText("API KEY"),
                         color = theme.text,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black
@@ -4703,7 +4790,7 @@ private fun EditProviderDialog(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = if (isDeviceModel) "OFFLINE AI MODEL (GGUF)" else "MODEL NAME",
+                    text = if (isDeviceModel) uiText("OFFLINE AI MODEL (GGUF)") else uiText("MODEL NAME"),
                     color = theme.text,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Black
@@ -4715,8 +4802,9 @@ private fun EditProviderDialog(
                     var replaceExistingOnCustom by remember { mutableStateOf(false) }
                     val customDownloadState by AeginBridge.observeLocalModelDownloadState().collectAsState()
                     val isCustomDlRunning = customDownloadState.status == "DOWNLOADING" || customDownloadState.status == "VERIFYING"
-                    val ggufChoices = remember(localModelCatalog, editData.modelOptions, editData.model, stagedGgufNames) {
-                        mergeLocalGgufChoices(localModelCatalog, editData.modelOptions, editData.model, stagedGgufNames)
+                    val ggufUiLanguage = LocalAppLanguage.current
+                    val ggufChoices = remember(localModelCatalog, editData.modelOptions, editData.model, stagedGgufNames, ggufUiLanguage) {
+                        mergeLocalGgufChoices(ggufUiLanguage, localModelCatalog, editData.modelOptions, editData.model, stagedGgufNames)
                     }
                     val currentFilename = editData.model.ifBlank { recommendedLocalModel }
                     val currentEntry = ggufChoices.firstOrNull {
@@ -4797,7 +4885,7 @@ private fun EditProviderDialog(
                                     ""
                                 }
                                 val ramCompatible = entry.isCompatibleWithRam(capabilities.totalRamGb)
-                                val ramHint = if (entry.minRamGb > 0.0) " • ${entry.minRamGb.toInt()} GB+ RAM" else ""
+                                val ramHint = if (entry.minRamGb > 0.0) uiTextFormat(" • {0} GB+ RAM", entry.minRamGb.toInt()) else ""
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -4878,7 +4966,7 @@ private fun EditProviderDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "➕ Download Custom GGUF (Hugging Face / URL)",
+                            text = uiText("➕ Download Custom GGUF (Hugging Face / URL)"),
                             color = theme.cyan,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -4903,7 +4991,7 @@ private fun EditProviderDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Paste a direct .gguf URL or Hugging Face path (e.g. bartowski/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M.gguf).",
+                                text = uiText("Paste a direct .gguf URL or Hugging Face path (e.g. bartowski/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M.gguf)."),
                                 color = theme.subText,
                                 fontSize = 10.sp,
                                 lineHeight = 14.sp
@@ -4924,7 +5012,7 @@ private fun EditProviderDialog(
                             if (customGgufUrl.isNotBlank()) {
                                 if (parsedSpec != null) {
                                     Text(
-                                        text = "✓ Will save as: ${parsedSpec.filename}",
+                                        text = uiTextFormat("✓ Will save as: {0}", parsedSpec.filename),
                                         color = theme.success,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -4933,7 +5021,7 @@ private fun EditProviderDialog(
                                     )
                                 } else {
                                     Text(
-                                        text = "⚠️ Must end with .gguf (direct https:// URL or Hugging Face owner/repo/file.gguf).",
+                                        text = uiText("⚠️ Must end with .gguf (direct https:// URL or Hugging Face owner/repo/file.gguf)."),
                                         color = theme.warning,
                                         fontSize = 10.sp,
                                         lineHeight = 14.sp
@@ -4954,7 +5042,7 @@ private fun EditProviderDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Delete other downloaded models after download to save space",
+                                    text = uiText("Delete other downloaded models after download to save space"),
                                     color = theme.subText,
                                     fontSize = 10.sp
                                 )
@@ -4973,7 +5061,7 @@ private fun EditProviderDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (isCustomDlRunning) "Download in progress..." else "⬇️ Download Custom GGUF",
+                                    text = if (isCustomDlRunning) uiText("Download in progress...") else uiText("⬇️ Download Custom GGUF"),
                                     color = Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
@@ -5006,7 +5094,7 @@ private fun EditProviderDialog(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = "Select ▾",
+                                        text = uiText("Select ▾"),
                                         color = theme.text,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
@@ -5058,7 +5146,7 @@ private fun EditProviderDialog(
             if (!isDeviceModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Endpoint URL",
+                        text = uiText("Endpoint URL"),
                         color = theme.text,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black
@@ -5074,7 +5162,7 @@ private fun EditProviderDialog(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = if (isDeviceModel) "SUPPORTED ON-DEVICE CAPABILITIES" else "CAPABILITIES",
+                    text = if (isDeviceModel) uiText("SUPPORTED ON-DEVICE CAPABILITIES") else "CAPABILITIES",
                     color = theme.text,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Black
@@ -5100,8 +5188,8 @@ private fun EditProviderDialog(
                     val isSelected = isDeviceModel || editData.intentOptions.any { it.equals(intentKey, ignoreCase = true) }
                     val isCloudIntent = intentKey.startsWith("CLOUD_")
                     val accentColor = if (isCloudIntent) theme.cyan else theme.success
-                    val friendlyLabel = AeginDisplayMapper.taskCategory(intentKey)
-                    val intentDesc = AeginDisplayMapper.taskCategoryDescription(intentKey)
+                    val friendlyLabel = AeginDisplayMapper.localize(AeginDisplayMapper.taskCategory(intentKey), LocalAppLanguage.current)
+                    val intentDesc = AeginDisplayMapper.localize(AeginDisplayMapper.taskCategoryDescription(intentKey), LocalAppLanguage.current)
 
                     Row(
                         modifier = Modifier
@@ -5185,7 +5273,7 @@ private fun EditProviderDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Custom capability • Tap to remove",
+                                text = uiText("Custom capability • Tap to remove"),
                                 color = theme.subText,
                                 fontSize = 10.sp
                             )
@@ -5212,7 +5300,7 @@ private fun EditProviderDialog(
                         singleLine = true,
                         placeholder = {
                             Text(
-                                text = "Add custom capability (e.g. Video Generation)",
+                                text = uiText("Add custom capability (e.g. Video Generation)"),
                                 color = theme.mutedText,
                                 fontSize = 11.sp
                             )
@@ -5276,12 +5364,12 @@ private fun EditProviderDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = theme.cyan)
-                        Text("Testing Connection...", color = theme.cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(uiText("Testing Connection..."), color = theme.cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     AeginIconLabel(
                         icon = AeginIconType.FLASK,
-                        text = "Test Connection",
+                        text = uiText("Test Connection"),
                         tint = if (canTestConnection) theme.cyan else theme.subText,
                         iconSize = 13.dp,
                         fontSize = 12.sp,
@@ -5305,7 +5393,7 @@ private fun EditProviderDialog(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Save", color = modalPillStyle.primaryEnabledText, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(uiText("Save"), color = modalPillStyle.primaryEnabledText, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Box(
                     modifier = Modifier
@@ -5316,7 +5404,7 @@ private fun EditProviderDialog(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Cancel", color = theme.subText, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(uiText("Cancel"), color = theme.subText, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -5331,7 +5419,7 @@ private fun EditProviderDialog(
                         .padding(11.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Delete Provider", color = theme.danger, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(uiText("Delete Provider"), color = theme.danger, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
@@ -5377,12 +5465,14 @@ private fun LanguageAndVoiceSettingsCard(
 
         Text(
             text = strings.appLanguageLabel,
-            color = theme.subText,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
+            color = theme.text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ScrollableRowWithEdgeHint(
+            modifier = Modifier.fillMaxWidth(),
+            edgeBackground = theme.card,
+            chevronColor = theme.cyan,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AppLanguage.entries.forEach { lang ->
@@ -5407,12 +5497,14 @@ private fun LanguageAndVoiceSettingsCard(
 
         Text(
             text = strings.voiceLanguageLabel,
-            color = theme.subText,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
+            color = theme.text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ScrollableRowWithEdgeHint(
+            modifier = Modifier.fillMaxWidth(),
+            edgeBackground = theme.card,
+            chevronColor = theme.cyan,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val options = listOf(
@@ -5446,6 +5538,80 @@ private fun LanguageAndVoiceSettingsCard(
             fontSize = 10.sp,
             lineHeight = 15.sp
         )
+        if (PlatformEngineBridge.isVoiceInputImeSupported()) {
+            val typingLanguage = resolveTypingKeyboardLanguage(
+                voiceLanguage = voiceLanguagePref.resolve(appLanguage),
+                appLanguage = appLanguage
+            )
+            var pairedKeyboardLabel by remember(typingLanguage) {
+                mutableStateOf(currentPairedKeyboardLabel(typingLanguage))
+            }
+            var showKeyboardChooser by remember { mutableStateOf(false) }
+            // Sub-heading matches the section labels used in other Settings cards (e.g. "Assign AI
+            // Models"): bold 13.sp in the primary text colour. The card's 10.dp spacing leaves a gap
+            // after the heading before the paired-keyboard row below it.
+            Text(
+                text = strings.settingsTypingKeyboardLabel,
+                color = theme.text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = pairedKeyboardLabel ?: strings.settingsTypingKeyboardNone,
+                    color = theme.subText,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(theme.cyan.copy(alpha = 0.16f))
+                        .border(1.dp, theme.cyan.copy(alpha = 0.65f), CircleShape)
+                        .clickable { showKeyboardChooser = true }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (pairedKeyboardLabel == null) {
+                            strings.settingsTypingKeyboardChoose
+                        } else {
+                            strings.settingsTypingKeyboardChange
+                        },
+                        color = theme.cyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            if (showKeyboardChooser) {
+                VoiceInputKeyboardChooserDialog(
+                    strings = strings,
+                    pairedKeyboardId = currentPairedKeyboardId(typingLanguage),
+                    onDismiss = { showKeyboardChooser = false },
+                    onSelected = { option ->
+                        saveVoiceInputKeyboardChoice(option, typingLanguage)
+                        pairedKeyboardLabel = option.label
+                        showKeyboardChooser = false
+                    },
+                    onOpenSettings = {
+                        showKeyboardChooser = false
+                        runCatching { PlatformEngineBridge.openInputMethodSettings() }
+                    }
+                )
+            }
+            // Android only: explain that the Aegin Voice keyboard is on-demand for other apps and
+            // that Aegin Voice itself yields inside Aegin so typing uses the regular keyboard.
+            Text(
+                text = strings.voiceInputKeyboardOnDemandHint,
+                color = theme.subText,
+                fontSize = 10.sp,
+                lineHeight = 15.sp
+            )
+        }
     }
 }
 
@@ -5459,6 +5625,7 @@ private fun AppearanceThemeCard(
 ) {
     val theme = LocalAeginColors.current
     val resolvedTheme = LocalAeginTheme.current
+    val strings = LocalAeginStrings.current
 
     Column(
         modifier = Modifier
@@ -5477,7 +5644,7 @@ private fun AppearanceThemeCard(
             Column(modifier = Modifier.weight(1f)) {
                 AeginIconLabel(
                     icon = AeginIconType.PALETTE,
-                    text = "App Themes",
+                    text = strings.appThemesTitle,
                     tint = theme.cyan,
                     textColor = theme.text,
                     iconSize = 15.dp,
@@ -5485,7 +5652,7 @@ private fun AppearanceThemeCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Configured via app_theme.json • Font: ${resolvedTheme.typography.fontFamilyName}",
+                    text = strings.appThemesSubtitleFormat(resolvedTheme.typography.fontFamilyName),
                     color = theme.mutedText,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -5494,14 +5661,14 @@ private fun AppearanceThemeCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AeginPillButton(
-                    text = "Dark",
+                    text = strings.themeDark,
                     leadingIcon = AeginIconType.MOON,
                     selected = isDarkMode,
                     variant = if (isDarkMode) AeginPillButtonVariant.PRIMARY else AeginPillButtonVariant.SURFACE,
                     onClick = { onToggleDarkMode(true) }
                 )
                 AeginPillButton(
-                    text = "Light",
+                    text = strings.themeLight,
                     leadingIcon = AeginIconType.SUN,
                     selected = !isDarkMode,
                     variant = if (!isDarkMode) AeginPillButtonVariant.PRIMARY else AeginPillButtonVariant.SURFACE,
@@ -5510,10 +5677,12 @@ private fun AppearanceThemeCard(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        // Theme presets can overflow on narrow phones: the shared scroll row fades the edge and shows
+        // a chevron whenever more presets are available off-screen.
+        ScrollableRowWithEdgeHint(
+            modifier = Modifier.fillMaxWidth(),
+            edgeBackground = theme.card,
+            chevronColor = theme.cyan,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             presets.forEach { preset ->
@@ -5568,7 +5737,7 @@ private fun AppearanceThemeCard(
                         }
                     }
                     Text(
-                        text = preset.displayName,
+                        text = localizedThemePresetName(preset.id, preset.displayName, strings),
                         color = theme.text,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -5577,7 +5746,7 @@ private fun AppearanceThemeCard(
                     )
                     if (preset.description.isNotBlank()) {
                         Text(
-                            text = preset.description,
+                            text = localizedThemePresetDesc(preset.id, preset.description, strings),
                             color = theme.subText,
                             fontSize = 10.sp,
                             lineHeight = 13.sp,
@@ -5621,7 +5790,7 @@ private fun ChatConnectorPluginsCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Connect Apps",
+                    text = uiText("Connect Apps"),
                     color = theme.text,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -5634,7 +5803,7 @@ private fun ChatConnectorPluginsCard(
                 )
             }
             Text(
-                text = "Choose an installed chat connector plugin (type=chat-connector) or add a new one. Secret fields are encrypted via SecretManager.",
+                text = uiText("Choose an installed chat connector plugin (type=chat-connector) or add a new one. Secret fields are encrypted via SecretManager."),
                 color = theme.mutedText,
                 fontSize = 11.sp,
                 lineHeight = 15.sp
@@ -5656,7 +5825,7 @@ private fun ChatConnectorPluginsCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = selected?.displayName ?: "Select a Chat Connector",
+                        text = selected?.displayName ?: uiText("Select a Chat Connector"),
                         color = theme.text,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -5665,7 +5834,7 @@ private fun ChatConnectorPluginsCard(
                     )
                     if (selected != null) {
                         Text(
-                            text = "${selected.pluginId} • v${selected.version} by ${selected.author}",
+                            text = uiTextFormat("{0} • v{1} by {2}", selected.pluginId, selected.version, selected.author),
                             color = theme.subText,
                             fontSize = 10.sp,
                             maxLines = 1,
@@ -5674,7 +5843,7 @@ private fun ChatConnectorPluginsCard(
                     }
                 }
                 Text(
-                    text = "Select ▾",
+                    text = uiText("Select ▾"),
                     color = theme.primary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
@@ -5703,7 +5872,7 @@ private fun ChatConnectorPluginsCard(
                                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = if (item.isBuiltInDefault) "Default connector" else "Plugin • v${item.version}",
+                                        text = if (item.isBuiltInDefault) uiText("Default connector") else "Plugin • v${item.version}",
                                         color = theme.subText,
                                         fontSize = 10.sp
                                     )
@@ -5722,7 +5891,7 @@ private fun ChatConnectorPluginsCard(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = "+ Add New Connector...",
+                            text = uiText("+ Add New Connector..."),
                             color = theme.cyan,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -5873,13 +6042,13 @@ private fun ChatConnectorConfigDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Configure ${connector.displayName}",
+                        text = uiTextFormat("Configure {0}", connector.displayName),
                         color = theme.text,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Plugin: ${connector.pluginId} • v${connector.version}",
+                        text = uiTextFormat("Plugin: {0} • v{1}", connector.pluginId, connector.version),
                         color = theme.subText,
                         fontSize = 10.sp
                     )
@@ -5888,7 +6057,7 @@ private fun ChatConnectorConfigDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Enabled", color = theme.subText, fontSize = 11.sp)
+                    Text(uiText("Enabled"), color = theme.subText, fontSize = 11.sp)
                     Switch(
                         checked = enabled,
                         onCheckedChange = { enabled = it },
@@ -5902,7 +6071,7 @@ private fun ChatConnectorConfigDialog(
 
             if (connector.configFields.isEmpty()) {
                 Text(
-                    text = "This connector plugin does not declare any configuration fields.",
+                    text = uiText("This connector plugin does not declare any configuration fields."),
                     color = theme.subText,
                     fontSize = 12.sp
                 )
@@ -5949,7 +6118,7 @@ private fun ChatConnectorConfigDialog(
                     enabled = !isSaving,
                     onClick = onDismiss
                 ) {
-                    Text("Cancel")
+                    Text(uiText("Cancel"))
                 }
                 Spacer(Modifier.width(8.dp))
                 AeginPillButton(
@@ -5997,7 +6166,7 @@ private fun ProactiveAlertChannelsCard(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.PLUG,
-                        text = "Connect Apps",
+                        text = uiText("Connect Apps"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -6034,7 +6203,7 @@ private fun ProactiveAlertChannelsCard(
         }
 
         Text(
-            text = "💡 Text Shortcuts (Email / Slack / Teams / WhatsApp): Use @file or @folder to reference Knowledge Vault docs, or send /help for instant commands (/status, /tasks, /files, /model, /stop, /kill, /approve, /deny).",
+            text = uiText("💡 Text Shortcuts (Email / Slack / Teams / WhatsApp): Use @file or @folder to reference Knowledge Vault docs, or send /help for instant commands (/status, /tasks, /files, /model, /stop, /kill, /approve, /deny)."),
             color = theme.subText,
             fontSize = 11.sp,
             lineHeight = 15.sp,
@@ -6181,7 +6350,7 @@ private fun AlertChannelConfigDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isNewCustom) "Add Custom Webhook Channel" else "Configure ${initial.displayName()}",
+                    text = if (isNewCustom) uiText("Add Custom Webhook Channel") else "Configure ${initial.displayName()}",
                     color = theme.text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -6190,7 +6359,7 @@ private fun AlertChannelConfigDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Enabled", color = theme.subText, fontSize = 11.sp)
+                    Text(uiText("Enabled"), color = theme.subText, fontSize = 11.sp)
                     Switch(
                         checked = enabled,
                         onCheckedChange = { enabled = it },
@@ -6206,7 +6375,7 @@ private fun AlertChannelConfigDialog(
                 OutlinedTextField(
                     value = channelId,
                     onValueChange = { channelId = it },
-                    label = { Text("Channel ID (e.g. discord-home, ntfy-phone)", fontSize = 11.sp) },
+                    label = { Text(uiText("Channel ID (e.g. discord-home, ntfy-phone)"), fontSize = 11.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -6303,7 +6472,7 @@ private fun AlertChannelConfigDialog(
                 OutlinedTextField(
                     value = fromAddr,
                     onValueChange = { fromAddr = it },
-                    label = { Text("From Address (e.g. alerts@yourdomain.com)", fontSize = 11.sp) },
+                    label = { Text(uiText("From Address (e.g. alerts@yourdomain.com)"), fontSize = 11.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -6318,7 +6487,7 @@ private fun AlertChannelConfigDialog(
                 OutlinedTextField(
                     value = toCsv,
                     onValueChange = { toCsv = it },
-                    label = { Text("Recipient Emails (comma-separated)", fontSize = 11.sp) },
+                    label = { Text(uiText("Recipient Emails (comma-separated)"), fontSize = 11.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -6334,7 +6503,7 @@ private fun AlertChannelConfigDialog(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Minimum Alert Severity",
+                    text = uiText("Minimum Alert Severity"),
                     color = theme.subText,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
@@ -6365,7 +6534,7 @@ private fun AlertChannelConfigDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AeginPillButton(
-                    text = if (isSaving) "Saving..." else "Save Credentials",
+                    text = if (isSaving) "Saving..." else uiText("Save Credentials"),
                     variant = AeginPillButtonVariant.PRIMARY,
                     enabled = !isSaving,
                     onClick = {
@@ -6392,7 +6561,7 @@ private fun AlertChannelConfigDialog(
             }
             if (canDelete) {
                 AeginPillButton(
-                    text = "Remove Custom Channel",
+                    text = uiText("Remove Custom Channel"),
                     enabled = !isSaving,
                     onClick = { onDelete(initial) }
                 )
@@ -6467,7 +6636,7 @@ private fun GovernancePolicyEditorCard(
                 ) {
                     AeginIconLabel(
                         icon = AeginIconType.SHIELD,
-                        text = "Governance Policy",
+                        text = uiText("Governance Policy"),
                         tint = theme.cyan,
                         textColor = theme.text,
                         iconSize = 15.dp,
@@ -6476,7 +6645,7 @@ private fun GovernancePolicyEditorCard(
                     )
                     if (isEnterprise) {
                         Text(
-                            text = "ENTERPRISE • READ-ONLY",
+                            text = uiText("ENTERPRISE • READ-ONLY"),
                             color = theme.accent,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -6498,7 +6667,7 @@ private fun GovernancePolicyEditorCard(
 
         // Core protected guardrails summary
         Text(
-            text = "Protected core rules: ${policy.promptInjectionPatternCount} prompt-injection patterns • ${policy.prohibitedCommandCount} blocked shell commands • ${policy.sensitiveDataPatternCount} DLP patterns",
+            text = uiTextFormat("Protected core rules: {0} prompt-injection patterns • {1} blocked shell commands • {2} DLP patterns", policy.promptInjectionPatternCount, policy.prohibitedCommandCount, policy.sensitiveDataPatternCount),
             color = theme.subText,
             fontSize = 10.sp
         )
@@ -6506,7 +6675,7 @@ private fun GovernancePolicyEditorCard(
         // Tool Approval Popup Level
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Tool Approval Popups",
+                text = uiText("Tool Approval Popups"),
                 color = theme.subText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
@@ -6548,7 +6717,7 @@ private fun GovernancePolicyEditorCard(
         // Safety sensitivity presets
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Safety Sensitivity (Alert ${(alertThreshold * 100).toInt()}% • Approval ${(hitlThreshold * 100).toInt()}% • Block ${(blockThreshold * 100).toInt()}%)",
+                text = uiTextFormat("Safety Sensitivity (Alert {0}% • Approval {1}% • Block {2}%)", (alertThreshold * 100).toInt(), (hitlThreshold * 100).toInt(), (blockThreshold * 100).toInt()),
                 color = theme.subText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
@@ -6578,7 +6747,7 @@ private fun GovernancePolicyEditorCard(
         // Audit log retention
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Audit Log Retention ($retentionDays days)",
+                text = uiTextFormat("Audit Log Retention ({0} days)", retentionDays),
                 color = theme.subText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
@@ -6587,7 +6756,7 @@ private fun GovernancePolicyEditorCard(
                 listOf(30, 90, 365).forEach { days ->
                     val selected = retentionDays == days
                     AeginPillButton(
-                        text = "${days}d",
+                        text = uiTextFormat("{0}d", days),
                         enabled = !isEnterprise && !isSaving,
                         selected = selected,
                         variant = if (selected) AeginPillButtonVariant.PRIMARY else AeginPillButtonVariant.SURFACE,
@@ -6600,13 +6769,13 @@ private fun GovernancePolicyEditorCard(
         // Restricted keywords
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Restricted Keywords (${draftKeywords.size})",
+                text = uiTextFormat("Restricted Keywords ({0})", draftKeywords.size),
                 color = theme.subText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
             if (draftKeywords.isEmpty()) {
-                Text("No custom restricted keywords.", color = theme.mutedText, fontSize = 11.sp)
+                Text(uiText("No custom restricted keywords."), color = theme.mutedText, fontSize = 11.sp)
             } else {
                 Row(
                     modifier = Modifier
@@ -6636,7 +6805,7 @@ private fun GovernancePolicyEditorCard(
                     OutlinedTextField(
                         value = newKeywordDraft,
                         onValueChange = { newKeywordDraft = it },
-                        placeholder = { Text("Add keyword (e.g. Tax ID, Secret Project)", color = theme.mutedText, fontSize = 11.sp) },
+                        placeholder = { Text(uiText("Add keyword (e.g. Tax ID, Secret Project)"), color = theme.mutedText, fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -6667,7 +6836,7 @@ private fun GovernancePolicyEditorCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AeginPillButton(
-                        text = if (isSaving) "Saving..." else "Save Policy",
+                        text = if (isSaving) "Saving..." else uiText("Save Policy"),
                         variant = AeginPillButtonVariant.PRIMARY,
                         enabled = !isSaving,
                         onClick = {
@@ -6684,7 +6853,7 @@ private fun GovernancePolicyEditorCard(
                         }
                     )
                     AeginPillButton(
-                        text = "Reset Defaults",
+                        text = uiText("Reset Defaults"),
                         enabled = !isSaving,
                         onClick = onResetDefaults
                     )
@@ -6751,7 +6920,7 @@ private fun DesktopCompanionPairingCard(
             }
             val isLinked = pairedStatus.isServerRunning || pairedStatus.mode == "MOBILE_PAIRED"
             Text(
-                text = if (isLinked) "Cluster Active" else "Standalone",
+                text = if (isLinked) uiText("Cluster Active") else "Standalone",
                 color = if (isLinked) theme.success else theme.mutedText,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -6764,8 +6933,8 @@ private fun DesktopCompanionPairingCard(
                 onValueChange = onDesktopRemoteUrlChange,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Optional Remote URL (Tailscale / Relay)", fontSize = 11.sp) },
-                placeholder = { Text("e.g. http://my-pc.tailnet:8080", fontSize = 11.sp) },
+                label = { Text(uiText("Optional Remote URL (Tailscale / Relay)"), fontSize = 11.sp) },
+                placeholder = { Text(uiText("e.g. http://my-pc.tailnet:8080"), fontSize = 11.sp) },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = theme.text,
                     unfocusedTextColor = theme.text,
@@ -6780,14 +6949,14 @@ private fun DesktopCompanionPairingCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AeginPillButton(
-                    text = if (pairedStatus.isServerRunning) "Refresh Cluster" else "Host Cluster Lead",
+                    text = if (pairedStatus.isServerRunning) uiText("Refresh Cluster") else uiText("Host Cluster Lead"),
                     variant = AeginPillButtonVariant.PRIMARY,
                     enabled = !isPairingBusy,
                     onClick = onEnableDesktopLead
                 )
                 if (pairedStatus.isServerRunning) {
                     AeginPillButton(
-                        text = "Leave Cluster",
+                        text = uiText("Leave Cluster"),
                         enabled = !isPairingBusy,
                         onClick = onDisablePairedMode
                     )
@@ -6801,13 +6970,13 @@ private fun DesktopCompanionPairingCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Cluster Join Code (Paste On Edge / Worker)",
+                        text = uiText("Cluster Join Code (Paste On Edge / Worker)"),
                         color = theme.subText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black
                     )
                     AeginPillButton(
-                        text = if (copiedFeedback) "Copied ✓" else "Copy",
+                        text = if (copiedFeedback) uiText("Copied ✓") else "Copy",
                         leadingIcon = if (copiedFeedback) AeginIconType.CHECK else null,
                         variant = if (copiedFeedback) AeginPillButtonVariant.PRIMARY else AeginPillButtonVariant.SURFACE,
                         onClick = {
@@ -6838,8 +7007,8 @@ private fun DesktopCompanionPairingCard(
                 onValueChange = onPairingInputChange,
                 modifier = Modifier.fillMaxWidth(),
                 maxLines = 4,
-                label = { Text("Cluster Leader URL or Join Code", fontSize = 11.sp) },
-                placeholder = { Text("Paste join code, LAN URL, or https://my-server.example.com", fontSize = 11.sp) },
+                label = { Text(uiText("Cluster Leader URL or Join Code"), fontSize = 11.sp) },
+                placeholder = { Text(uiText("Paste join code, LAN URL, or https://my-server.example.com"), fontSize = 11.sp) },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = theme.text,
                     unfocusedTextColor = theme.text,
@@ -6854,12 +7023,12 @@ private fun DesktopCompanionPairingCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AeginPillButton(
-                    text = "Scan Wi-Fi",
+                    text = uiText("Scan Wi-Fi"),
                     enabled = !isPairingBusy,
                     onClick = onScanWifi
                 )
                 AeginPillButton(
-                    text = "Join Cluster",
+                    text = uiText("Join Cluster"),
                     variant = AeginPillButtonVariant.PRIMARY,
                     enabled = !isPairingBusy && pairingInputDraft.isNotBlank(),
                     onClick = onPairDesktop
@@ -6867,7 +7036,7 @@ private fun DesktopCompanionPairingCard(
             }
             if (pairedStatus.mode == "MOBILE_PAIRED") {
                 AeginPillButton(
-                    text = "Disconnect (Standalone)",
+                    text = uiText("Disconnect (Standalone)"),
                     enabled = !isPairingBusy,
                     onClick = onDisablePairedMode
                 )
@@ -6875,3 +7044,24 @@ private fun DesktopCompanionPairingCard(
         }
     }
 }
+
+/** Localized display name for the built-in theme presets (unknown ids fall back to the catalog text). */
+private fun localizedThemePresetName(presetId: String, fallback: String, strings: AeginStrings): String =
+    when (presetId.trim().lowercase()) {
+        "aegin-default" -> strings.themePresetDefaultName
+        "enterprise-cobalt" -> strings.themePresetCobaltName
+        "emerald-fintech" -> strings.themePresetEmeraldName
+        "executive-serif" -> strings.themePresetSerifName
+        else -> fallback
+    }
+
+/** Localized description for the built-in theme presets (unknown ids fall back to the catalog text). */
+private fun localizedThemePresetDesc(presetId: String, fallback: String, strings: AeginStrings): String =
+    when (presetId.trim().lowercase()) {
+        "aegin-default" -> strings.themePresetDefaultDesc
+        "enterprise-cobalt" -> strings.themePresetCobaltDesc
+        "emerald-fintech" -> strings.themePresetEmeraldDesc
+        "executive-serif" -> strings.themePresetSerifDesc
+        else -> fallback
+    }
+

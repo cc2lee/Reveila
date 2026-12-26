@@ -36,6 +36,7 @@ import com.reveila.aegin.ui.theme.AeginIconLabel
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.LocalAeginColors
 import kotlinx.coroutines.delay
+import com.reveila.aegin.ui.i18n.uiText
 
 /**
  * Interactive Companion Selector Card for Settings -> General.
@@ -76,7 +77,7 @@ fun CompanionSelectorCard(
             Column(modifier = Modifier.weight(1f)) {
                 AeginIconLabel(
                     icon = AeginIconType.PAW,
-                    text = "Companion Personality",
+                    text = uiText("Companion Personality"),
                     tint = theme.cyan,
                     textColor = theme.text,
                     iconSize = 15.dp,
@@ -84,7 +85,7 @@ fun CompanionSelectorCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Pick your companion for chat, status & busy animations.",
+                    text = uiText("Pick your companion for chat, status & busy animations."),
                     color = theme.subText,
                     fontSize = 12.sp
                 )

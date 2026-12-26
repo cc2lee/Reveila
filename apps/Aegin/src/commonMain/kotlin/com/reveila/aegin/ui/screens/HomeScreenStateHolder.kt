@@ -182,7 +182,7 @@ internal class HomeScreenStateHolder {
     val pendingGovernanceConfirmMessage = mutableStateOf<String?>(null)
     val isStatusExpanded = mutableStateOf(false)
     val isMenuExpanded = mutableStateOf(false)
-    val activeProcessNote = mutableStateOf("Idle • Checking configured AI models...")
+    val activeProcessNote = mutableStateOf("")
     val activeInferenceStepLabel = mutableStateOf("")
     val allPersistedSpaces = mutableStateListOf<SpaceThreadSummary>()
     val activeLargeWindow = mutableStateOf(ActiveLargeToolWindow.NONE)
@@ -196,6 +196,8 @@ internal class HomeScreenStateHolder {
     val pendingAutoSendAfterVoice = mutableStateOf(false)
     val voiceStatusBanner = mutableStateOf<String?>(null)
     val voiceRmsLevel = mutableStateOf(0f)
+    /** True while the Aegin Voice Input IME is the OS default keyboard (Android; false elsewhere). */
+    val voiceImeIsDefault = mutableStateOf(false)
     val showSummarizeScopeDialog = mutableStateOf(false)
     val showCredentialVaultDialog = mutableStateOf(false)
     val showNewChatSpaceDialog = mutableStateOf(false)

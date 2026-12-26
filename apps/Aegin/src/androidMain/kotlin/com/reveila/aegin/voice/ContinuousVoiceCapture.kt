@@ -22,6 +22,8 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.k2fsa.sherpa.onnx.OnlineStream
+import com.k2fsa.sherpa.onnx.Vad
 import com.reveila.voice.BargeInDetector
 import com.reveila.voice.ContinuousListenMode
 import com.reveila.voice.ContinuousListeningListener
@@ -85,6 +87,18 @@ internal class ContinuousVoiceCapture(
         /** Dual-stream sliding reset window during standby wake listening so RNN-T beam never drifts over idle time. */
         const val STANDBY_KWS_RESET_INTERVAL_MS = 6_000L
         const val STANDBY_KWS_STAGGER_MS = 3_000L
+        /**
+         * Noise gate for neural (Silero) utterance onsets: a speech frame only *starts* an utterance while its RMS
+         * clears this multiple of the adaptive noise floor and this absolute RMS floor. Window/vent gusts are
+         * non-stationary, so this keeps a gust from false-starting an utterance in a moving car while still letting
+         * normal arm's-length speech through. Mid-utterance frames are never gated.
+         *
+         * The absolute floor stays *below* the relative rule for every tracked floor (the endpointer clamps its
+         * floor at 0.004 -> 1.8x = 0.0072), so it never becomes the binding threshold in a quiet room where the
+         * standby AGC documents quiet arm's-length speech as low as ~0.004-0.02 RMS; it only rejects near-silence.
+         */
+        const val NEURAL_ONSET_NOISE_MULTIPLIER = 1.8f
+        const val NEURAL_ONSET_MIN_RMS = 0.006f
     }
 
     private enum class State { STANDBY_WAKE, FOLLOW_UP_WAIT, OPEN_LISTEN, CAPTURING, TRANSCRIBING }
@@ -261,326 +275,448 @@ internal class ContinuousVoiceCapture(
 
     // ---------------------------------------------------------------------------------------- capture loop
 
+    /** The audio record that actually opened for a capture session, plus the mode it was opened in. */
+    private class OpenedCapture(
+        val record: AudioRecord,
+        val source: Int,
+        val commMode: Boolean,
+        val softAec: Boolean
+    )
+
+    /**
+     * Opens the ideal audio source for the current route (skipping sources already proven silent), honouring the
+     * call-mode and software-AEC3 source preferences. Returns null (after reporting the error) when nothing opens.
+     */
+    @SuppressLint("MissingPermission")
+    private fun openCaptureRecord(session: Long): OpenedCapture? {
+        val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            .coerceAtLeast(FRAME_SAMPLES * 4)
+        val openedInCommMode = voiceCommMode()
+        val openedWithSoftAec = softwareAecEnabled()
+        val baseSources = when {
+            openedInCommMode -> intArrayOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
+            )
+            // Always try UNPROCESSED first for software AEC3 on API 24+: even when CDD's strict
+            // PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED flag is false (e.g. Samsung S23 Ultra),
+            // UNPROCESSED still opens and bypasses the HAL's non-linear AGC/compressor so AEC3 ERLE jumps dramatically.
+            // NOTE: VOICE_COMMUNICATION is deliberately NOT a candidate here — outside a real call Samsung
+            // devices deliver digital silence on it (observed live), which used to keep the app deaf.
+            openedWithSoftAec && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N -> intArrayOf(
+                MediaRecorder.AudioSource.UNPROCESSED,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC
+            )
+            else -> intArrayOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC
+            )
+        }
+        // Skip every source that previously produced silence (recovery): try the remaining candidates in
+        // order; once every candidate was excluded start a fresh round.
+        var excluded = synchronized(excludedSources) { excludedSources.toSet() }
+        var filtered = baseSources.filter { it !in excluded }
+        if (filtered.isEmpty() && excluded.isNotEmpty()) {
+            synchronized(excludedSources) { excludedSources.clear() }
+            excluded = emptySet()
+            filtered = baseSources.toList()
+        }
+        for (src in filtered) {
+            val candidate = AudioRecord(src, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+            if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                if (excluded.isNotEmpty() && src !in excluded) {
+                    VoiceSessionLog.w(TAG, "Audio source fallback: skipped excluded=$excluded, opened source=$src")
+                }
+                return OpenedCapture(candidate, src, openedInCommMode, openedWithSoftAec)
+            }
+            runCatching { candidate.release() }
+        }
+        post(session) { it.onError("Microphone could not be opened for continuous listening.", recoverable = false) }
+        return null
+    }
+    /** True when this device advertises the strict CDD flag for AudioSource.UNPROCESSED (diagnostics only). */
+    private fun supportsUnprocessedSource(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED).equals("true", ignoreCase = true)
+        }.getOrDefault(false)
+
+    /**
+     * Session entry point: opens the microphone, builds the audio chain and hands everything to [CaptureLoop].
+     * Kept deliberately small — all per-frame work lives in small methods on [CaptureLoop] so ART can compile
+     * the real-time thread (see the class comment there).
+     */
     @SuppressLint("MissingPermission")
     private fun runLoop(session: Long) {
         var record: AudioRecord? = null
-        var ns: NoiseSuppressor? = null
-        var kwsStream: com.k2fsa.sherpa.onnx.OnlineStream? = null
-        var kwsStreamB: com.k2fsa.sherpa.onnx.OnlineStream? = null
-        var kwsStreamAAgeMs = 0L
-        var kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
+        var loop: CaptureLoop? = null
         var injector = DebugWavInjector.takeHandoff() ?: DebugWavInjector.openIfPresent(ctx, INJECT_FILE)
-        var injectMix = false
-        var bargeKwsA: com.k2fsa.sherpa.onnx.OnlineStream? = null
-        var bargeKwsB: com.k2fsa.sherpa.onnx.OnlineStream? = null
-        // Extra-sensitive barge streams used while the echo risk is low (TTS silent/ducked, no un-converged AEC3).
-        var bargeKwsSensA: com.k2fsa.sherpa.onnx.OnlineStream? = null
-        var bargeKwsSensB: com.k2fsa.sherpa.onnx.OnlineStream? = null
-        var bargeKwsSensAAgeMs = 0L
-        var bargeKwsSensBAgeMs = 0L
-        var bargeKwsSensitive = false
-        // Adaptive spectral noise suppression for the KWS feeds (car cabin road/wind noise, residual echo).
-        val bargeNoise = KwsNoiseSuppressor()
-        val standbyNoise = KwsNoiseSuppressor()
-        var bargeOww: OpenWakeWordStream? = null
-        var bargeOwwPeak = 0f
-        var bargeOwwPeakLabel = ""
-        var bargeKwsAAgeMs = 0L
-        var bargeKwsBAgeMs = 0L
-        var bargeStt: BargeInPipedStt? = null
-        var bargeTriggered = AtomicBoolean(false)
-        var aecCanceller: FullDuplexEchoCanceller? = null
-        var openMicBargeDetector: BargeInDetector? = null
-        var bargeLevelPeak = 0f
-        var bargeLevelSum = 0.0
-        var bargeRawSum = 0.0
-        var bargeLevelFrames = 0
-        var bargeLevelWindowStart = 0L
-        var bargeDuckLoggedUntilMs = 0L
-        var bargeRecentSpeechPeak = 0f
-        var bargeLastVoicePeakMs = 0L
-        var vad: com.k2fsa.sherpa.onnx.Vad? = null
-        var vadFailed = false
         try {
-            val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                .coerceAtLeast(FRAME_SAMPLES * 4)
-            val openedInCommMode = voiceCommMode()
-            val openedWithSoftAec = softwareAecEnabled()
-            val supportsUnprocessed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && runCatching {
-                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
-                    .equals("true", ignoreCase = true)
-            }.getOrDefault(false)
-
-            val baseSources = when {
-                openedInCommMode -> intArrayOf(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION
-                )
-                // Always try UNPROCESSED first for software AEC3 on API 24+: even when CDD's strict
-                // PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED flag is false (e.g. Samsung S23 Ultra),
-                // UNPROCESSED still opens and bypasses the HAL's non-linear AGC/compressor so AEC3 ERLE jumps dramatically.
-                // NOTE: VOICE_COMMUNICATION is deliberately NOT a candidate here — outside a real call Samsung
-                // devices deliver digital silence on it (observed live), which used to keep the app deaf.
-                openedWithSoftAec && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N -> intArrayOf(
-                    MediaRecorder.AudioSource.UNPROCESSED,
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    MediaRecorder.AudioSource.MIC
-                )
-                else -> intArrayOf(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    MediaRecorder.AudioSource.MIC
-                )
-            }
-            // Skip every source that previously produced silence (recovery): try the remaining candidates in
-            // order; once every candidate was excluded start a fresh round.
-            var excluded = synchronized(excludedSources) { excludedSources.toSet() }
-            var filtered = baseSources.filter { it !in excluded }
-            if (filtered.isEmpty() && excluded.isNotEmpty()) {
-                synchronized(excludedSources) { excludedSources.clear() }
-                excluded = emptySet()
-                filtered = baseSources.toList()
-            }
-            val sources = filtered.toIntArray()
-            var chosenSource = -1
-            for (src in sources) {
-                val candidate = AudioRecord(src, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
-                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    record = candidate
-                    chosenSource = src
-                    break
-                }
-                runCatching { candidate.release() }
-            }
-            val rec = record ?: run {
-                post(session) { it.onError("Microphone could not be opened for continuous listening.", recoverable = false) }
-                return
-            }
+            val opened = openCaptureRecord(session) ?: return
+            val rec = opened.record
+            record = rec
             activeRecord = rec
-            activeSource = chosenSource
-            if (excluded.isNotEmpty() && chosenSource !in excluded) {
-                VoiceSessionLog.w(TAG, "Audio source fallback: skipped excluded=$excluded, opened source=$chosenSource")
-            }
-            if (openedWithSoftAec) {
-                // Full-duplex software AEC3 needs linear audio: skip platform NoiseSuppressor (non-linear DSP fights AEC3
-                // and crushes double-talk wake words under speaker playback).
-                aecCanceller = FullDuplexEchoCanceller().takeIf { it.isValid }
-            } else {
-                runCatching {
-                    if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
-                }
-            }
+            activeSource = opened.source
+            // Full-duplex software AEC3 needs linear audio: skip platform NoiseSuppressor (non-linear DSP fights
+            // AEC3 and crushes double-talk wake words under speaker playback).
+            val canceller = if (opened.softAec) FullDuplexEchoCanceller().takeIf { it.isValid } else null
+            val ns = if (opened.softAec) null else runCatching {
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null
+            }.getOrNull()
             rec.startRecording()
-            val captureStartedLine = "Continuous capture started (mode=$requestedMode, source=$chosenSource, unprocessedSupported=$supportsUnprocessed, softAec=${aecCanceller?.backendName ?: "off"}, osPipe=${canUsePipedOsRecognizer()}, whisper=${isWhisperReady()}, inject=${injector != null})"
-            Log.i(TAG, captureStartedLine)
-            VoiceSessionLog.i(TAG, captureStartedLine)
-            var levelPeak = 0f
-            var levelSum = 0.0
-            var levelFrames = 0
-            var levelWindowStart = SystemClock.elapsedRealtime()
-            var silentSinceMs = -1L
-
-            val ring = PcmRing((SAMPLE_RATE * RING_SECONDS).toInt())
-            val endpointer = UtteranceEndpointer()
-            val frame = ShortArray(FRAME_SAMPLES)
-            val aecRefFrame = ShortArray(FRAME_SAMPLES)
-            val aecOutFrame = ShortArray(FRAME_SAMPLES)
-            val captureTs = AudioTimestamp()
-            var smoothedCaptureLatencyMs = 20
-            var totalCapturedFrames = 0L
-            // Pre-KWS 1-pole 120 Hz HPF state (strips phone-body speaker bass resonance during barge-in).
-            var hpfPrevIn = 0f
-            var hpfPrevOut = 0f
-            val hpfAlpha = 0.954f // fc ~= 120 Hz @ 16 kHz
-            // Smooth syllable-preserving AGC gain states (avoid 25 Hz per-frame gain pumping inside Zipformer mel features).
-            var bargeAgcGain = 1.0f
-            var standbyAgcGain = 1.0f
-            val frameMs = FRAME_SAMPLES * 1000L / SAMPLE_RATE
-            val vadWindow = FloatArray(SileroVadSupport.WINDOW_SIZE)
-            var vadWindowFill = 0
-            var speechProb = 0f
-
-            /** Neural speech decision for this frame, or null to use the energy endpointer. */
-            fun neuralVoicing(floats: FloatArray): Boolean? {
-                if (!neuralVadEnabled() || vadFailed) {
-                    if (vad != null) {
-                        runCatching { vad?.release() }
-                        vad = null
-                        Log.i(TAG, "Continuous capture: energy voice detection")
-                    }
-                    return null
-                }
-                val v = vad ?: SileroVadSupport.create(ctx)?.also {
-                    vad = it
-                    Log.i(TAG, "Continuous capture: neural (Silero) voice detection")
-                } ?: run {
-                    vadFailed = true
-                    return null
-                }
-                for (s in floats) {
-                    vadWindow[vadWindowFill++] = s
-                    if (vadWindowFill == vadWindow.size) {
-                        speechProb = runCatching { v.compute(vadWindow.copyOf()) }.getOrDefault(0f)
-                        vadWindowFill = 0
-                    }
-                }
-                return speechProb >= SileroVadSupport.SPEECH_THRESHOLD
+            val startedLine = "Continuous capture started (mode=$requestedMode, source=${opened.source}, " +
+                "unprocessedSupported=${supportsUnprocessedSource()}, softAec=${canceller?.backendName ?: "off"}, " +
+                "osPipe=${canUsePipedOsRecognizer()}, whisper=${isWhisperReady()}, inject=${injector != null})"
+            Log.i(TAG, startedLine)
+            VoiceSessionLog.i(TAG, startedLine)
+            loop = CaptureLoop(session, rec, opened, canceller, ns, injector)
+            injector = null // ownership moved into the loop
+            loop.run()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Continuous capture failed", t)
+            post(session) { it.onError("Continuous listening stopped: ${t.message}", recoverable = false) }
+        } finally {
+            if (activeRecord === record) {
+                activeRecord = null
+                activeSource = -1
             }
+            loop?.release()
+            injector?.close()
+            runCatching { record?.stop() }
+            runCatching { record?.release() }
+            Log.i(TAG, "Continuous capture stopped")
+        }
+    }
+    /**
+     * State and per-frame processing for one persistent capture session.
+     *
+     * Every hot-path step deliberately lives in its own small private method: the previous single mega-`runLoop`
+     * compiled to ~18k dex instructions, which trips ART's compiler instruction limit ("Method exceeds compiler
+     * instruction limit") and forced the real-time capture thread to run **interpreted** — missing audio deadlines
+     * in a noisy cabin. Keeping each method far below the limit lets ART JIT/AOT-compile every step.
+     */
+    private inner class CaptureLoop(
+        private val session: Long,
+        private val rec: AudioRecord,
+        private val opened: OpenedCapture,
+        private val aecCanceller: FullDuplexEchoCanceller?,
+        private var ns: NoiseSuppressor?,
+        private var injector: DebugWavInjector?
+    ) {
+        private val chosenSource = opened.source
+        private val openedInCommMode = opened.commMode
+        private val openedWithSoftAec = opened.softAec
+        private val postAecScale =
+            if (chosenSource == MediaRecorder.AudioSource.UNPROCESSED) UNPROCESSED_POST_AEC_GAIN else 1.0f
+        private val frameMs = FRAME_SAMPLES * 1000L / SAMPLE_RATE
 
-            fun feedEndpointer(rms: Float, floats: FloatArray): UtteranceEndpointer.Event {
-                val voiced = neuralVoicing(floats)
-                return if (voiced == null) endpointer.feed(rms, frameMs) else endpointer.feedVoicing(voiced, rms, frameMs)
-            }
+        private var injectMix = false
+        private var kwsStream: OnlineStream? = null
+        private var kwsStreamB: OnlineStream? = null
+        private var kwsStreamAAgeMs = 0L
+        private var kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
+        private var bargeKwsA: OnlineStream? = null
+        private var bargeKwsB: OnlineStream? = null
+        // Extra-sensitive barge streams used while the echo risk is low (TTS silent/ducked, no un-converged AEC3).
+        private var bargeKwsSensA: OnlineStream? = null
+        private var bargeKwsSensB: OnlineStream? = null
+        private var bargeKwsSensAAgeMs = 0L
+        private var bargeKwsSensBAgeMs = 0L
+        private var bargeKwsSensitive = false
+        private var bargeOww: OpenWakeWordStream? = null
+        private var bargeOwwPeak = 0f
+        private var bargeOwwPeakLabel = ""
+        private var bargeKwsAAgeMs = 0L
+        private var bargeKwsBAgeMs = 0L
+        private var bargeStt: BargeInPipedStt? = null
+        private var bargeTriggered = AtomicBoolean(false)
+        private var openMicBargeDetector: BargeInDetector? = null
+        private var bargeLevelPeak = 0f
+        private var bargeLevelSum = 0.0
+        private var bargeRawSum = 0.0
+        private var bargeLevelFrames = 0
+        private var bargeLevelWindowStart = 0L
+        private var bargeDuckLoggedUntilMs = 0L
+        private var bargeRecentSpeechPeak = 0f
+        private var bargeLastVoicePeakMs = 0L
+        private var vad: Vad? = null
+        private var vadFailed = false
+        // Adaptive spectral noise suppression: barge-in KWS feed, standby KWS feed, and the VAD/endpointer feed.
+        private val bargeNoise = KwsNoiseSuppressor()
+        private val standbyNoise = KwsNoiseSuppressor()
+        private val listenNoise = KwsNoiseSuppressor()
 
-            var seenModeToken = -1L
-            var listenReset = false
-            var state = State.OPEN_LISTEN
-            var loggedState = state
-            var wakeConfirmed = false
-            var wakeAtSample = -1L
-            var standbyOnsetSample = -1L
-            var standbySawSpeech = false
-            var standbyQuietMs = 0L
-            var followUpDeadline = 0L
-            /** True when CAPTURING started right as KWS spotted the wake word; waits for real post-wake speech before switching UI to "Hearing" or transcribing. */
-            var awaitingPostWakeSpeech = false
-            var postWakeSpeechMs = 0L
-            var lastSpeechAtMs = SystemClock.elapsedRealtime()
-            var utterance: UtteranceCapture? = null
-            /** Onset of speech that began while a previous utterance was being transcribed (else -1). */
-            var pendingOnsetSample = -1L
-            var transcribingId = -1L
-            var warnedBusyForId = -1L
-            var lastPostedSilenceProgress = -1f
-            val keepFollowUpOnDone = AtomicBoolean(false)
+        private val ring = PcmRing((SAMPLE_RATE * RING_SECONDS).toInt())
+        // Neural voice detection decides onsets, but an onset frame must also clear the adaptive noise floor so
+        // vent/road gusts cannot false-start an utterance in a moving car.
+        private val endpointer = UtteranceEndpointer(
+            neuralOnsetNoiseMultiplier = NEURAL_ONSET_NOISE_MULTIPLIER,
+            neuralOnsetMinRms = NEURAL_ONSET_MIN_RMS
+        )
+        private val frame = ShortArray(FRAME_SAMPLES)
+        private val aecRefFrame = ShortArray(FRAME_SAMPLES)
+        private val aecOutFrame = ShortArray(FRAME_SAMPLES)
+        private val captureTs = AudioTimestamp()
+        private var smoothedCaptureLatencyMs = 20
+        private var totalCapturedFrames = 0L
+        // Pre-KWS 1-pole 120 Hz HPF state (strips phone-body speaker bass resonance during barge-in).
+        private var hpfPrevIn = 0f
+        private var hpfPrevOut = 0f
+        // Smooth syllable-preserving AGC gain states (no 25 Hz per-frame gain pumping inside Zipformer mel features).
+        private var bargeAgcGain = 1.0f
+        private var standbyAgcGain = 1.0f
+        private val vadWindow = FloatArray(SileroVadSupport.WINDOW_SIZE)
+        private var vadWindowFill = 0
+        private var speechProb = 0f
 
-            fun emitSilenceProgress(progress: Float) {
-                val clamped = progress.coerceIn(0f, 1f)
-                // Quantize slightly to avoid redundant UI-thread posts when idle at 0f.
-                if (clamped == 0f && lastPostedSilenceProgress == 0f) return
-                if (kotlin.math.abs(clamped - lastPostedSilenceProgress) < 0.03f && clamped != 0f && clamped != 1f) return
-                lastPostedSilenceProgress = clamped
-                post(session) { it.onSilenceProgress(clamped) }
-            }
+        private var levelPeak = 0f
+        private var levelSum = 0.0
+        private var levelFrames = 0
+        private var levelWindowStart = SystemClock.elapsedRealtime()
+        private var silentSinceMs = -1L
+        // Voice-detection diagnostics for the 3 s mic-level line (persisted to voice_session_log.txt so a
+        // "stuck on Listening…" incident can be diagnosed after a drive without catching logcat live).
+        private var diagVadFrames = 0
+        private var diagSileroSpeechFrames = 0
+        private var diagGateBlockedFrames = 0
+        private var diagGateBlockedPeak = 0f
+        private var diagCleanRmsSum = 0.0
+        private var lastRawRms = 0f
+        private var utteranceStartedAtMs = 0L
 
-            fun ensureKws(): com.k2fsa.sherpa.onnx.OnlineStream? {
-                if (kwsStream == null) {
-                    kwsStream = SherpaWakeWordSpotter.createStream(ctx)
-                    kwsStreamAAgeMs = 0L
+        private var seenModeToken = -1L
+        private var listenReset = false
+        private var state = State.OPEN_LISTEN
+        private var loggedState = state
+        private var wakeConfirmed = false
+        private var wakeAtSample = -1L
+        private var standbyOnsetSample = -1L
+        private var standbySawSpeech = false
+        private var standbyQuietMs = 0L
+        private var followUpDeadline = 0L
+        /** True when CAPTURING started right as KWS spotted the wake word; waits for real post-wake speech before switching UI to "Hearing" or transcribing. */
+        private var awaitingPostWakeSpeech = false
+        private var postWakeSpeechMs = 0L
+        private var lastSpeechAtMs = SystemClock.elapsedRealtime()
+        private var utterance: UtteranceCapture? = null
+        /** Onset of speech that began while a previous utterance was being transcribed (else -1). */
+        private var pendingOnsetSample = -1L
+        private var transcribingId = -1L
+        private var warnedBusyForId = -1L
+        private var lastPostedSilenceProgress = -1f
+        private val keepFollowUpOnDone = AtomicBoolean(false)
+
+        /** Neural speech decision for this frame, or null to use the energy endpointer. */
+        private fun neuralVoicing(floats: FloatArray): Boolean? {
+            if (!neuralVadEnabled() || vadFailed) {
+                if (vad != null) {
+                    runCatching { vad?.release() }
+                    vad = null
+                    Log.i(TAG, "Continuous capture: energy voice detection")
                 }
-                if (kwsStreamB == null) {
-                    kwsStreamB = SherpaWakeWordSpotter.createStream(ctx)
-                    kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
-                }
-                return kwsStream
+                return null
             }
+            val v = vad ?: SileroVadSupport.create(ctx)?.also {
+                vad = it
+                Log.i(TAG, "Continuous capture: neural (Silero) voice detection")
+            } ?: run {
+                vadFailed = true
+                return null
+            }
+            for (s in floats) {
+                vadWindow[vadWindowFill++] = s
+                if (vadWindowFill == vadWindow.size) {
+                    speechProb = runCatching { v.compute(vadWindow.copyOf()) }.getOrDefault(0f)
+                    vadWindowFill = 0
+                }
+            }
+            return speechProb >= SileroVadSupport.SPEECH_THRESHOLD
+        }
 
-            fun resetKws() {
-                SherpaWakeWordSpotter.releaseStream(kwsStream)
-                SherpaWakeWordSpotter.releaseStream(kwsStreamB)
-                kwsStream = null
-                kwsStreamB = null
+        /**
+         * Feeds the utterance endpointer (Silero VAD + adaptive noise floor) from the noise-suppressed listening
+         * stream instead of raw cabin noise. Vent/road gusts are non-stationary, so on the raw signal Silero either
+         * false-starts an utterance on a gust or misses the user's onset behind it; the suppressor lifts the
+         * effective SNR by ~6-14 dB and leaves clean speech untouched. Called exactly once per frame so the
+         * streaming filter stays sample-continuous.
+         */
+        private fun feedEndpointer(floats: FloatArray): UtteranceEndpointer.Event {
+            val clean = listenNoise.process(floats)
+            val cleanRms = rmsOf(clean)
+            val voiced = neuralVoicing(clean)
+            diagVadFrames++
+            diagCleanRmsSum += cleanRms
+            if (voiced == true) diagSileroSpeechFrames++
+            // An onset Silero scored as speech but that the endpointer's noise gate refused: the exact
+            // "heard something, never opened an utterance" signature of a noisy cabin (walked into the 3 s line).
+            val gate = endpointer.neuralOnsetGateRms
+            if (voiced == true && gate > 0f && !endpointer.inUtterance && cleanRms < gate) {
+                diagGateBlockedFrames++
+                diagGateBlockedPeak = maxOf(diagGateBlockedPeak, cleanRms)
+            }
+            val ev = if (voiced == null) endpointer.feed(cleanRms, frameMs)
+            else endpointer.feedVoicing(voiced, cleanRms, frameMs)
+            if (ev == UtteranceEndpointer.Event.SPEECH_START) {
+                val vadInfo = if (voiced == null) "energy" else "neural(speech=$voiced)"
+                VoiceSessionLog.i(
+                    TAG,
+                    "speech onset: state=$state cleanRms=${"%.4f".format(cleanRms)} rawRms=${"%.4f".format(lastRawRms)} " +
+                        "floor=${"%.4f".format(endpointer.noiseFloor)} gate=${"%.4f".format(gate)} vad=$vadInfo " +
+                        "gateBlockedFrames=$diagGateBlockedFrames"
+                )
+            }
+            return ev
+        }
+
+        private fun rmsOf(samples: FloatArray): Float {
+            if (samples.isEmpty()) return 0f
+            var sum = 0.0
+            for (s in samples) sum += (s * s).toDouble()
+            return sqrt(sum / samples.size).toFloat()
+        }
+
+        private fun emitSilenceProgress(progress: Float) {
+            val clamped = progress.coerceIn(0f, 1f)
+            // Quantize slightly to avoid redundant UI-thread posts when idle at 0f.
+            if (clamped == 0f && lastPostedSilenceProgress == 0f) return
+            if (kotlin.math.abs(clamped - lastPostedSilenceProgress) < 0.03f && clamped != 0f && clamped != 1f) return
+            lastPostedSilenceProgress = clamped
+            post(session) { it.onSilenceProgress(clamped) }
+        }
+
+        private fun ensureKws(): OnlineStream? {
+            if (kwsStream == null) {
+                kwsStream = SherpaWakeWordSpotter.createStream(ctx)
                 kwsStreamAAgeMs = 0L
+            }
+            if (kwsStreamB == null) {
+                kwsStreamB = SherpaWakeWordSpotter.createStream(ctx)
                 kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
             }
+            return kwsStream
+        }
 
-            fun enterIdleState() {
-                endpointer.resetUtterance()
-                standbyOnsetSample = -1L
-                awaitingPostWakeSpeech = false
-                postWakeSpeechMs = 0L
-                when (requestedMode) {
-                    ContinuousListenMode.WAKE_WORD -> {
-                        state = State.STANDBY_WAKE
-                        wakeConfirmed = false
-                        standbySawSpeech = false
-                        standbyQuietMs = 0L
-                        SherpaWakeWordSpotter.resetStream(kwsStream)
-                        SherpaWakeWordSpotter.resetStream(kwsStreamB)
-                        kwsStreamAAgeMs = 0L
-                        kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
-                    }
-                    ContinuousListenMode.WAKE_CONFIRMED -> {
-                        state = State.FOLLOW_UP_WAIT
-                        wakeConfirmed = true
-                        followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
-                    }
-                    ContinuousListenMode.OPEN_MIC -> {
-                        state = State.OPEN_LISTEN
-                        wakeConfirmed = false
-                        lastSpeechAtMs = SystemClock.elapsedRealtime()
-                    }
+        private fun resetKws() {
+            SherpaWakeWordSpotter.releaseStream(kwsStream)
+            SherpaWakeWordSpotter.releaseStream(kwsStreamB)
+            kwsStream = null
+            kwsStreamB = null
+            kwsStreamAAgeMs = 0L
+            kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
+        }
+
+        private fun enterIdleState() {
+            endpointer.resetUtterance()
+            standbyOnsetSample = -1L
+            awaitingPostWakeSpeech = false
+            postWakeSpeechMs = 0L
+            when (requestedMode) {
+                ContinuousListenMode.WAKE_WORD -> {
+                    state = State.STANDBY_WAKE
+                    wakeConfirmed = false
+                    standbySawSpeech = false
+                    standbyQuietMs = 0L
+                    SherpaWakeWordSpotter.resetStream(kwsStream)
+                    SherpaWakeWordSpotter.resetStream(kwsStreamB)
+                    kwsStreamAAgeMs = 0L
+                    kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
                 }
-            }
-
-            fun beginUtterance(fromSample: Long, isWakeTail: Boolean = false) {
-                forceFinishRequested.set(false)
-                val cap = UtteranceCapture(session, wakeConfirmed, suppressPartials = isWakeTail)
-                cap.begin()
-                val pre = ring.readFrom(fromSample)
-                if (pre.isNotEmpty()) cap.feed(pre)
-                utterance = cap
-                state = State.CAPTURING
-                awaitingPostWakeSpeech = isWakeTail
-                postWakeSpeechMs = 0L
-                emitSilenceProgress(0f)
-                if (!isWakeTail) {
-                    post(session) { it.onSpeechStarted() }
-                }
-            }
-
-            fun finishUtterance(discard: Boolean) {
-                forceFinishRequested.set(false)
-                emitSilenceProgress(0f)
-                val wasWakeOnlyPause = awaitingPostWakeSpeech && postWakeSpeechMs < POST_WAKE_PROMPT_MIN_SPEECH_MS
-                awaitingPostWakeSpeech = false
-                postWakeSpeechMs = 0L
-                val cap = utterance ?: return
-                utterance = null
-                if (wasWakeOnlyPause) {
-                    // User said only the wake word ("Aegin") and paused to see Listening mode: skip transcribing
-                    // the lone wake word and wait patiently in FOLLOW_UP_WAIT for the actual prompt.
-                    cap.cancel()
-                    endpointer.resetUtterance()
+                ContinuousListenMode.WAKE_CONFIRMED -> {
                     state = State.FOLLOW_UP_WAIT
                     wakeConfirmed = true
                     followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
-                    return
                 }
-                if (discard) {
-                    cap.cancel()
-                    post(session) { it.onUtteranceDiscarded() }
-                    enterIdleState()
-                    return
-                }
-                state = State.TRANSCRIBING
-                transcribingId = cap.id
-                warnedBusyForId = -1L
-                keepFollowUpOnDone.set(false)
-                post(session) { it.onTranscribing() }
-                cap.finish { text ->
-                    // Called on main thread.
-                    if (sessionSeq.get() != session) return@finish
-                    if (text == null) {
-                        // Hard transcriber failure without fallback.
-                        listener?.onError("Speech transcription is unavailable.", recoverable = false)
-                        return@finish
-                    }
-                    val clean = stripNonSpeechTranscriptArtifacts(text)
-                    if (clean.isBlank() && !cap.wakeConfirmed) {
-                        listener?.onUtteranceDiscarded()
-                    } else {
-                        if (cap.wakeConfirmed && (clean.isBlank() || resolveWakeConfirmedPrompt(clean).isBlank())) {
-                            // Lone wake word or empty OS-STT no-match after confirmed wake: keep capture in FOLLOW_UP_WAIT
-                            // (Listening mode) instead of dropping back to STANDBY_WAKE.
-                            keepFollowUpOnDone.set(true)
-                        }
-                        listener?.onUtterance(clean, cap.wakeConfirmed)
-                    }
-                    transcriptionDoneId.set(cap.id)
+                ContinuousListenMode.OPEN_MIC -> {
+                    state = State.OPEN_LISTEN
+                    wakeConfirmed = false
+                    lastSpeechAtMs = SystemClock.elapsedRealtime()
                 }
             }
+        }
 
+        private fun beginUtterance(fromSample: Long, isWakeTail: Boolean = false) {
+            forceFinishRequested.set(false)
+            val cap = UtteranceCapture(session, wakeConfirmed, suppressPartials = isWakeTail)
+            cap.begin()
+            val pre = ring.readFrom(fromSample)
+            if (pre.isNotEmpty()) cap.feed(pre)
+            utterance = cap
+            utteranceStartedAtMs = SystemClock.elapsedRealtime()
+            state = State.CAPTURING
+            awaitingPostWakeSpeech = isWakeTail
+            postWakeSpeechMs = 0L
+            emitSilenceProgress(0f)
+            if (!isWakeTail) {
+                post(session) { it.onSpeechStarted() }
+            }
+        }
+
+        /**
+         * Ends the capture and either transcribes it or drops it. [reason] is purely diagnostic (logged to the
+         * persisted session log so a "garbage capture" incident can be traced to its cause afterwards).
+         */
+        private fun finishUtterance(discard: Boolean, reason: String) {
+            forceFinishRequested.set(false)
+            emitSilenceProgress(0f)
+            val wasWakeOnlyPause = awaitingPostWakeSpeech && postWakeSpeechMs < POST_WAKE_PROMPT_MIN_SPEECH_MS
+            awaitingPostWakeSpeech = false
+            postWakeSpeechMs = 0L
+            val cap = utterance ?: return
+            utterance = null
+            val durMs = (SystemClock.elapsedRealtime() - utteranceStartedAtMs).coerceAtLeast(0L)
+            VoiceSessionLog.i(
+                TAG,
+                "utterance capture ended: reason=$reason durMs=$durMs wakeConfirmed=$wakeConfirmed discard=$discard " +
+                    "wakeOnlyPause=$wasWakeOnlyPause samples=${cap.sampleCount} floor=${"%.4f".format(endpointer.noiseFloor)}"
+            )
+            if (wasWakeOnlyPause) {
+                // User said only the wake word ("Aegin") and paused to see Listening mode: skip transcribing
+                // the lone wake word and wait patiently in FOLLOW_UP_WAIT for the actual prompt.
+                cap.cancel()
+                endpointer.resetUtterance()
+                state = State.FOLLOW_UP_WAIT
+                wakeConfirmed = true
+                followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
+                return
+            }
+            if (discard) {
+                cap.cancel()
+                post(session) { it.onUtteranceDiscarded() }
+                enterIdleState()
+                return
+            }
+            state = State.TRANSCRIBING
+            transcribingId = cap.id
+            warnedBusyForId = -1L
+            keepFollowUpOnDone.set(false)
+            post(session) { it.onTranscribing() }
+            cap.finish { text ->
+                // Called on main thread.
+                if (sessionSeq.get() != session) return@finish
+                if (text == null) {
+                    // Hard transcriber failure without fallback.
+                    listener?.onError("Speech transcription is unavailable.", recoverable = false)
+                    return@finish
+                }
+                val clean = stripNonSpeechTranscriptArtifacts(text)
+                if (clean.isBlank() && !cap.wakeConfirmed) {
+                    listener?.onUtteranceDiscarded()
+                } else {
+                    if (cap.wakeConfirmed && (clean.isBlank() || resolveWakeConfirmedPrompt(clean).isBlank())) {
+                        // Lone wake word or empty OS-STT no-match after confirmed wake: keep capture in FOLLOW_UP_WAIT
+                        // (Listening mode) instead of dropping back to STANDBY_WAKE.
+                        keepFollowUpOnDone.set(true)
+                    }
+                    listener?.onUtterance(clean, cap.wakeConfirmed)
+                }
+                transcriptionDoneId.set(cap.id)
+            }
+        }
+
+        /** Reads frames until the session ends, dispatching each one to the small compiled steps below. */
+        @SuppressLint("MissingPermission")
+        fun run() {
             while (running.get() && sessionSeq.get() == session) {
                 val read = rec.read(frame, 0, frame.size)
                 if (read <= 0) {
@@ -595,658 +731,778 @@ internal class ContinuousVoiceCapture(
                     uiHandler.post { restartCapture() }
                     break
                 }
-
-                // Inline full-duplex WebRTC AEC3 with continuous 10 ms clock cadence & AudioTimestamp delay alignment.
-                // Run on EVERY frame (padding zero reference when speaker is silent) so AEC3's internal delay
-                // estimator & adaptive filter stay smoothly locked across utterances without timing slips.
-                var rawFrameRms = 0f
-                val activeCanceller = aecCanceller
-                if (activeCanceller != null) {
-                    var rawSq = 0.0
-                    for (i in 0 until read) {
-                        val v = frame[i] / 32768.0
-                        rawSq += v * v
-                    }
-                    rawFrameRms = sqrt(rawSq / read).toFloat()
-
-                    // Measure live capture pipeline delay via AudioRecord.getTimestamp (API 24+)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                        rec.getTimestamp(captureTs, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
-                    ) {
-                        val nowNs = System.nanoTime()
-                        val ageMs = ((nowNs - captureTs.nanoTime) / 1_000_000.0)
-                        val expectedPos = captureTs.framePosition + (ageMs * SAMPLE_RATE / 1000.0)
-                        val capLagMs = ((expectedPos - totalCapturedFrames) * 1000.0 / SAMPLE_RATE).toInt()
-                        if (capLagMs in 5..120) {
-                            smoothedCaptureLatencyMs = (smoothedCaptureLatencyMs * 3 + capLagMs) / 4
-                        }
-                    }
-
-                    // Keep EchoReference tightly aligned (~20 ms max) with our continuous 10 ms render clock
-                    // so crystal drift never introduces a >100 ms delay jump into WebRTC AEC3.
-                    if (EchoReference.bufferedSamples() > 1_600) {
-                        EchoReference.trimTo(320)
-                    }
-                    val refQueuedMs = (EchoReference.bufferedSamples() * 1000) / SAMPLE_RATE
-                    EchoReference.pop(aecRefFrame, read)
-                    // True remaining acoustic+HAL delay after subtracting what was already queued in EchoReference.
-                    // Built-in speaker: ~64-72 ms (clamped 50..85 ms). Bluetooth/car stereo: ~150-380 ms (clamped 40..420 ms).
-                    val minHint = if (bluetoothAudio()) 40 else 50
-                    val maxHint = if (bluetoothAudio()) 420 else 85
-                    val totalDelayMs = (EchoReference.estimatedRenderLatencyMs - refQueuedMs + smoothedCaptureLatencyMs)
-                        .coerceIn(minHint, maxHint)
-                    activeCanceller.processBlock(frame, aecRefFrame, aecOutFrame, read, totalDelayMs)
-                    if (EchoReference.isActive || activity == Activity.BARGE_IN) {
-                        aecOutFrame.copyInto(frame, 0, 0, read)
-                    }
-                }
-
-                // UNPROCESSED raw ADC is ~6-7x quieter than VOICE_RECOGNITION; apply soft-knee gain *after* AEC3
-                // so AEC3 gets pure linear audio (20 dB ERLE!) while KWS, open-mic barge-in, and STT get full-level speech
-                // without hard-clipping close-up loud speech.
-                val postAecScale = if (chosenSource == MediaRecorder.AudioSource.UNPROCESSED) UNPROCESSED_POST_AEC_GAIN else 1.0f
-                if (postAecScale > 1.01f) {
-                    for (i in 0 until read) {
-                        val x = (frame[i] / 32768f) * postAecScale
-                        val shaped = (x / (1f + 0.45f * kotlin.math.abs(x))).coerceIn(-0.95f, 0.95f)
-                        frame[i] = (shaped * 32767f).toInt().toShort()
-                    }
-                }
-                val scaledRawRms = rawFrameRms * postAecScale
-
-                if (seenModeToken != modeChangeToken) {
-                    seenModeToken = modeChangeToken
-                    utterance?.cancel()
-                    utterance = null
-                    // Never run OS NoiseSuppressor during KWS barge-in (squashes double-talk wake words).
-                    val suppressNsForBarge = activity == Activity.BARGE_IN && bargeIn?.requireWakeWord == true
-                    runCatching { ns?.enabled = !suppressNsForBarge }
-                    if (activity == Activity.BARGE_IN) {
-                        val cb = bargeIn
-                        bargeLevelPeak = 0f
-                        bargeLevelSum = 0.0
-                        bargeRawSum = 0.0
-                        bargeLevelFrames = 0
-                        bargeLevelWindowStart = SystemClock.elapsedRealtime()
-                        bargeDuckLoggedUntilMs = 0L
-                        bargeRecentSpeechPeak = 0f
-                        bargeLastVoicePeakMs = 0L
-                        EchoReference.clearDuck()
-                        hpfPrevIn = 0f
-                        hpfPrevOut = 0f
-                        bargeAgcGain = 1.0f
-                        if (cb?.requireWakeWord == true) {
-                            openMicBargeDetector = null
-                            bargeStt?.cancel()
-                            bargeStt = null
-                            bargeTriggered = AtomicBoolean(false)
-                            bargeKwsAAgeMs = 0L
-                            bargeKwsBAgeMs = -BARGE_KWS_STAGGER_MS
-                            bargeKwsSensitive = false
-                            bargeNoise.reset()
-                            bargeOwwPeak = 0f
-                            bargeOwwPeakLabel = ""
-                            if (bargeOww == null) bargeOww = AndroidOpenWakeWord.createBargeInStream(ctx)
-                            else bargeOww?.reset()
-                            // The cleaned Sherpa command keywords (Listen/Stop/Resume × Reveila/Aegin/Aegis) are the
-                            // authoritative barge-in trigger. openWakeWord is kept only for neural Duck-to-Listen,
-                            // because its fixed 5-class model cannot express Resume / Reveila / Aegin commands.
-                            activeBargeStt = null
-                            if (bargeKwsA == null) bargeKwsA = SherpaWakeWordSpotter.createStream(ctx, sensitive = true)
-                            else SherpaWakeWordSpotter.resetStream(bargeKwsA)
-                            if (bargeKwsB == null) bargeKwsB = SherpaWakeWordSpotter.createStream(ctx, sensitive = true)
-                            else SherpaWakeWordSpotter.resetStream(bargeKwsB)
-                            DebugWavInjector.openIfPresent(ctx, "voice_inject_bargein.wav")?.let {
-                                injector?.close()
-                                injector = it
-                                injectMix = true
-                            }
-                        } else {
-                            bargeStt?.cancel()
-                            bargeStt = null
-                            SherpaWakeWordSpotter.releaseStream(bargeKwsA)
-                            SherpaWakeWordSpotter.releaseStream(bargeKwsB)
-                            bargeKwsA = null
-                            bargeKwsB = null
-                            val hs = cb?.isHeadset == true
-                            openMicBargeDetector = BargeInDetector(
-                                isHeadsetMode = hs,
-                                startupGraceMs = if (hs) 180L else 400L,
-                                speechThreshold = if (hs) 0.032f else 0.038f,
-                                echoBaselineMultiplier = if (hs) 1.6f else 1.8f,
-                                echoBaselineMargin = if (hs) 0.015f else 0.020f,
-                                maxAdaptiveThreshold = if (hs) 0.14f else 0.14f,
-                                requiredSustainedSpeechMs = if (hs) 120L else 120L,
-                                allowedBriefDipMs = 160L
-                            )
-                        }
-                    } else {
-                        bargeStt?.cancel()
-                        bargeStt = null
-                        SherpaWakeWordSpotter.releaseStream(bargeKwsA)
-                        SherpaWakeWordSpotter.releaseStream(bargeKwsB)
-                        bargeKwsA = null
-                        bargeKwsB = null
-                        SherpaWakeWordSpotter.releaseStream(bargeKwsSensA)
-                        SherpaWakeWordSpotter.releaseStream(bargeKwsSensB)
-                        bargeKwsSensA = null
-                        bargeKwsSensB = null
-                        openMicBargeDetector = null
-                        standbyNoise.reset()
-                    }
-                    listenReset = activity == Activity.LISTEN
-                }
+                val rawFrameRms = runEchoCanceller(read)
+                applyUnprocessedGain(read)
+                if (seenModeToken != modeChangeToken) applyModeChange()
                 if (activity != Activity.LISTEN) {
                     // Stream stays open (keeping WebRTC AEC3 converged and the ring filled).
-                    val fl = FloatArray(read)
-                    var sq = 0.0
-                    for (i in 0 until read) {
-                        val v = frame[i] / 32768f
-                        fl[i] = v
-                        sq += (v * v).toDouble()
-                    }
-                    ring.write(fl)
-                    val cb = bargeIn
-                    if (activity == Activity.BARGE_IN && cb != null) {
-                        val rmsBarge = sqrt(sq / read).toFloat().coerceIn(0f, 1f)
-                        val lvl = (rmsBarge * 5f).coerceIn(0f, 1f)
-                        uiHandler.post { if (bargeIn === cb) cb.onRmsLevel(lvl) }
-                        val nowMs = SystemClock.elapsedRealtime()
-                        bargeLevelPeak = maxOf(bargeLevelPeak, rmsBarge)
-                        bargeLevelSum += rmsBarge
-                        bargeRawSum += rawFrameRms
-                        bargeLevelFrames++
-                        if (cb.requireWakeWord) {
-                            if (nowMs - bargeLevelWindowStart >= 3_000L && bargeLevelFrames > 0) {
-                                val refQueuedMs = (EchoReference.bufferedSamples() * 1000) / SAMPLE_RATE
-                                val minHint = if (bluetoothAudio()) 40 else 50
-                                val maxHint = if (bluetoothAudio()) 420 else 85
-                                val effHint = (EchoReference.estimatedRenderLatencyMs - refQueuedMs + smoothedCaptureLatencyMs).coerceIn(minHint, maxHint)
-                                val aecInfo = aecCanceller?.let {
-                                    " raw=${"%.4f".format(bargeRawSum / bargeLevelFrames)} ${it.metricsSummary()} hintDelay=${effHint}ms refBuf=${refQueuedMs}ms"
-                                } ?: ""
-                                val owwInfo = if (bargeOww != null) {
-                                    " owwMax=${"%.2f".format(bargeOwwPeak)}(${bargeOwwPeakLabel.ifEmpty { "-" }})"
-                                } else ""
-                                Log.d(
-                                    TAG,
-                                    "KWS barge-in mic level avg=${"%.4f".format(bargeLevelSum / bargeLevelFrames)} peak=${"%.4f".format(bargeLevelPeak)}$aecInfo$owwInfo tts=${cb.isTtsOutputActive()} kws=${if (bargeKwsSensitive) "sensitive" else "standard"}"
-                                )
-                                bargeLevelPeak = 0f
-                                bargeLevelSum = 0.0
-                                bargeRawSum = 0.0
-                                bargeLevelFrames = 0
-                                bargeOwwPeak = 0f
-                                bargeOwwPeakLabel = ""
-                                bargeLevelWindowStart = nowMs
-                            }
-
-                            // Pre-KWS conditioning: 120 Hz HPF removes phone-body speaker bass resonance.
-                            // Boost post-AEC audio ONLY when AEC3 is actively cancelling echo (raw > 1.8x clean)
-                            // or speaker is quiet, so we lift quiet double-talk speech without amplifying raw echo.
-                            val kwsFloats = FloatArray(read)
-                            var hpfSq = 0.0
-                            for (i in 0 until read) {
-                                val x = fl[i]
-                                val y = hpfAlpha * (hpfPrevOut + x - hpfPrevIn)
-                                hpfPrevIn = x
-                                hpfPrevOut = y
-                                kwsFloats[i] = y
-                                hpfSq += (y * y).toDouble()
-                            }
-                            val hpfRms = sqrt(hpfSq / read).toFloat()
-                            val isDuckedNow = EchoReference.isDucked
-                            val echoLockedNow = aecCanceller == null || aecCanceller.isEchoLocked()
-                            // Track recent voice-level peak (decays after 1.6 s) to distinguish real human speech
-                            // (>= 0.022 RMS) from whisper-quiet low-volume TTS leakage (< 0.020 RMS).
-                            if (rmsBarge >= 0.022f) {
-                                bargeRecentSpeechPeak = maxOf(bargeRecentSpeechPeak, rmsBarge)
-                                bargeLastVoicePeakMs = nowMs
-                            } else if (nowMs - bargeLastVoicePeakMs > 1_600L) {
-                                bargeRecentSpeechPeak = 0f
-                            }
-                            // Only boost real speech (>= 0.009 RMS) when AEC3 is locked or TTS is ducked —
-                            // never amplify quiet low-volume residual speaker echo (0.002-0.008 RMS) into KWS/STT!
-                            val maxAgcBoost = when {
-                                isDuckedNow -> 5.0f
-                                echoLockedNow -> 3.0f
-                                else -> 1.0f
-                            }
-                            val targetGain = if (maxAgcBoost > 1.0f && hpfRms in 0.009f..0.110f) {
-                                (0.12f / hpfRms).coerceIn(1.0f, maxAgcBoost)
-                            } else 1.0f
-                            // Smooth attack/slow release keeps gain steady across syllables so phonemes aren't chopped.
-                            val agcAlpha = if (targetGain < bargeAgcGain) 0.30f else 0.16f
-                            bargeAgcGain = bargeAgcGain * (1f - agcAlpha) + targetGain * agcAlpha
-                            if (bargeAgcGain > 1.03f) {
-                                for (i in 0 until read) {
-                                    val g = kwsFloats[i] * bargeAgcGain
-                                    kwsFloats[i] = (g / (1f + 0.28f * kotlin.math.abs(g))).coerceIn(-0.95f, 0.95f)
-                                }
-                            }
-
-                            // Adaptive spectral noise suppression for the KWS feed only: lifts the effective
-                            // command SNR by ~8-10 dB in a loud car cabin (road/wind/engine noise) and also
-                            // attenuates residual speaker echo. OWW and the piped OS STT keep the un-filtered
-                            // stream (both are already noise-robust).
-                            val kwsClean = bargeNoise.process(kwsFloats)
-
-                            val ttsPlayingNow = cb.isTtsOutputActive()
-
-                            // Feed parallel piped OS STT with the exact same AEC3-cleaned audio (Android 13+):
-                            // Google's large Conformer catches wake words reliably even on quiet double-talk,
-                            // running alongside openWakeWord and Sherpa KWS so whichever spots first interrupts.
-                            bargeStt?.write(kwsFloats)
-
-                            // Custom-trained offline openWakeWord ONNX detector: drives neural Duck-to-Listen only
-                            // (TTS volume stays 100% rock-steady during normal speech and dips -16 dB when a real
-                            // wake-word onset crosses 0.24). It is NOT a command trigger: its fixed 5-class model
-                            // cannot express the Resume / Reveila / Aegin commands.
-                            bargeOww?.let { oww ->
-                                oww.acceptSamples(kwsFloats, read)
-                                if (oww.lastMaxProb > bargeOwwPeak) {
-                                    bargeOwwPeak = oww.lastMaxProb
-                                    bargeOwwPeakLabel = oww.lastTopLabel
-                                }
-                                if (ttsPlayingNow && oww.lastMaxProb >= 0.24f && !cb.isSelfTrigger(oww.lastTopLabel)) {
-                                    EchoReference.requestDuck(1_200L)
-                                    if (nowMs >= bargeDuckLoggedUntilMs) {
-                                        bargeDuckLoggedUntilMs = nowMs + 1_500L
-                                        Log.i(
-                                            TAG,
-                                            "Neural Duck-to-Listen active (oww=${"%.2f".format(oww.lastMaxProb)} label=${oww.lastTopLabel})"
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Adaptive KWS sensitivity: when echo risk is low (TTS silent or ducked, or no
-                            // un-converged software AEC — the built-in loudspeaker relies on platform echo
-                            // suppression) switch to the extra-sensitive spotter (boost 3.2 / threshold 0.11)
-                            // so commands still land over speaker playback and in a loud cabin. While AEC3 is
-                            // still converging keep the echo-safe conservative spotter (2.5 / 0.18).
-                            val echoConverging = aecCanceller != null && !aecCanceller.isEchoLocked()
-                            val wantKwsSensitive = !ttsPlayingNow || isDuckedNow || !echoConverging
-                            if (wantKwsSensitive != bargeKwsSensitive) {
-                                bargeKwsSensitive = wantKwsSensitive
-                                if (bargeKwsSensitive) {
-                                    if (bargeKwsSensA == null) bargeKwsSensA = SherpaWakeWordSpotter.createSensitiveBargeStream(ctx)
-                                    else SherpaWakeWordSpotter.resetStream(bargeKwsSensA)
-                                    if (bargeKwsSensB == null) bargeKwsSensB = SherpaWakeWordSpotter.createSensitiveBargeStream(ctx)
-                                    else SherpaWakeWordSpotter.resetStream(bargeKwsSensB)
-                                    bargeKwsSensAAgeMs = 0L
-                                    bargeKwsSensBAgeMs = -BARGE_KWS_STAGGER_MS
-                                    Log.i(TAG, "KWS barge-in sensitivity -> sensitive (tts=$ttsPlayingNow ducked=$isDuckedNow echoConverging=$echoConverging)")
-                                } else {
-                                    SherpaWakeWordSpotter.resetStream(bargeKwsA)
-                                    SherpaWakeWordSpotter.resetStream(bargeKwsB)
-                                    bargeKwsAAgeMs = 0L
-                                    bargeKwsBAgeMs = -BARGE_KWS_STAGGER_MS
-                                    Log.i(TAG, "KWS barge-in sensitivity -> standard (AEC3 converging)")
-                                }
-                            }
-                            val activeKwsA = if (bargeKwsSensitive) bargeKwsSensA else bargeKwsA
-                            val activeKwsB = if (bargeKwsSensitive) bargeKwsSensB else bargeKwsB
-
-                            // Dual staggered overlapping KWS streams eliminate long-TTS beam drift without boundary drops.
-                            val spottedA: String?
-                            val spottedB: String?
-                            if (bargeKwsSensitive) {
-                                bargeKwsSensAAgeMs += frameMs
-                                if (bargeKwsSensAAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
-                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
-                                    bargeKwsSensAAgeMs = 0L
-                                }
-                                spottedA = activeKwsA?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
-                                bargeKwsSensBAgeMs += frameMs
-                                spottedB = if (bargeKwsSensBAgeMs >= 0L) {
-                                    if (bargeKwsSensBAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
-                                        SherpaWakeWordSpotter.resetStream(activeKwsB)
-                                        bargeKwsSensBAgeMs = 0L
-                                    }
-                                    activeKwsB?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
-                                } else null
-                            } else {
-                                bargeKwsAAgeMs += frameMs
-                                if (bargeKwsAAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
-                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
-                                    bargeKwsAAgeMs = 0L
-                                }
-                                spottedA = activeKwsA?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
-                                bargeKwsBAgeMs += frameMs
-                                spottedB = if (bargeKwsBAgeMs >= 0L) {
-                                    if (bargeKwsBAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
-                                        SherpaWakeWordSpotter.resetStream(activeKwsB)
-                                        bargeKwsBAgeMs = 0L
-                                    }
-                                    activeKwsB?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
-                                } else null
-                            }
-
-                            val spotted = spottedA ?: spottedB
-                            if (spotted != null) {
-                                val lowVolumeEchoOnly = ttsPlayingNow && !isDuckedNow && bargeRecentSpeechPeak < 0.022f
-                                if (cb.isSelfTrigger(spotted)) {
-                                    Log.i(TAG, "KWS match '$spotted' suppressed (Aegis's own name being spoken)")
-                                } else if (lowVolumeEchoOnly) {
-                                    Log.i(TAG, "KWS match '$spotted' suppressed (low-volume TTS echo peak=${"%.3f".format(bargeRecentSpeechPeak)})")
-                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
-                                    SherpaWakeWordSpotter.resetStream(activeKwsB)
-                                } else if (bargeTriggered.compareAndSet(false, true)) {
-                                    Log.i(TAG, "KWS barge-in triggered on persistent stream: keyword=$spotted (${aecCanceller?.metricsSummary() ?: "hw-dsp"}, kws=${if (bargeKwsSensitive) "sensitive" else "standard"})")
-                                    bargeOww?.reset()
-                                    SherpaWakeWordSpotter.resetStream(activeKwsA)
-                                    SherpaWakeWordSpotter.resetStream(activeKwsB)
-                                    val sttToClose = bargeStt ?: activeBargeStt
-                                    bargeStt = null
-                                    activeBargeStt = null
-                                    // Rewind only 250ms (the wake word just finished); avoids dragging pre-wake TTS audio into STT.
-                                    pendingWakeFromSample = ring.totalSamples - msToSamples(250L)
-                                    activity = Activity.IDLE
-                                    bargeIn = null
-                                    uiHandler.post {
-                                        // Tear down barge-in SpeechRecognizer synchronously BEFORE UtteranceCapture starts one.
-                                        sttToClose?.cancelSyncOnMain()
-                                        cb.onDetected(spotted)
-                                    }
-                                }
-                            }
-                        } else {
-                            val detector = openMicBargeDetector
-                            if (detector != null) {
-                                val ttsPlaying = cb.isTtsOutputActive()
-                                val aecLocked = cb.isHeadset || aecCanceller == null || aecCanceller.isEchoLocked()
-                                if (nowMs - bargeLevelWindowStart >= 3_000L && bargeLevelFrames > 0) {
-                                    val aecStr = aecCanceller?.let { " raw=${"%.4f".format(bargeRawSum / bargeLevelFrames)} ${it.metricsSummary()} locked=$aecLocked" } ?: ""
-                                    Log.d(
-                                        TAG,
-                                        "Open-mic barge-in mic level avg=${"%.4f".format(bargeLevelSum / bargeLevelFrames)} peak=${"%.4f".format(bargeLevelPeak)} echoPeak=${"%.4f".format(detector.currentEchoPeak)} thr=${"%.4f".format(detector.lastEffectiveThreshold)} tts=$ttsPlaying$aecStr"
-                                    )
-                                    bargeLevelPeak = 0f
-                                    bargeLevelSum = 0.0
-                                    bargeRawSum = 0.0
-                                    bargeLevelFrames = 0
-                                    bargeLevelWindowStart = nowMs
-                                }
-                                // On loudspeaker while AEC3 is still locking delay (erle < 3 dB), skip feeding the
-                                // detector so un-cancelled echo neither false-triggers nor poisons echoPeak; allow
-                                // close-up loud speech to still break through immediately.
-                                val shoutOverride = !aecLocked && ttsPlaying &&
-                                    rmsBarge >= 0.35f && rmsBarge > scaledRawRms * 1.15f
-                                val fired = when {
-                                    shoutOverride -> true
-                                    aecLocked || !ttsPlaying -> detector.feed(rmsBarge, frameMs, isTtsOutputActive = ttsPlaying)
-                                    else -> false
-                                }
-                                if (fired) {
-                                    Log.i(
-                                        TAG,
-                                        "Open-mic barge-in triggered on persistent stream: rms=${"%.3f".format(rmsBarge)} raw=${"%.3f".format(rawFrameRms)} threshold=${"%.3f".format(detector.lastEffectiveThreshold)} echoPeak=${"%.3f".format(detector.currentEchoPeak)} headset=${cb.isHeadset} ttsPlaying=$ttsPlaying aecLocked=$aecLocked"
-                                    )
-                                    pendingWakeFromSample = ring.totalSamples - msToSamples(1_000L)
-                                    activity = Activity.IDLE
-                                    bargeIn = null
-                                    openMicBargeDetector = null
-                                    uiHandler.post { cb.onDetected("") }
-                                }
-                            }
-                        }
-                    }
+                    processNonListenFrame(read, rawFrameRms)
                     continue
                 }
-                if (listenReset) {
-                    listenReset = false
-                    if (requestedMode != ContinuousListenMode.OPEN_MIC) ensureKws() else resetKws()
-                    val carriedOnset = if (endpointer.inUtterance) pendingOnsetSample else -1L
-                    enterIdleState()
-                    if (requestedMode == ContinuousListenMode.WAKE_CONFIRMED && carriedOnset >= 0) {
-                        // The request started while the wake-word-only utterance was being transcribed: keep it.
-                        endpointer.forceStart()
-                        beginUtterance(carriedOnset - msToSamples(OPEN_MIC_PRE_ROLL_MS))
-                    }
-                    pendingOnsetSample = -1L
-                    val wakeFrom = pendingWakeFromSample
-                    pendingWakeFromSample = -1L
-                    // NOTE: the separate barge-in monitor stream deliberately hands NO audio to this fresh
-                    // WAKE_CONFIRMED capture. KWS only matches complete command phrases ("<Brand> Listen"), so the
-                    // monitor fires at the END of the command: any hand-off pre-roll is the command itself (plus
-                    // preceding TTS echo), which the piped OS STT then transcribed as the user's prompt
-                    // (e.g. "Reveila Listen" → "Kayla Lisa"). enterIdleState() above already parked the stream in
-                    // FOLLOW_UP_WAIT; the real request is captured from the live ring with its onset pre-roll.
-                    if (wakeFrom >= 0 && (requestedMode == ContinuousListenMode.WAKE_CONFIRMED || requestedMode == ContinuousListenMode.OPEN_MIC)) {
-                        // Barge-in on this same stream: capture from just before the interrupting speech (already buffered).
-                        // In WAKE_CONFIRMED mode use wake-tail so a lone "<Brand> Listen" barge-in transitions cleanly into
-                        // green FOLLOW_UP_WAIT instead of transcribing/sending residual wake-word or TTS tail audio.
-                        endpointer.forceStart()
-                        beginUtterance(wakeFrom, isWakeTail = requestedMode == ContinuousListenMode.WAKE_CONFIRMED)
-                    }
-                }
+                if (listenReset) resetListenState()
+                processListenFrame(read)
+            }
+        }
 
-                val floats = FloatArray(read)
-                var sumSq = 0.0
+        /**
+         * Inline full-duplex WebRTC AEC3 with continuous 10 ms clock cadence & AudioTimestamp delay alignment.
+         * Run on EVERY frame (padding zero reference when speaker is silent) so AEC3's internal delay estimator
+         * and adaptive filter stay smoothly locked across utterances without timing slips.
+         * Returns the raw (pre-AEC) frame RMS, or 0f when no canceller is active.
+         */
+        private fun runEchoCanceller(read: Int): Float {
+            val canceller = aecCanceller ?: return 0f
+            var rawSq = 0.0
+            for (i in 0 until read) {
+                val v = frame[i] / 32768.0
+                rawSq += v * v
+            }
+            val rawFrameRms = sqrt(rawSq / read).toFloat()
+            measureCaptureLatency()
+            // Keep EchoReference tightly aligned (~20 ms max) with our continuous 10 ms render clock so crystal
+            // drift never introduces a >100 ms delay jump into WebRTC AEC3.
+            if (EchoReference.bufferedSamples() > 1_600) {
+                EchoReference.trimTo(320)
+            }
+            val refQueuedMs = (EchoReference.bufferedSamples() * 1000) / SAMPLE_RATE
+            EchoReference.pop(aecRefFrame, read)
+            canceller.processBlock(frame, aecRefFrame, aecOutFrame, read, echoDelayHintMs(refQueuedMs))
+            if (EchoReference.isActive || activity == Activity.BARGE_IN) {
+                aecOutFrame.copyInto(frame, 0, 0, read)
+            }
+            return rawFrameRms
+        }
+
+        /** Measures the live capture pipeline delay via AudioRecord.getTimestamp (API 24+). */
+        private fun measureCaptureLatency() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+            if (rec.getTimestamp(captureTs, AudioTimestamp.TIMEBASE_MONOTONIC) != AudioRecord.SUCCESS) return
+            val nowNs = System.nanoTime()
+            val ageMs = ((nowNs - captureTs.nanoTime) / 1_000_000.0)
+            val expectedPos = captureTs.framePosition + (ageMs * SAMPLE_RATE / 1000.0)
+            val capLagMs = ((expectedPos - totalCapturedFrames) * 1000.0 / SAMPLE_RATE).toInt()
+            if (capLagMs in 5..120) {
+                smoothedCaptureLatencyMs = (smoothedCaptureLatencyMs * 3 + capLagMs) / 4
+            }
+        }
+
+        /**
+         * True remaining acoustic+HAL delay after subtracting what was already queued in EchoReference.
+         * Built-in speaker: ~64-72 ms (clamped 50..85 ms). Bluetooth/car stereo: ~150-380 ms (clamped 40..420 ms).
+         */
+        private fun echoDelayHintMs(refQueuedMs: Int): Int {
+            val minHint = if (bluetoothAudio()) 40 else 50
+            val maxHint = if (bluetoothAudio()) 420 else 85
+            return (EchoReference.estimatedRenderLatencyMs - refQueuedMs + smoothedCaptureLatencyMs)
+                .coerceIn(minHint, maxHint)
+        }
+
+        /**
+         * UNPROCESSED raw ADC is ~6-7x quieter than VOICE_RECOGNITION; apply soft-knee gain *after* AEC3 so AEC3
+         * gets pure linear audio (20 dB ERLE!) while KWS, open-mic barge-in, and STT get full-level speech
+         * without hard-clipping close-up loud speech.
+         */
+        private fun applyUnprocessedGain(read: Int) {
+            if (postAecScale <= 1.01f) return
+            for (i in 0 until read) {
+                val x = (frame[i] / 32768f) * postAecScale
+                val shaped = (x / (1f + 0.45f * kotlin.math.abs(x))).coerceIn(-0.95f, 0.95f)
+                frame[i] = (shaped * 32767f).toInt().toShort()
+            }
+        }
+
+        /** Handles Activity switches (listen / idle / barge-in) of the persistent stream. */
+        private fun applyModeChange() {
+            seenModeToken = modeChangeToken
+            val droppedCapture = utterance
+            utterance?.cancel()
+            utterance = null
+            if (droppedCapture != null) {
+                // A live capture was cut short by the mode switch: tell the controller so its UI can never be
+                // left showing "Speaking…" / capturing speech while no capture is actually running.
+                VoiceSessionLog.i(TAG, "capture dropped by mode change (activity=$activity, state=$state)")
+                post(session) { it.onUtteranceDiscarded() }
+            }
+            // Never run OS NoiseSuppressor during KWS barge-in (squashes double-talk wake words).
+            val suppressNsForBarge = activity == Activity.BARGE_IN && bargeIn?.requireWakeWord == true
+            runCatching { ns?.enabled = !suppressNsForBarge }
+            if (activity == Activity.BARGE_IN) startBargeInProcessing(bargeIn) else stopBargeInProcessing()
+            listenReset = activity == Activity.LISTEN
+        }
+
+        private fun startBargeInProcessing(cb: BargeInCallbacks?) {
+            bargeLevelPeak = 0f
+            bargeLevelSum = 0.0
+            bargeRawSum = 0.0
+            bargeLevelFrames = 0
+            bargeLevelWindowStart = SystemClock.elapsedRealtime()
+            bargeDuckLoggedUntilMs = 0L
+            bargeRecentSpeechPeak = 0f
+            bargeLastVoicePeakMs = 0L
+            EchoReference.clearDuck()
+            hpfPrevIn = 0f
+            hpfPrevOut = 0f
+            bargeAgcGain = 1.0f
+            if (cb?.requireWakeWord == true) armBargeWakeWordKws() else armOpenMicBarge(cb)
+        }
+
+        private fun armBargeWakeWordKws() {
+            openMicBargeDetector = null
+            bargeStt?.cancel()
+            bargeStt = null
+            bargeTriggered = AtomicBoolean(false)
+            bargeKwsAAgeMs = 0L
+            bargeKwsBAgeMs = -BARGE_KWS_STAGGER_MS
+            bargeKwsSensitive = false
+            bargeNoise.reset()
+            bargeOwwPeak = 0f
+            bargeOwwPeakLabel = ""
+            if (bargeOww == null) bargeOww = AndroidOpenWakeWord.createBargeInStream(ctx)
+            else bargeOww?.reset()
+            // The cleaned Sherpa command keywords (Listen/Stop/Resume × Reveila/Aegin/Aegis) are the
+            // authoritative barge-in trigger. openWakeWord is kept only for neural Duck-to-Listen,
+            // because its fixed 5-class model cannot express Resume / Reveila / Aegin commands.
+            activeBargeStt = null
+            if (bargeKwsA == null) bargeKwsA = SherpaWakeWordSpotter.createStream(ctx, sensitive = true)
+            else SherpaWakeWordSpotter.resetStream(bargeKwsA)
+            if (bargeKwsB == null) bargeKwsB = SherpaWakeWordSpotter.createStream(ctx, sensitive = true)
+            else SherpaWakeWordSpotter.resetStream(bargeKwsB)
+            DebugWavInjector.openIfPresent(ctx, "voice_inject_bargein.wav")?.let {
+                injector?.close()
+                injector = it
+                injectMix = true
+            }
+        }
+
+        private fun armOpenMicBarge(cb: BargeInCallbacks?) {
+            bargeStt?.cancel()
+            bargeStt = null
+            SherpaWakeWordSpotter.releaseStream(bargeKwsA)
+            SherpaWakeWordSpotter.releaseStream(bargeKwsB)
+            bargeKwsA = null
+            bargeKwsB = null
+            val hs = cb?.isHeadset == true
+            openMicBargeDetector = BargeInDetector(
+                isHeadsetMode = hs,
+                startupGraceMs = if (hs) 180L else 400L,
+                speechThreshold = if (hs) 0.032f else 0.038f,
+                echoBaselineMultiplier = if (hs) 1.6f else 1.8f,
+                echoBaselineMargin = if (hs) 0.015f else 0.020f,
+                maxAdaptiveThreshold = if (hs) 0.14f else 0.14f,
+                requiredSustainedSpeechMs = if (hs) 120L else 120L,
+                allowedBriefDipMs = 160L
+            )
+        }
+
+        private fun stopBargeInProcessing() {
+            bargeStt?.cancel()
+            bargeStt = null
+            SherpaWakeWordSpotter.releaseStream(bargeKwsA)
+            SherpaWakeWordSpotter.releaseStream(bargeKwsB)
+            bargeKwsA = null
+            bargeKwsB = null
+            SherpaWakeWordSpotter.releaseStream(bargeKwsSensA)
+            SherpaWakeWordSpotter.releaseStream(bargeKwsSensB)
+            bargeKwsSensA = null
+            bargeKwsSensB = null
+            openMicBargeDetector = null
+            standbyNoise.reset()
+        }
+
+        /** Feeds the ring and barge-in detection while Aegin thinks/speaks (activity != LISTEN). */
+        private fun processNonListenFrame(read: Int, rawFrameRms: Float) {
+            val fl = FloatArray(read)
+            var sq = 0.0
+            for (i in 0 until read) {
+                val v = frame[i] / 32768f
+                fl[i] = v
+                sq += (v * v).toDouble()
+            }
+            ring.write(fl)
+            val cb = bargeIn
+            if (activity != Activity.BARGE_IN || cb == null) return
+            val rmsBarge = sqrt(sq / read).toFloat().coerceIn(0f, 1f)
+            uiHandler.post { if (bargeIn === cb) cb.onRmsLevel((rmsBarge * 5f).coerceIn(0f, 1f)) }
+            val nowMs = SystemClock.elapsedRealtime()
+            bargeLevelPeak = maxOf(bargeLevelPeak, rmsBarge)
+            bargeLevelSum += rmsBarge
+            bargeRawSum += rawFrameRms
+            bargeLevelFrames++
+            if (cb.requireWakeWord) processBargeWakeWordFrame(read, fl, rmsBarge, nowMs, cb)
+            else processOpenMicBargeFrame(rmsBarge, rawFrameRms, rawFrameRms * postAecScale, nowMs, cb)
+        }
+
+        /** Wake-word barge-in on the persistent stream: conditioning → noise suppression → OWW → dual KWS. */
+        private fun processBargeWakeWordFrame(
+            read: Int,
+            fl: FloatArray,
+            rmsBarge: Float,
+            nowMs: Long,
+            cb: BargeInCallbacks
+        ) {
+            logBargeLevelWindow(nowMs, cb)
+            val isDuckedNow = EchoReference.isDucked
+            val kwsFloats = conditionBargeKwsAudio(read, fl, rmsBarge, nowMs)
+            // Adaptive spectral noise suppression for the KWS feed only: lifts the effective command SNR by
+            // ~8-10 dB in a loud car cabin (road/wind/engine noise) and also attenuates residual speaker echo.
+            // OWW and the piped OS STT keep the un-filtered stream (both are already noise-robust).
+            val kwsClean = bargeNoise.process(kwsFloats)
+            val ttsPlayingNow = cb.isTtsOutputActive()
+            // Feed parallel piped OS STT with the exact same AEC3-cleaned audio (Android 13+): Google's large
+            // Conformer catches wake words reliably even on quiet double-talk, running alongside openWakeWord and
+            // Sherpa KWS so whichever spots first interrupts.
+            bargeStt?.write(kwsFloats)
+            feedBargeOww(kwsFloats, read, ttsPlayingNow, nowMs, cb)
+            val echoConverging = aecCanceller?.isEchoLocked() == false
+            updateBargeKwsSensitivity(ttsPlayingNow, isDuckedNow, echoConverging)
+            val spotted = feedBargeKwsStreams(kwsClean)
+            if (spotted != null) handleBargeKwsMatch(spotted, ttsPlayingNow, isDuckedNow, cb)
+        }
+
+        /** Logs the barge-in mic/AEC/OWW level summary every 3 s. */
+        private fun logBargeLevelWindow(nowMs: Long, cb: BargeInCallbacks) {
+            if (nowMs - bargeLevelWindowStart < 3_000L || bargeLevelFrames <= 0) return
+            val refQueuedMs = (EchoReference.bufferedSamples() * 1000) / SAMPLE_RATE
+            val effHint = echoDelayHintMs(refQueuedMs)
+            val aecInfo = aecCanceller?.let {
+                " raw=${"%.4f".format(bargeRawSum / bargeLevelFrames)} ${it.metricsSummary()} hintDelay=${effHint}ms refBuf=${refQueuedMs}ms"
+            } ?: ""
+            val owwInfo = if (bargeOww != null) {
+                " owwMax=${"%.2f".format(bargeOwwPeak)}(${bargeOwwPeakLabel.ifEmpty { "-" }})"
+            } else ""
+            Log.d(
+                TAG,
+                "KWS barge-in mic level avg=${"%.4f".format(bargeLevelSum / bargeLevelFrames)} peak=${"%.4f".format(bargeLevelPeak)}$aecInfo$owwInfo tts=${cb.isTtsOutputActive()} kws=${if (bargeKwsSensitive) "sensitive" else "standard"}"
+            )
+            bargeLevelPeak = 0f
+            bargeLevelSum = 0.0
+            bargeRawSum = 0.0
+            bargeLevelFrames = 0
+            bargeOwwPeak = 0f
+            bargeOwwPeakLabel = ""
+            bargeLevelWindowStart = nowMs
+        }
+
+        /**
+         * Pre-KWS conditioning: a 120 Hz HPF removes phone-body speaker bass resonance, then a smooth AGC lifts
+         * quiet double-talk speech. Boost is applied ONLY when AEC3 is actively cancelling echo (raw > 1.8x clean)
+         * or the speaker is quiet, so quiet double-talk speech is lifted without amplifying raw echo.
+         */
+        private fun conditionBargeKwsAudio(read: Int, fl: FloatArray, rmsBarge: Float, nowMs: Long): FloatArray {
+            val hpfAlpha = 0.954f // fc ~= 120 Hz @ 16 kHz
+            val kwsFloats = FloatArray(read)
+            var hpfSq = 0.0
+            for (i in 0 until read) {
+                val x = fl[i]
+                val y = hpfAlpha * (hpfPrevOut + x - hpfPrevIn)
+                hpfPrevIn = x
+                hpfPrevOut = y
+                kwsFloats[i] = y
+                hpfSq += (y * y).toDouble()
+            }
+            val hpfRms = sqrt(hpfSq / read).toFloat()
+            val isDuckedNow = EchoReference.isDucked
+            val echoLockedNow = aecCanceller?.isEchoLocked() ?: true
+            // Track recent voice-level peak (decays after 1.6 s) to distinguish real human speech
+            // (>= 0.022 RMS) from whisper-quiet low-volume TTS leakage (< 0.020 RMS).
+            if (rmsBarge >= 0.022f) {
+                bargeRecentSpeechPeak = maxOf(bargeRecentSpeechPeak, rmsBarge)
+                bargeLastVoicePeakMs = nowMs
+            } else if (nowMs - bargeLastVoicePeakMs > 1_600L) {
+                bargeRecentSpeechPeak = 0f
+            }
+            // Only boost real speech (>= 0.009 RMS) when AEC3 is locked or TTS is ducked —
+            // never amplify quiet low-volume residual speaker echo (0.002-0.008 RMS) into KWS/STT!
+            val maxAgcBoost = when {
+                isDuckedNow -> 5.0f
+                echoLockedNow -> 3.0f
+                else -> 1.0f
+            }
+            val targetGain = if (maxAgcBoost > 1.0f && hpfRms in 0.009f..0.110f) {
+                (0.12f / hpfRms).coerceIn(1.0f, maxAgcBoost)
+            } else 1.0f
+            // Smooth attack/slow release keeps gain steady across syllables so phonemes aren't chopped.
+            val agcAlpha = if (targetGain < bargeAgcGain) 0.30f else 0.16f
+            bargeAgcGain = bargeAgcGain * (1f - agcAlpha) + targetGain * agcAlpha
+            if (bargeAgcGain > 1.03f) {
                 for (i in 0 until read) {
-                    val v = frame[i] / 32768f
-                    floats[i] = v
-                    sumSq += (v * v).toDouble()
+                    val g = kwsFloats[i] * bargeAgcGain
+                    kwsFloats[i] = (g / (1f + 0.28f * kotlin.math.abs(g))).coerceIn(-0.95f, 0.95f)
                 }
-                val rms = sqrt(sumSq / read).toFloat()
-                val nowMs = SystemClock.elapsedRealtime()
-                levelPeak = maxOf(levelPeak, rms)
-                levelSum += rms
-                levelFrames++
-                if (nowMs - levelWindowStart >= 3_000L) {
-                    val levelLine = "Continuous mic level avg=${"%.4f".format(levelSum / levelFrames)} peak=${"%.4f".format(levelPeak)} state=$state"
-                    Log.d(TAG, levelLine)
-                    VoiceSessionLog.i(TAG, "$levelLine source=$chosenSource")
-                    levelPeak = 0f
-                    levelSum = 0.0
-                    levelFrames = 0
-                    levelWindowStart = nowMs
+            }
+            return kwsFloats
+        }
+
+        /**
+         * Custom-trained offline openWakeWord ONNX detector: drives neural Duck-to-Listen only (TTS volume stays
+         * 100% rock-steady during normal speech and dips -16 dB when a real wake-word onset crosses 0.24). It is
+         * NOT a command trigger: its fixed 5-class model cannot express the Resume / Reveila / Aegin commands.
+         */
+        private fun feedBargeOww(
+            kwsFloats: FloatArray,
+            read: Int,
+            ttsPlayingNow: Boolean,
+            nowMs: Long,
+            cb: BargeInCallbacks
+        ) {
+            val oww = bargeOww ?: return
+            oww.acceptSamples(kwsFloats, read)
+            if (oww.lastMaxProb > bargeOwwPeak) {
+                bargeOwwPeak = oww.lastMaxProb
+                bargeOwwPeakLabel = oww.lastTopLabel
+            }
+            if (ttsPlayingNow && oww.lastMaxProb >= 0.24f && !cb.isSelfTrigger(oww.lastTopLabel)) {
+                EchoReference.requestDuck(1_200L)
+                if (nowMs >= bargeDuckLoggedUntilMs) {
+                    bargeDuckLoggedUntilMs = nowMs + 1_500L
+                    Log.i(
+                        TAG,
+                        "Neural Duck-to-Listen active (oww=${"%.2f".format(oww.lastMaxProb)} label=${oww.lastTopLabel})"
+                    )
                 }
-                // Digital silence (exact zeros) means this capture is muted by the OS (e.g. call-mode policy);
-                // near-silence (< -66 dBFS) means the source opened but is delivering no usable signal (e.g. a
-                // Bluetooth/car route that doesn't feed UNPROCESSED). Both request an audio recovery with a
-                // fallback source so listening can never hang silently forever.
-                val digitalSilence = injector == null && sumSq == 0.0
-                val nearSilence = injector == null && rms < 0.00025f
-                if (digitalSilence || nearSilence) {
-                    if (silentSinceMs < 0) silentSinceMs = nowMs
-                    val silentLimit = if (digitalSilence) 4_000L else 5_000L
-                    if (nowMs - silentSinceMs >= silentLimit) {
-                        val silentFor = nowMs - silentSinceMs
-                        val diag = "capture mic silent for ${silentFor} ms (source=$chosenSource, digital=$digitalSilence, rms=${"%.5f".format(rms)}) -> requesting audio recovery with fallback source"
-                        Log.w(TAG, diag)
-                        VoiceSessionLog.w(TAG, diag)
-                        silentSinceMs = -1L
-                        onSilentMic()
+            }
+        }
+
+        /**
+         * Adaptive KWS sensitivity: when echo risk is low (TTS silent or ducked, or no un-converged software AEC —
+         * the built-in loudspeaker relies on platform echo suppression) switch to the extra-sensitive spotter
+         * (boost 3.2 / threshold 0.11) so commands still land over speaker playback and in a loud cabin. While
+         * AEC3 is still converging keep the echo-safe conservative spotter (2.5 / 0.18).
+         */
+        private fun updateBargeKwsSensitivity(ttsPlayingNow: Boolean, isDuckedNow: Boolean, echoConverging: Boolean) {
+            val wantKwsSensitive = !ttsPlayingNow || isDuckedNow || !echoConverging
+            if (wantKwsSensitive == bargeKwsSensitive) return
+            bargeKwsSensitive = wantKwsSensitive
+            if (bargeKwsSensitive) {
+                if (bargeKwsSensA == null) bargeKwsSensA = SherpaWakeWordSpotter.createSensitiveBargeStream(ctx)
+                else SherpaWakeWordSpotter.resetStream(bargeKwsSensA)
+                if (bargeKwsSensB == null) bargeKwsSensB = SherpaWakeWordSpotter.createSensitiveBargeStream(ctx)
+                else SherpaWakeWordSpotter.resetStream(bargeKwsSensB)
+                bargeKwsSensAAgeMs = 0L
+                bargeKwsSensBAgeMs = -BARGE_KWS_STAGGER_MS
+                Log.i(TAG, "KWS barge-in sensitivity -> sensitive (tts=$ttsPlayingNow ducked=$isDuckedNow echoConverging=$echoConverging)")
+            } else {
+                SherpaWakeWordSpotter.resetStream(bargeKwsA)
+                SherpaWakeWordSpotter.resetStream(bargeKwsB)
+                bargeKwsAAgeMs = 0L
+                bargeKwsBAgeMs = -BARGE_KWS_STAGGER_MS
+                Log.i(TAG, "KWS barge-in sensitivity -> standard (AEC3 converging)")
+            }
+        }
+
+        /** Dual staggered overlapping KWS streams eliminate long-TTS beam drift without boundary drops. */
+        private fun feedBargeKwsStreams(kwsClean: FloatArray): String? {
+            val streamA = if (bargeKwsSensitive) bargeKwsSensA else bargeKwsA
+            val streamB = if (bargeKwsSensitive) bargeKwsSensB else bargeKwsB
+            val spottedA: String?
+            val spottedB: String?
+            if (bargeKwsSensitive) {
+                bargeKwsSensAAgeMs += frameMs
+                if (bargeKwsSensAAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                    SherpaWakeWordSpotter.resetStream(streamA)
+                    bargeKwsSensAAgeMs = 0L
+                }
+                spottedA = streamA?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                bargeKwsSensBAgeMs += frameMs
+                spottedB = if (bargeKwsSensBAgeMs >= 0L) {
+                    if (bargeKwsSensBAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                        SherpaWakeWordSpotter.resetStream(streamB)
+                        bargeKwsSensBAgeMs = 0L
                     }
+                    streamB?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                } else null
+            } else {
+                bargeKwsAAgeMs += frameMs
+                if (bargeKwsAAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                    SherpaWakeWordSpotter.resetStream(streamA)
+                    bargeKwsAAgeMs = 0L
+                }
+                spottedA = streamA?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                bargeKwsBAgeMs += frameMs
+                spottedB = if (bargeKwsBAgeMs >= 0L) {
+                    if (bargeKwsBAgeMs >= BARGE_KWS_RESET_INTERVAL_MS) {
+                        SherpaWakeWordSpotter.resetStream(streamB)
+                        bargeKwsBAgeMs = 0L
+                    }
+                    streamB?.let { SherpaWakeWordSpotter.feedSamples(it, kwsClean, SAMPLE_RATE) }
+                } else null
+            }
+            return spottedA ?: spottedB
+        }
+
+        /** Accepts (or suppresses) a KWS barge-in match and hands the interrupting utterance to the controller. */
+        private fun handleBargeKwsMatch(spotted: String, ttsPlayingNow: Boolean, isDuckedNow: Boolean, cb: BargeInCallbacks) {
+            val streamA = if (bargeKwsSensitive) bargeKwsSensA else bargeKwsA
+            val streamB = if (bargeKwsSensitive) bargeKwsSensB else bargeKwsB
+            val lowVolumeEchoOnly = ttsPlayingNow && !isDuckedNow && bargeRecentSpeechPeak < 0.022f
+            if (cb.isSelfTrigger(spotted)) {
+                Log.i(TAG, "KWS match '$spotted' suppressed (Aegis's own name being spoken)")
+            } else if (lowVolumeEchoOnly) {
+                Log.i(TAG, "KWS match '$spotted' suppressed (low-volume TTS echo peak=${"%.3f".format(bargeRecentSpeechPeak)})")
+                SherpaWakeWordSpotter.resetStream(streamA)
+                SherpaWakeWordSpotter.resetStream(streamB)
+            } else if (bargeTriggered.compareAndSet(false, true)) {
+                Log.i(TAG, "KWS barge-in triggered on persistent stream: keyword=$spotted (${aecCanceller?.metricsSummary() ?: "hw-dsp"}, kws=${if (bargeKwsSensitive) "sensitive" else "standard"})")
+                bargeOww?.reset()
+                SherpaWakeWordSpotter.resetStream(streamA)
+                SherpaWakeWordSpotter.resetStream(streamB)
+                val sttToClose = bargeStt ?: activeBargeStt
+                bargeStt = null
+                activeBargeStt = null
+                // Rewind only 250ms (the wake word just finished); avoids dragging pre-wake TTS audio into STT.
+                pendingWakeFromSample = ring.totalSamples - msToSamples(250L)
+                activity = Activity.IDLE
+                bargeIn = null
+                uiHandler.post {
+                    // Tear down barge-in SpeechRecognizer synchronously BEFORE UtteranceCapture starts one.
+                    sttToClose?.cancelSyncOnMain()
+                    cb.onDetected(spotted)
+                }
+            }
+        }
+
+        /** Open-mic (wake word off) barge-in: adaptive RMS detector on the same echo-adapted stream. */
+        private fun processOpenMicBargeFrame(
+            rmsBarge: Float,
+            rawFrameRms: Float,
+            scaledRawRms: Float,
+            nowMs: Long,
+            cb: BargeInCallbacks
+        ) {
+            val detector = openMicBargeDetector ?: return
+            val canceller = aecCanceller
+            val ttsPlaying = cb.isTtsOutputActive()
+            val aecLocked = cb.isHeadset || canceller == null || canceller.isEchoLocked()
+            if (nowMs - bargeLevelWindowStart >= 3_000L && bargeLevelFrames > 0) {
+                val aecStr = canceller?.let {
+                    " raw=${"%.4f".format(bargeRawSum / bargeLevelFrames)} ${it.metricsSummary()} locked=$aecLocked"
+                } ?: ""
+                Log.d(
+                    TAG,
+                    "Open-mic barge-in mic level avg=${"%.4f".format(bargeLevelSum / bargeLevelFrames)} peak=${"%.4f".format(bargeLevelPeak)} echoPeak=${"%.4f".format(detector.currentEchoPeak)} thr=${"%.4f".format(detector.lastEffectiveThreshold)} tts=$ttsPlaying$aecStr"
+                )
+                bargeLevelPeak = 0f
+                bargeLevelSum = 0.0
+                bargeRawSum = 0.0
+                bargeLevelFrames = 0
+                bargeLevelWindowStart = nowMs
+            }
+            // On loudspeaker while AEC3 is still locking delay (erle < 3 dB), skip feeding the detector so
+            // un-cancelled echo neither false-triggers nor poisons echoPeak; allow close-up loud speech to still
+            // break through immediately.
+            val shoutOverride = !aecLocked && ttsPlaying && rmsBarge >= 0.35f && rmsBarge > scaledRawRms * 1.15f
+            val fired = when {
+                shoutOverride -> true
+                aecLocked || !ttsPlaying -> detector.feed(rmsBarge, frameMs, isTtsOutputActive = ttsPlaying)
+                else -> false
+            }
+            if (fired) {
+                Log.i(
+                    TAG,
+                    "Open-mic barge-in triggered on persistent stream: rms=${"%.3f".format(rmsBarge)} raw=${"%.3f".format(rawFrameRms)} threshold=${"%.3f".format(detector.lastEffectiveThreshold)} echoPeak=${"%.3f".format(detector.currentEchoPeak)} headset=${cb.isHeadset} ttsPlaying=$ttsPlaying aecLocked=$aecLocked"
+                )
+                pendingWakeFromSample = ring.totalSamples - msToSamples(1_000L)
+                activity = Activity.IDLE
+                bargeIn = null
+                openMicBargeDetector = null
+                uiHandler.post { cb.onDetected("") }
+            }
+        }
+
+        /** Entering LISTEN activity: resets segmentation state and picks up audio captured during the pause. */
+        private fun resetListenState() {
+            listenReset = false
+            if (requestedMode != ContinuousListenMode.OPEN_MIC) ensureKws() else resetKws()
+            val carriedOnset = if (endpointer.inUtterance) pendingOnsetSample else -1L
+            enterIdleState()
+            if (requestedMode == ContinuousListenMode.WAKE_CONFIRMED && carriedOnset >= 0) {
+                // The request started while the wake-word-only utterance was being transcribed: keep it.
+                endpointer.forceStart()
+                beginUtterance(carriedOnset - msToSamples(OPEN_MIC_PRE_ROLL_MS))
+            }
+            pendingOnsetSample = -1L
+            val wakeFrom = pendingWakeFromSample
+            pendingWakeFromSample = -1L
+            // NOTE: the separate barge-in monitor stream deliberately hands NO audio to this fresh
+            // WAKE_CONFIRMED capture. KWS only matches complete command phrases ("<Brand> Listen"), so the
+            // monitor fires at the END of the command: any hand-off pre-roll is the command itself (plus
+            // preceding TTS echo), which the piped OS STT then transcribed as the user's prompt
+            // (e.g. "Reveila Listen" → "Kayla Lisa"). enterIdleState() above already parked the stream in
+            // FOLLOW_UP_WAIT; the real request is captured from the live ring with its onset pre-roll.
+            if (wakeFrom >= 0 && (requestedMode == ContinuousListenMode.WAKE_CONFIRMED || requestedMode == ContinuousListenMode.OPEN_MIC)) {
+                // Barge-in on this same stream: capture from just before the interrupting speech (already buffered).
+                // In WAKE_CONFIRMED mode use wake-tail so a lone "<Brand> Listen" barge-in transitions cleanly into
+                // green FOLLOW_UP_WAIT instead of transcribing/sending residual wake-word or TTS tail audio.
+                endpointer.forceStart()
+                beginUtterance(wakeFrom, isWakeTail = requestedMode == ContinuousListenMode.WAKE_CONFIRMED)
+            }
+        }
+
+        /** One listening frame: meters, silence recovery, ring write, then the per-state segmentation step. */
+        private fun processListenFrame(read: Int) {
+            val floats = FloatArray(read)
+            var sumSq = 0.0
+            for (i in 0 until read) {
+                val v = frame[i] / 32768f
+                floats[i] = v
+                sumSq += (v * v).toDouble()
+            }
+            val rms = sqrt(sumSq / read).toFloat()
+            lastRawRms = rms
+            val nowMs = SystemClock.elapsedRealtime()
+            logListenLevel(rms, nowMs)
+            checkSilentMic(rms, sumSq, nowMs)
+            val frameStartSample = ring.totalSamples
+            ring.write(floats)
+            post(session) { it.onRmsLevel((rms * 5f).coerceIn(0f, 1f)) }
+            if (state != loggedState) {
+                loggedState = state
+                VoiceSessionLog.i(TAG, "capture state -> $state (mode=$requestedMode, source=$chosenSource)")
+            }
+            when (state) {
+                State.STANDBY_WAKE -> processStandbyFrame(floats, rms, frameStartSample)
+                State.FOLLOW_UP_WAIT -> processFollowUpFrame(floats, frameStartSample)
+                State.OPEN_LISTEN -> processOpenListenFrame(floats, frameStartSample)
+                State.CAPTURING -> processCapturingFrame(floats, frameStartSample)
+                State.TRANSCRIBING -> processTranscribingFrame(floats, frameStartSample)
+            }
+        }
+
+        /**
+         * Logs the listening mic level summary every 3 s, including the voice-detection state (denoised level,
+         * tracked floor, onset gate, how many frames Silero scored as speech and how many the gate refused).
+         * That single line is enough to tell "the VAD never fired" from "the VAD fired and the gate held it shut"
+         * from "the VAD false-fired" after a drive, via `<external files>/voice_session_log.txt`.
+         */
+        private fun logListenLevel(rms: Float, nowMs: Long) {
+            levelPeak = maxOf(levelPeak, rms)
+            levelSum += rms
+            levelFrames++
+            if (nowMs - levelWindowStart < 3_000L) return
+            val cleanAvg = if (diagVadFrames > 0) diagCleanRmsSum / diagVadFrames else 0.0
+            val gate = endpointer.neuralOnsetGateRms
+            val gateInfo = if (diagGateBlockedFrames > 0) "(${"%.4f".format(diagGateBlockedPeak)})" else ""
+            val levelLine = "Continuous mic level avg=${"%.4f".format(levelSum / levelFrames)} " +
+                "peak=${"%.4f".format(levelPeak)} cleanAvg=${"%.4f".format(cleanAvg)} " +
+                "floor=${"%.4f".format(endpointer.noiseFloor)} gate=${"%.4f".format(gate)} " +
+                "vadFrames=$diagVadFrames sileroSpeech=$diagSileroSpeechFrames gateBlocked=$diagGateBlockedFrames$gateInfo " +
+                "inUtterance=${endpointer.inUtterance} state=$state"
+            Log.d(TAG, levelLine)
+            VoiceSessionLog.i(TAG, "$levelLine source=$chosenSource")
+            if (diagGateBlockedFrames * frameMs >= 1_000L) {
+                // Sustained "Silero hears speech but the noise gate refuses to open an utterance" — the exact
+                // stuck-on-Listening signature. Logged loudly so it survives in the persisted session log.
+                VoiceSessionLog.w(
+                    TAG,
+                    "voice-detection gate held shut for ${diagGateBlockedFrames * frameMs} ms " +
+                        "(gateBlockedPeak=${"%.4f".format(diagGateBlockedPeak)} gate=${"%.4f".format(gate)} " +
+                        "floor=${"%.4f".format(endpointer.noiseFloor)} rawPeak=${"%.4f".format(levelPeak)} state=$state)"
+                )
+            }
+            levelPeak = 0f
+            levelSum = 0.0
+            levelFrames = 0
+            levelWindowStart = nowMs
+            diagVadFrames = 0
+            diagSileroSpeechFrames = 0
+            diagGateBlockedFrames = 0
+            diagGateBlockedPeak = 0f
+            diagCleanRmsSum = 0.0
+        }
+
+        /**
+         * Digital silence (exact zeros) means this capture is muted by the OS (e.g. call-mode policy); near-silence
+         * (< -66 dBFS) means the source opened but is delivering no usable signal (e.g. a Bluetooth/car route that
+         * doesn't feed UNPROCESSED). Both request an audio recovery with a fallback source so listening can never
+         * hang silently forever.
+         */
+        private fun checkSilentMic(rms: Float, sumSq: Double, nowMs: Long) {
+            val digitalSilence = injector == null && sumSq == 0.0
+            val nearSilence = injector == null && rms < 0.00025f
+            if (!digitalSilence && !nearSilence) {
+                silentSinceMs = -1L
+                return
+            }
+            if (silentSinceMs < 0) silentSinceMs = nowMs
+            val silentLimit = if (digitalSilence) 4_000L else 5_000L
+            if (nowMs - silentSinceMs < silentLimit) return
+            val silentFor = nowMs - silentSinceMs
+            val diag = "capture mic silent for ${silentFor} ms (source=$chosenSource, digital=$digitalSilence, rms=${"%.5f".format(rms)}) -> requesting audio recovery with fallback source"
+            Log.w(TAG, diag)
+            VoiceSessionLog.w(TAG, diag)
+            silentSinceMs = -1L
+            onSilentMic()
+        }
+
+        /** Wake-word standby: segmentation for "speaking straight through" plus the dual KWS on cleaned audio. */
+        private fun processStandbyFrame(floats: FloatArray, rms: Float, frameStartSample: Long) {
+            val read = floats.size
+            val ev = feedEndpointer(floats)
+            if (ev == UtteranceEndpointer.Event.SPEECH_START) {
+                standbyOnsetSample = frameStartSample - endpointerOnsetSamples()
+                standbySawSpeech = true
+                standbyQuietMs = 0L
+            } else if (endpointer.inUtterance || rms >= 0.015f) {
+                standbySawSpeech = true
+                standbyQuietMs = 0L
+            } else {
+                standbyOnsetSample = -1L
+                if (standbySawSpeech) {
+                    standbyQuietMs += frameMs
+                    // Clear stale RNN-T beam state after non-matching speech so every wake attempt starts fresh.
+                    if (standbyQuietMs >= 600L) resetStandbyKwsState()
+                }
+            }
+            // Smooth noise-gated pre-KWS speech AGC lifts quiet arm's-length speech (~0.004-0.07 RMS)
+            // toward Zipformer's sweet spot (~0.10 RMS) without 25 Hz per-frame envelope pumping.
+            val targetStandbyGain = if (rms in 0.0035f..0.075f) {
+                (0.10f / rms).coerceIn(1.0f, 3.0f)
+            } else 1.0f
+            val standbyAlpha = if (targetStandbyGain < standbyAgcGain) 0.30f else 0.12f
+            standbyAgcGain = standbyAgcGain * (1f - standbyAlpha) + targetStandbyGain * standbyAlpha
+            val standbyKwsFloats = if (standbyAgcGain > 1.03f) {
+                FloatArray(read) { idx ->
+                    val g = floats[idx] * standbyAgcGain
+                    (g / (1f + 0.30f * kotlin.math.abs(g))).coerceIn(-0.95f, 0.95f)
+                }
+            } else floats
+            // Spectral noise suppression so the wake command survives loud cabin / street noise.
+            val standbyKwsClean = standbyNoise.process(standbyKwsFloats)
+            // Standby wake/command detection uses the cleaned Sherpa command keywords only
+            // (Reveila/Aegin/Aegis Listen | Stop | Resume). openWakeWord is not a trigger.
+            val spotted = feedStandbyKwsStreams(standbyKwsClean)
+            if (spotted == null) return
+            Log.i(TAG, "Standby command detected: keyword=$spotted")
+            resetStandbyKwsState()
+            wakeConfirmed = true
+            wakeAtSample = ring.totalSamples
+            post(session) { it.onWakeWordDetected(spotted) }
+            if (endpointer.inUtterance) {
+                // Speaking straight through ("Aegin, what's the weather") OR saying only "Aegin" and pausing:
+                // capture in wake-tail mode so if they pause, we stay cleanly in Listening mode (FOLLOW_UP_WAIT)
+                // without flashing Transcribing on the wake word alone.
+                val from = if (standbyOnsetSample >= 0) standbyOnsetSample - SAMPLE_RATE / 5
+                else wakeAtSample - msToSamples(WAKE_PRE_ROLL_MS)
+                beginUtterance(from, isWakeTail = true)
+            } else {
+                state = State.FOLLOW_UP_WAIT
+                followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
+            }
+        }
+
+        /** Dual staggered KWS streams guarantee standby RNN-T beam state never drifts across long idle periods. */
+        private fun feedStandbyKwsStreams(standbyKwsClean: FloatArray): String? {
+            val streamA = ensureKws()
+            kwsStreamAAgeMs += frameMs
+            if (kwsStreamAAgeMs >= STANDBY_KWS_RESET_INTERVAL_MS) {
+                SherpaWakeWordSpotter.resetStream(streamA)
+                kwsStreamAAgeMs = 0L
+            }
+            val spottedA = streamA?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsClean, SAMPLE_RATE) }
+            kwsStreamBAgeMs += frameMs
+            val spottedB = if (kwsStreamBAgeMs >= 0L) {
+                if (kwsStreamBAgeMs >= STANDBY_KWS_RESET_INTERVAL_MS) {
+                    SherpaWakeWordSpotter.resetStream(kwsStreamB)
+                    kwsStreamBAgeMs = 0L
+                }
+                kwsStreamB?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsClean, SAMPLE_RATE) }
+            } else null
+            return spottedA ?: spottedB
+        }
+
+        /** Clears the standby RNN-T beams and standby speech tracking so the next wake attempt starts fresh. */
+        private fun resetStandbyKwsState() {
+            SherpaWakeWordSpotter.resetStream(kwsStream)
+            SherpaWakeWordSpotter.resetStream(kwsStreamB)
+            kwsStreamAAgeMs = 0L
+            kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
+            standbySawSpeech = false
+            standbyQuietMs = 0L
+        }
+
+        private fun processFollowUpFrame(floats: FloatArray, frameStartSample: Long) {
+            // Stay continuously in active listening until the user speaks or ends voice chat (no auto-timeout).
+            if (feedEndpointer(floats) == UtteranceEndpointer.Event.SPEECH_START) {
+                beginUtterance(frameStartSample - endpointerOnsetSamples() - msToSamples(OPEN_MIC_PRE_ROLL_MS))
+            }
+        }
+
+        private fun processOpenListenFrame(floats: FloatArray, frameStartSample: Long) {
+            val ev = feedEndpointer(floats)
+            if (ev == UtteranceEndpointer.Event.SPEECH_START) {
+                lastSpeechAtMs = SystemClock.elapsedRealtime()
+                beginUtterance(frameStartSample - endpointerOnsetSamples() - msToSamples(OPEN_MIC_PRE_ROLL_MS))
+            } else if (SystemClock.elapsedRealtime() - lastSpeechAtMs >= IDLE_TIMEOUT_MS) {
+                lastSpeechAtMs = SystemClock.elapsedRealtime()
+                post(session) { it.onIdleTimeout() }
+            }
+        }
+
+        private fun processCapturingFrame(floats: FloatArray, frameStartSample: Long) {
+            val cap = utterance
+            cap?.feed(floats)
+            if (forceCancelRequested.getAndSet(false)) {
+                awaitingPostWakeSpeech = false
+                endpointer.resetUtterance()
+                finishUtterance(discard = true, reason = "forceCancel")
+                return
+            }
+            if (forceFinishRequested.getAndSet(false)) {
+                awaitingPostWakeSpeech = false
+                endpointer.resetUtterance()
+                finishUtterance(discard = false, reason = "forceFinish")
+                return
+            }
+            val ev = feedEndpointer(floats)
+            if (awaitingPostWakeSpeech && endpointer.inUtterance && endpointer.silenceProgress == 0f) {
+                postWakeSpeechMs += frameMs
+                if (postWakeSpeechMs >= POST_WAKE_PROMPT_MIN_SPEECH_MS) {
+                    awaitingPostWakeSpeech = false
+                    cap?.suppressPartials = false
+                    post(session) { it.onSpeechStarted() }
+                }
+            }
+            // If Android's OS recognizer finalized early during a brief mid-sentence pause and the user resumed
+            // speaking, spin up a continuation recognizer so trailing words aren't lost.
+            if (cap != null && cap.segmentEndedEarly && endpointer.inUtterance && endpointer.silenceProgress == 0f) {
+                cap.resumeRecognizerAfterPause(ring.readFrom(frameStartSample - msToSamples(400L)))
+            }
+            when (ev) {
+                UtteranceEndpointer.Event.SPEECH_END -> finishUtterance(discard = false, reason = "speechEnd")
+                UtteranceEndpointer.Event.MAX_LENGTH -> finishUtterance(discard = false, reason = "maxLength")
+                UtteranceEndpointer.Event.TOO_SHORT -> finishUtterance(discard = !wakeConfirmed, reason = "tooShort")
+                else -> if (!awaitingPostWakeSpeech) emitSilenceProgress(endpointer.silenceProgress)
+            }
+        }
+
+        private fun processTranscribingFrame(floats: FloatArray, frameStartSample: Long) {
+            // Keep the noise floor calibrated and remember where new speech started.
+            if (feedEndpointer(floats) == UtteranceEndpointer.Event.SPEECH_START) {
+                pendingOnsetSample = frameStartSample - endpointerOnsetSamples()
+                if (warnedBusyForId != transcribingId) {
+                    warnedBusyForId = transcribingId
+                    post(session) { it.onSpeechWhileBusy() }
+                }
+            } else if (!endpointer.inUtterance) {
+                pendingOnsetSample = -1L
+            }
+            if (transcriptionDoneId.get() == transcribingId) {
+                lastSpeechAtMs = SystemClock.elapsedRealtime()
+                if (keepFollowUpOnDone.getAndSet(false)) {
+                    endpointer.resetUtterance()
+                    awaitingPostWakeSpeech = false
+                    postWakeSpeechMs = 0L
+                    state = State.FOLLOW_UP_WAIT
+                    wakeConfirmed = true
+                    followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
                 } else {
-                    silentSinceMs = -1L
-                }
-                val frameStartSample = ring.totalSamples
-                ring.write(floats)
-                post(session) { it.onRmsLevel((rms * 5f).coerceIn(0f, 1f)) }
-
-                if (state != loggedState) {
-                    loggedState = state
-                    VoiceSessionLog.i(TAG, "capture state -> $state (mode=$requestedMode, source=$chosenSource)")
-                }
-                when (state) {
-                    State.STANDBY_WAKE -> {
-                        val ev = feedEndpointer(rms, floats)
-                        if (ev == UtteranceEndpointer.Event.SPEECH_START) {
-                            standbyOnsetSample = frameStartSample - (endpointerOnsetSamples())
-                            standbySawSpeech = true
-                            standbyQuietMs = 0L
-                        } else if (endpointer.inUtterance || rms >= 0.015f) {
-                            standbySawSpeech = true
-                            standbyQuietMs = 0L
-                        } else {
-                            standbyOnsetSample = -1L
-                            if (standbySawSpeech) {
-                                standbyQuietMs += frameMs
-                                if (standbyQuietMs >= 600L) {
-                                    // Clear stale RNN-T beam state after non-matching speech so every wake attempt starts fresh.
-                                    SherpaWakeWordSpotter.resetStream(kwsStream)
-                                    SherpaWakeWordSpotter.resetStream(kwsStreamB)
-                                    kwsStreamAAgeMs = 0L
-                                    kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
-                                    standbySawSpeech = false
-                                    standbyQuietMs = 0L
-                                }
-                            }
-                        }
-                        // Smooth noise-gated pre-KWS speech AGC lifts quiet arm's-length speech (~0.004-0.07 RMS)
-                        // toward Zipformer's sweet spot (~0.10 RMS) without 25 Hz per-frame envelope pumping.
-                        val targetStandbyGain = if (rms in 0.0035f..0.075f) {
-                            (0.10f / rms).coerceIn(1.0f, 3.0f)
-                        } else 1.0f
-                        val standbyAlpha = if (targetStandbyGain < standbyAgcGain) 0.30f else 0.12f
-                        standbyAgcGain = standbyAgcGain * (1f - standbyAlpha) + targetStandbyGain * standbyAlpha
-                        val standbyKwsFloats = if (standbyAgcGain > 1.03f) {
-                            FloatArray(read) { idx ->
-                                val g = floats[idx] * standbyAgcGain
-                                (g / (1f + 0.30f * kotlin.math.abs(g))).coerceIn(-0.95f, 0.95f)
-                            }
-                        } else floats
-                        // Spectral noise suppression so the wake command survives loud cabin / street noise.
-                        val standbyKwsClean = standbyNoise.process(standbyKwsFloats)
-
-                        // Standby wake/command detection uses the cleaned Sherpa command keywords only
-                        // (Reveila/Aegin/Aegis Listen | Stop | Resume). openWakeWord is not a trigger.
-
-                        // Dual staggered KWS streams guarantee standby RNN-T beam state never drifts across long idle periods.
-                        val streamA = ensureKws()
-                        kwsStreamAAgeMs += frameMs
-                        if (kwsStreamAAgeMs >= STANDBY_KWS_RESET_INTERVAL_MS) {
-                            SherpaWakeWordSpotter.resetStream(streamA)
-                            kwsStreamAAgeMs = 0L
-                        }
-                        val spottedA = streamA?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsClean, SAMPLE_RATE) }
-
-                        kwsStreamBAgeMs += frameMs
-                        val spottedB = if (kwsStreamBAgeMs >= 0L) {
-                            if (kwsStreamBAgeMs >= STANDBY_KWS_RESET_INTERVAL_MS) {
-                                SherpaWakeWordSpotter.resetStream(kwsStreamB)
-                                kwsStreamBAgeMs = 0L
-                            }
-                            kwsStreamB?.let { SherpaWakeWordSpotter.feedSamples(it, standbyKwsClean, SAMPLE_RATE) }
-                        } else null
-
-                        val spotted = spottedA ?: spottedB
-                        if (spotted != null) {
-                            Log.i(TAG, "Standby command detected: keyword=$spotted")
-                            SherpaWakeWordSpotter.resetStream(kwsStream)
-                            SherpaWakeWordSpotter.resetStream(kwsStreamB)
-                            kwsStreamAAgeMs = 0L
-                            kwsStreamBAgeMs = -STANDBY_KWS_STAGGER_MS
-                            standbySawSpeech = false
-                            standbyQuietMs = 0L
-                            wakeConfirmed = true
-                            wakeAtSample = ring.totalSamples
-                            post(session) { it.onWakeWordDetected(spotted) }
-                            if (endpointer.inUtterance) {
-                                // Speaking straight through ("Aegin, what's the weather") OR saying only "Aegin"
-                                // and pausing: capture in wake-tail mode so if they pause, we stay cleanly in
-                                // Listening mode (FOLLOW_UP_WAIT) without flashing Transcribing on the wake word alone.
-                                val from = if (standbyOnsetSample >= 0) standbyOnsetSample - SAMPLE_RATE / 5
-                                else wakeAtSample - msToSamples(WAKE_PRE_ROLL_MS)
-                                beginUtterance(from, isWakeTail = true)
-                            } else {
-                                state = State.FOLLOW_UP_WAIT
-                                followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
-                            }
-                        }
-                    }
-                    State.FOLLOW_UP_WAIT -> {
-                        // Stay continuously in active listening until the user speaks or ends voice chat (no auto-timeout).
-                        val ev = feedEndpointer(rms, floats)
-                        if (ev == UtteranceEndpointer.Event.SPEECH_START) {
-                            beginUtterance(frameStartSample - endpointerOnsetSamples() - msToSamples(OPEN_MIC_PRE_ROLL_MS))
-                        }
-                    }
-                    State.OPEN_LISTEN -> {
-                        val ev = feedEndpointer(rms, floats)
-                        if (ev == UtteranceEndpointer.Event.SPEECH_START) {
-                            lastSpeechAtMs = SystemClock.elapsedRealtime()
-                            beginUtterance(frameStartSample - endpointerOnsetSamples() - msToSamples(OPEN_MIC_PRE_ROLL_MS))
-                        } else if (SystemClock.elapsedRealtime() - lastSpeechAtMs >= IDLE_TIMEOUT_MS) {
-                            lastSpeechAtMs = SystemClock.elapsedRealtime()
-                            post(session) { it.onIdleTimeout() }
-                        }
-                    }
-                    State.CAPTURING -> {
-                        val cap = utterance
-                        cap?.feed(floats)
-                        if (forceCancelRequested.getAndSet(false)) {
-                            awaitingPostWakeSpeech = false
-                            endpointer.resetUtterance()
-                            finishUtterance(discard = true)
-                        } else if (forceFinishRequested.getAndSet(false)) {
-                            awaitingPostWakeSpeech = false
-                            endpointer.resetUtterance()
-                            finishUtterance(discard = false)
-                        } else {
-                            val ev = feedEndpointer(rms, floats)
-                            if (awaitingPostWakeSpeech && endpointer.inUtterance && endpointer.silenceProgress == 0f) {
-                                postWakeSpeechMs += frameMs
-                                if (postWakeSpeechMs >= POST_WAKE_PROMPT_MIN_SPEECH_MS) {
-                                    awaitingPostWakeSpeech = false
-                                    cap?.suppressPartials = false
-                                    post(session) { it.onSpeechStarted() }
-                                }
-                            }
-                            // If Android's OS recognizer finalized early during a brief mid-sentence pause and
-                            // the user resumed speaking, spin up a continuation recognizer so trailing words aren't lost.
-                            if (cap != null && cap.segmentEndedEarly && endpointer.inUtterance && endpointer.silenceProgress == 0f) {
-                                cap.resumeRecognizerAfterPause(ring.readFrom(frameStartSample - msToSamples(400L)))
-                            }
-                            when (ev) {
-                                UtteranceEndpointer.Event.SPEECH_END, UtteranceEndpointer.Event.MAX_LENGTH -> finishUtterance(discard = false)
-                                UtteranceEndpointer.Event.TOO_SHORT -> finishUtterance(discard = !wakeConfirmed)
-                                else -> {
-                                    if (!awaitingPostWakeSpeech) {
-                                        emitSilenceProgress(endpointer.silenceProgress)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    State.TRANSCRIBING -> {
-                        // Keep the noise floor calibrated and remember where new speech started.
-                        if (feedEndpointer(rms, floats) == UtteranceEndpointer.Event.SPEECH_START) {
-                            pendingOnsetSample = frameStartSample - endpointerOnsetSamples()
-                            if (warnedBusyForId != transcribingId) {
-                                warnedBusyForId = transcribingId
-                                post(session) { it.onSpeechWhileBusy() }
-                            }
-                        } else if (!endpointer.inUtterance) {
-                            pendingOnsetSample = -1L
-                        }
-                        if (transcriptionDoneId.get() == transcribingId) {
-                            lastSpeechAtMs = SystemClock.elapsedRealtime()
-                            if (keepFollowUpOnDone.getAndSet(false)) {
-                                endpointer.resetUtterance()
-                                awaitingPostWakeSpeech = false
-                                postWakeSpeechMs = 0L
-                                state = State.FOLLOW_UP_WAIT
-                                wakeConfirmed = true
-                                followUpDeadline = SystemClock.elapsedRealtime() + FOLLOW_UP_WINDOW_MS
-                            } else {
-                                enterIdleState()
-                            }
-                        }
-                    }
+                    enterIdleState()
                 }
             }
-        } catch (t: Throwable) {
-            Log.e(TAG, "Continuous capture failed", t)
-            post(session) { it.onError("Continuous listening stopped: ${t.message}", recoverable = false) }
-        } finally {
-            if (activeRecord === record) {
-                activeRecord = null
-                activeSource = -1
-            }
+        }
+
+        /** Frees every audio/model resource this session opened (called from [runLoop]'s finally block). */
+        fun release() {
             bargeStt?.cancel()
             bargeStt = null
             activeBargeStt?.cancel()
@@ -1260,10 +1516,7 @@ internal class ContinuousVoiceCapture(
             runCatching { aecCanceller?.release() }
             runCatching { vad?.release() }
             runCatching { ns?.release() }
-            runCatching { record?.stop() }
-            runCatching { record?.release() }
             injector?.close()
-            Log.i(TAG, "Continuous capture stopped")
         }
     }
 
@@ -1287,6 +1540,8 @@ internal class ContinuousVoiceCapture(
         @Volatile var suppressPartials: Boolean = false
     ) {
         val id: Long = utteranceSeq.incrementAndGet()
+        /** Buffered PCM length so far (diagnostics only). */
+        val sampleCount: Int get() = chunks.sumOf { it.size }
         private val chunks = ArrayList<FloatArray>()
         private val finalizedSegments = java.util.Collections.synchronizedList(ArrayList<String>())
         @Volatile private var piped: PipedOsRecognizer? = null

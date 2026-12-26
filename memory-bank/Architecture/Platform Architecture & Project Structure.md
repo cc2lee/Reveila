@@ -2,7 +2,7 @@
 
 ## 1. Monorepo Module Map
 
-Reveila-Suite is a **cloud-ready, dynamic Business OS** built on **Kotlin Multiplatform (KMP) + Spring Boot** that runs identically in the cloud, on-premises, on desktop workstations, and on mobile edge devices. Rather than acting as a simple agentic orchestrator, it embeds an **Integrated Multi-Model AI Intelligence Hub** (with smart performance-cost auto-routing across local and cloud models) alongside an **Open Community Plugin Pool & Software Marketplace** ([ADR-0028](../ADR/0028%20Community%20Plugin%20Pool%20and%20Sovereign%20Distribution.md)). All legacy frontend experiments (`web/vue-project` and `apps/expo`) have been retired in favor of **Aegin**, the unified Compose Multiplatform application.
+Reveila-Suite is a **cloud-ready, dynamic Business OS** built on **Kotlin Multiplatform (KMP) + Ktor (default host) / optional Spring Boot Enterprise shell** that runs identically in the cloud, on-premises, on desktop workstations, and on mobile edge devices. Rather than acting as a simple agentic orchestrator, it embeds an **Integrated Multi-Model AI Intelligence Hub** (with smart performance-cost auto-routing across local and cloud models) alongside an **Open Community Plugin Pool & Software Marketplace** ([ADR-0028](../ADR/0028%20Community%20Plugin%20Pool%20and%20Sovereign%20Distribution.md)). All legacy frontend experiments (`web/vue-project` and `apps/expo`) have been retired in favor of **Aegin**, the unified Compose Multiplatform application.
 
 ```text
 Reveila-Suite/
@@ -14,10 +14,12 @@ Reveila-Suite/
 ├── apps/
 │   └── Aegin/         # Unified Compose Multiplatform UI (Android, Desktop, iOS, WasmJS)
 │                      # Consumes bytecode-sliced reveila-core-slim.jar + reveila-ext
+├── server/
+│   ├── core/          # Spring-free shared JVM server core (ServerApiHandlers, JdbcDataStore, PgVectorStore)
+│   └── ktor/          # DEFAULT lightweight Ktor server host (reveila-server-ktor.jar, bundled Aegin WasmJS UI)
 ├── spring/
-│   ├── core/          # Headless Spring Boot server + REST APIs + bundled Aegin WasmJS Web UI
-│   └── admin/         # Spring Boot Admin server
-├── android/           # Legacy Android bridge module
+│   └── core/          # Optional Enterprise Spring Boot Security shell (SAML 2.0 / OIDC / AD-LDAP); opt-in via server.host=spring
+├── android/           # Legacy Android bridge module (retired; Aegin is the standard)
 ├── build-logic/       # Custom Gradle convention plugins & bytecode slicer (reveila-app-packager)
 └── memory-bank/       # Organized architectural & developer documentation
 ```

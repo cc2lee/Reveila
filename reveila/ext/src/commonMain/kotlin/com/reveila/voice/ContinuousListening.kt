@@ -82,7 +82,22 @@ class UtteranceEndpointer(
     private val onsetMultiplier: Float = 2.2f,
     private val onsetMargin: Float = 0.012f,
     private val releaseMultiplier: Float = 1.5f,
-    private val releaseMargin: Float = 0.006f
+    private val releaseMargin: Float = 0.006f,
+    /**
+     * Optional noise gate for neural onsets (0 = off, the pure neural decision). When enabled, a Silero "speech"
+     * frame may only *start* an utterance while its RMS is at least
+     * `max(neuralOnsetMinRms, [noiseFloor] * neuralOnsetNoiseMultiplier)`. Suppresses non-stationary noise bursts
+     * (wind/vent gusts, road thumps) that a neural VAD occasionally scores as speech; mid-utterance frames are
+     * never gated, so quiet syllables still extend a running utterance.
+     */
+    private val neuralOnsetNoiseMultiplier: Float = 0f,
+    private val neuralOnsetMinRms: Float = 0f,
+    /**
+     * How fast the tracked floor may *rise* while the neural gate is active. Deliberately slow (min-statistics
+     * style leak) so a temporary gust cannot inflate the floor and then block the user's speech — an
+     * under-estimated floor only risks a recoverable false onset, an over-estimated one sticks on "Listening…".
+     */
+    private val neuralFloorRiseAlpha: Float = 0.01f
 ) {
     enum class Event { NONE, SPEECH_START, SPEECH_END, TOO_SHORT, MAX_LENGTH }
 
@@ -101,6 +116,14 @@ class UtteranceEndpointer(
     val silenceProgress: Float
         get() = if (!inUtterance || silenceMs <= 0L || activeEndSilenceMs <= 0L) 0f
         else (silenceMs.toFloat() / activeEndSilenceMs.toFloat()).coerceIn(0f, 1f)
+
+    /**
+     * Effective RMS a neural onset frame must clear right now, or 0 when the neural noise gate is disabled.
+     * Exposed so a platform engine can log/diagnose exactly why an onset was accepted or refused.
+     */
+    val neuralOnsetGateRms: Float
+        get() = if (neuralOnsetNoiseMultiplier <= 0f) 0f
+        else maxOf(neuralOnsetMinRms, noiseFloor * neuralOnsetNoiseMultiplier)
 
     /** Ends any utterance in progress but keeps the calibrated noise floor. */
     fun resetUtterance() {
@@ -138,6 +161,11 @@ class UtteranceEndpointer(
     /**
      * Same segmentation driven by a neural voice-activity decision (e.g. Silero VAD) instead of energy.
      * [rms] is still used to keep the energy noise floor calibrated for seamless fallback.
+     *
+     * When [neuralOnsetNoiseMultiplier] is enabled the frame must additionally clear
+     * `max(neuralOnsetMinRms, [noiseFloor] * neuralOnsetNoiseMultiplier)` to *start* an utterance, so
+     * non-stationary cabin noise (vent/road gusts) cannot false-start one. Once [inUtterance] the raw neural
+     * decision drives the endpointer, so quiet syllables still extend the utterance.
      */
     fun feedVoicing(isSpeech: Boolean, rms: Float, frameMs: Long): Event {
         if (frameMs <= 0L) return Event.NONE
@@ -147,10 +175,13 @@ class UtteranceEndpointer(
             noiseFloor = level.coerceIn(0.004f, 0.2f)
             floorInitialized = true
         }
-        return step(isSpeech, level, frameMs)
+        val voiced = if (inUtterance) isSpeech
+        else isSpeech && neuralOnsetGateRms.let { gate -> gate <= 0f || level >= gate }
+        val riseAlpha = if (neuralOnsetNoiseMultiplier > 0f) neuralFloorRiseAlpha else 0.04f
+        return step(voiced, level, frameMs, riseAlpha)
     }
 
-    private fun step(voiced: Boolean, level: Float, frameMs: Long): Event {
+    private fun step(voiced: Boolean, level: Float, frameMs: Long, floorRiseAlpha: Float = 0.04f): Event {
         if (!inUtterance) {
             if (voiced) {
                 candidateMs += frameMs
@@ -164,7 +195,7 @@ class UtteranceEndpointer(
                 }
             } else {
                 candidateMs = 0L
-                adaptFloor(level)
+                adaptFloor(level, floorRiseAlpha)
             }
             return Event.NONE
         }
@@ -188,8 +219,8 @@ class UtteranceEndpointer(
         return Event.NONE
     }
 
-    private fun adaptFloor(level: Float) {
-        val alpha = if (level < noiseFloor) 0.2f else 0.04f
+    private fun adaptFloor(level: Float, riseAlpha: Float = 0.04f) {
+        val alpha = if (level < noiseFloor) 0.2f else riseAlpha
         noiseFloor = ((1f - alpha) * noiseFloor + alpha * level).coerceIn(0.004f, 0.2f)
     }
 }

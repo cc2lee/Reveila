@@ -1,7 +1,7 @@
 # ADR 0006: Reveila Booting and Proxy Architecture
 
 ## Status
-Accepted
+Superseded by ADR 0001 (Architecture Principles)
 
 ## Context
 Reveila requires a platform-agnostic, secure, and predictable execution environment for both core services and third-party plugins. The architecture must support strict isolation (for high security requirements in regulated environment, e.g. healthcare compliance) and a centralized "kill switch" capability.

@@ -35,7 +35,7 @@ enum class AppLanguage(
 }
 
 /**
- * Voice chat language setting. Defaults to [MATCH_APP] so switching UI language automatically
+ * Voice input language setting. Defaults to [MATCH_APP] so switching UI language automatically
  * switches voice STT/TTS too, while still letting users override voice language independently.
  */
 enum class VoiceLanguagePreference(val code: String) {
@@ -83,6 +83,10 @@ data class AeginStrings(
     val ok: String,
     val cancel: String,
     val dismiss: String,
+    val minimizeApp: String,
+    val overlayPermissionTitle: String,
+    val overlayPermissionMessage: String,
+    val overlayPermissionOpenSettings: String,
 
     // First-run setup wizard
     val wizardWelcomeTitle: String,
@@ -115,12 +119,19 @@ data class AeginStrings(
     val chipActions: String,
     val chipMilestones: String,
     val chipPrivacy: String,
+    val chipFolders: String,
     val composerSpeakOrType: String,
     val composerAskAuto: String,
     val composerAskOnDevice: String,
     val composerAskCluster: String,
     val composerConfigureModel: String,
     val composerTip: String,
+    /** Accessible label for the composer's globe action that opens the system keyboard switcher. */
+    val composerSwitchKeyboard: String,
+    /** Tip shown while Aegin Voice Input is the OS default keyboard; [language] is the typing language. */
+    val composerVoiceImeTipFormat: (language: String) -> String,
+    /** Warning tip when the paired text keyboard does not cover [language]. */
+    val composerVoiceImeMismatchTipFormat: (language: String) -> String,
     val attachDeviceFileTitle: String,
     val attachDeviceFileSubtitle: String,
     val attachVaultRefTitle: String,
@@ -142,6 +153,27 @@ data class AeginStrings(
     val modeOnDevice: String,
     val modeSelfHosted: String,
     val modeCloud: String,
+    val modeCluster: String,
+    val modeNoModel: String,
+    val modeSmartAuto: String,
+    val modeOnDeviceOffline: String,
+    val modeSwitchedFormat: (mode: String) -> String,
+    val resetContext: String,
+    val poweredByReveila: String,
+    val workingDots: String,
+    // Appearance / App Themes card
+    val appThemesTitle: String,
+    val appThemesSubtitleFormat: (font: String) -> String,
+    val themeDark: String,
+    val themeLight: String,
+    val themePresetDefaultName: String,
+    val themePresetDefaultDesc: String,
+    val themePresetCobaltName: String,
+    val themePresetCobaltDesc: String,
+    val themePresetEmeraldName: String,
+    val themePresetEmeraldDesc: String,
+    val themePresetSerifName: String,
+    val themePresetSerifDesc: String,
 
     // Chat bubble & voice controls
     val copy: String,
@@ -158,6 +190,19 @@ data class AeginStrings(
     val autoSendOff: String,
     val voiceLockingIn: String,
     val voiceListening: String,
+    val voiceInputKeyboardTitle: String,
+    val voiceInputKeyboardSubtitle: String,
+    val voiceInputKeyboardOpenSettings: String,
+    val voiceInputKeyboardEnableHint: String,
+    val voiceInputKeyboardOnDemandHint: String,
+    val keyboardLanguageEnglish: String,
+    val keyboardLanguageChinese: String,
+    val settingsTypingKeyboardLabel: String,
+    val settingsTypingKeyboardNone: String,
+    val settingsTypingKeyboardChange: String,
+    val settingsTypingKeyboardChoose: String,
+    val settingsTypingKeyboardCurrent: String,
+    val aiProvidersSelectPrompt: String,
     val emptyVaultBannerPrefix: String,
     val emptyVaultBannerSuffix: String,
     val emptyVaultReplyFormat: (vaultFolder: String, actionLabel: String) -> String,
@@ -226,12 +271,16 @@ val EnglishStrings = AeginStrings(
     ok = "OK",
     cancel = "Cancel",
     dismiss = "Dismiss",
+    minimizeApp = "Minimize",
+    overlayPermissionTitle = "Allow display over other apps",
+    overlayPermissionMessage = "To minimize Aegin to the floating mascot dot, allow Aegin to display over other apps so the mascot stays visible while you use other apps.",
+    overlayPermissionOpenSettings = "Open settings",
 
     wizardWelcomeTitle = "Welcome to Aegin",
     wizardWelcomeSubtitle = "Before we start, let's verify two essentials so everything works smoothly without surprise popups.",
     wizardChecking = "Checking vault and AI model readiness...",
     wizardLanguageTitle = "Language / 语言",
-    wizardLanguageSubtitle = "Applies to both the interface and voice chat (switch anytime in Settings).",
+    wizardLanguageSubtitle = "Applies to both the interface and voice input (switch anytime in Settings).",
     wizardVaultTitle = "1. Private Knowledge Vault",
     wizardReadyBadge = "Ready ✓",
     wizardNeedsFolderBadge = "Needs Folder",
@@ -256,12 +305,20 @@ val EnglishStrings = AeginStrings(
     chipActions = "Actions",
     chipMilestones = "Milestones",
     chipPrivacy = "Privacy",
+    chipFolders = "Folders",
     composerSpeakOrType = "Speak or type your message…",
     composerAskAuto = "Ask Aegis (Auto)...",
     composerAskOnDevice = "Ask Aegis (On-Device)...",
     composerAskCluster = "Ask Aegis (Cluster)...",
     composerConfigureModel = "Configure AI Model in Studio...",
     composerTip = "Tip: Tap + to attach files • Type @ to pick Vault docs • Type /help for commands",
+    composerSwitchKeyboard = "Switch keyboard",
+    composerVoiceImeTipFormat = { language ->
+        "Aegin Voice Input is your keyboard — tap the globe to type in $language"
+    },
+    composerVoiceImeMismatchTipFormat = { language ->
+        "Paired keyboard may not support $language — tap the globe to switch keyboard"
+    },
     attachDeviceFileTitle = "Attach File from Device",
     attachDeviceFileSubtitle = "Image, PDF, Audio, CSV, Docs…",
     attachVaultRefTitle = "Reference from Knowledge Vault",
@@ -282,6 +339,26 @@ val EnglishStrings = AeginStrings(
     modeOnDevice = "On-Device",
     modeSelfHosted = "Self-Hosted",
     modeCloud = "Cloud",
+    modeCluster = "Cluster",
+    modeNoModel = "No AI Model",
+    modeSmartAuto = "Smart Auto",
+    modeOnDeviceOffline = "On-Device AI (Offline)",
+    modeSwitchedFormat = { mode -> "Switched Assistant mode to $mode" },
+    resetContext = "Reset Context",
+    poweredByReveila = "Powered by Reveila",
+    workingDots = "Working...",
+    appThemesTitle = "App Themes",
+    appThemesSubtitleFormat = { font -> "Configured via app_theme.json • Font: $font" },
+    themeDark = "Dark",
+    themeLight = "Light",
+    themePresetDefaultName = "Aegin Default",
+    themePresetDefaultDesc = "Signature Reveila obsidian & glacial teal palette",
+    themePresetCobaltName = "Enterprise Cobalt",
+    themePresetCobaltDesc = "Corporate navy & sapphire cobalt standard",
+    themePresetEmeraldName = "Emerald Trust",
+    themePresetEmeraldDesc = "High-trust fintech & healthcare emerald theme",
+    themePresetSerifName = "Executive Serif",
+    themePresetSerifDesc = "Editorial charcoal, ivory & gold corporate style",
 
     copy = "Copy",
     copied = "Copied",
@@ -297,6 +374,19 @@ val EnglishStrings = AeginStrings(
     autoSendOff = "Auto Send: Off",
     voiceLockingIn = "Locking in…",
     voiceListening = "Listening…",
+    voiceInputKeyboardTitle = "Keyboard for Voice Input",
+    voiceInputKeyboardSubtitle = "Aegin Voice Input is your default keyboard. Choose a text keyboard for typing inside Aegin — in other apps you can switch to Aegin Voice anytime.",
+    voiceInputKeyboardOpenSettings = "Open keyboard settings",
+    voiceInputKeyboardEnableHint = "No other keyboards are available. Open keyboard settings to enable one.",
+    voiceInputKeyboardOnDemandHint = "Tip: keep your regular keyboard as the default and switch to Aegin Voice with the globe key whenever you want to dictate.",
+    keyboardLanguageEnglish = "English",
+    keyboardLanguageChinese = "中文",
+    settingsTypingKeyboardLabel = "Typing Keyboard",
+    settingsTypingKeyboardNone = "Not selected",
+    settingsTypingKeyboardChange = "Change",
+    settingsTypingKeyboardChoose = "Choose",
+    settingsTypingKeyboardCurrent = "Current",
+    aiProvidersSelectPrompt = "Select a model to view or edit its properties.",
     emptyVaultBannerPrefix = "Knowledge Vault is empty — add docs to",
     emptyVaultBannerSuffix = "or tap + to attach files.",
     emptyVaultReplyFormat = { vaultFolder, actionLabel ->
@@ -324,31 +414,31 @@ val EnglishStrings = AeginStrings(
     languageCardTitle = "Language & Voice",
     languageCardSubtitle = "Switch interface language instantly and choose the speech recognition & reading language.",
     appLanguageLabel = "App Interface",
-    voiceLanguageLabel = "Voice Chat (Speech & Reading)",
+    voiceLanguageLabel = "Voice Input (Speech & Reading)",
     voiceLangMatchApp = "Match App",
     voiceLangEnglish = "English",
     voiceLangMandarin = "中文 (普通话)",
     voiceLangAuto = "Auto Bilingual",
     voiceLanguageHint = "TTS automatically switches between Mandarin and English per sentence when reading bilingual replies.",
-    helpVoiceTitle = "Voice Chat & Wake Commands",
-    helpVoiceIntro = "Tap the Mic button in the composer to start or end voice chat. Spoken text appears in the composer — edit it or attach files before sending.",
+    helpVoiceTitle = "Voice Input & Wake Commands",
+    helpVoiceIntro = "Tap the Mic button in the composer to start or end voice input. Spoken text appears in the composer — edit it or attach files before sending.",
     helpVoiceAudioModes = "Audio Modes:\n" +
         "• Works on loudspeaker, wired headset, Bluetooth and car audio.\n" +
         "• In standby, Aegis listens only for the wake commands below — side conversations are ignored.",
     helpVoiceWakeWords = "Wake Commands (start with Reveila, Aegin or Aegis):\n" +
         "• \"… Listen\" — stop reading and start listening (also wakes Aegis from standby).\n" +
-        "• \"… Stop\" — pause voice chat.\n" +
+        "• \"… Stop\" — pause voice input.\n" +
         "• \"… Resume\" — continue from where it paused.",
     helpVoiceControls = "Buttons:\n" +
         "• Pause / Resume — pause or resume reading or listening.\n" +
         "• Speak — interrupt and talk right away.\n" +
         "• Clear / Send — discard or send your spoken text.\n" +
         "• Listen (on replies) — read a reply aloud with Pause / Resume / Stop.\n" +
-        "• Calls — incoming calls pause voice chat and read-aloud; tap Resume afterward.",
+        "• Calls — incoming calls pause voice input and read-aloud; tap Resume afterward.",
     helpSupportTitle = "Contact Support",
     helpSupportSubtitle = "Need assistance or have feedback? Contact our support team:",
     helpAttachLogsLabel = "Attach sanitized diagnostic logs",
-    helpAttachLogsHint = "Includes recent app/voice logs & device info. API keys, chat messages, Knowledge Vault, and AI Memory are never included.",
+    helpAttachLogsHint = "Includes the recent voice-session log, targeted app logs and device/audio-route info. Spoken words become length markers only; API keys, chat messages, Knowledge Vault, and AI Memory are never included.",
     helpEmailSupport = "Send to Support",
     helpPreparingLogs = "Preparing logs…",
     helpPreviewLogs = "Preview Logs",
@@ -377,12 +467,16 @@ val SimplifiedChineseStrings = AeginStrings(
     ok = "确定",
     cancel = "取消",
     dismiss = "关闭",
+    minimizeApp = "最小化",
+    overlayPermissionTitle = "允许显示在其他应用上层",
+    overlayPermissionMessage = "若要使用最小化为浮动吉祥物圆点的功能，请允许 Aegin 显示在其他应用上层，以便在使用其他应用时保持吉祥物可见。",
+    overlayPermissionOpenSettings = "打开设置",
 
     wizardWelcomeTitle = "欢迎使用 Aegin",
     wizardWelcomeSubtitle = "开始前，请先确认以下两项基础配置，以确保本地知识库与 AI 模型流畅运行。",
     wizardChecking = "正在检查知识库与 AI 模型状态…",
     wizardLanguageTitle = "语言 / Language",
-    wizardLanguageSubtitle = "同时应用于界面与语音聊天（可随时在设置中切换）。",
+    wizardLanguageSubtitle = "同时应用于界面与语音输入（可随时在设置中切换）。",
     wizardVaultTitle = "1. 私密知识库",
     wizardReadyBadge = "已就绪 ✓",
     wizardNeedsFolderBadge = "需选择目录",
@@ -407,12 +501,20 @@ val SimplifiedChineseStrings = AeginStrings(
     chipActions = "待办",
     chipMilestones = "里程碑",
     chipPrivacy = "隐私",
+    chipFolders = "文件夹",
     composerSpeakOrType = "说话或输入消息…",
     composerAskAuto = "问 Aegis（自动）…",
     composerAskOnDevice = "问 Aegis（本地）…",
     composerAskCluster = "问 Aegis（集群）…",
     composerConfigureModel = "请在设置中配置 AI 模型…",
     composerTip = "提示：点击 + 附加文件 • 输入 @ 引用知识库文档 • 输入 /help 查看命令",
+    composerSwitchKeyboard = "切换输入法键盘",
+    composerVoiceImeTipFormat = { language ->
+        "「Aegin 语音输入」是当前键盘 — 点击地球按钮以 $language 输入"
+    },
+    composerVoiceImeMismatchTipFormat = { language ->
+        "已配对的键盘可能不支持 $language — 点击地球按钮切换键盘"
+    },
     attachDeviceFileTitle = "从设备附加文件",
     attachDeviceFileSubtitle = "图片、PDF、音频、CSV、文档…",
     attachVaultRefTitle = "引用知识库文档",
@@ -433,6 +535,26 @@ val SimplifiedChineseStrings = AeginStrings(
     modeOnDevice = "本地",
     modeSelfHosted = "自托管",
     modeCloud = "云端",
+    modeCluster = "集群",
+    modeNoModel = "未配置模型",
+    modeSmartAuto = "智能自动",
+    modeOnDeviceOffline = "本地 AI（离线）",
+    modeSwitchedFormat = { mode -> "已切换助手模式为 $mode" },
+    resetContext = "重置上下文",
+    poweredByReveila = "由 Reveila 提供支持",
+    workingDots = "处理中…",
+    appThemesTitle = "应用主题",
+    appThemesSubtitleFormat = { font -> "通过 app_theme.json 配置 • 字体：$font" },
+    themeDark = "深色",
+    themeLight = "浅色",
+    themePresetDefaultName = "Aegin 默认",
+    themePresetDefaultDesc = "Reveila 标志性黑曜石与冰川青配色",
+    themePresetCobaltName = "企业钴蓝",
+    themePresetCobaltDesc = "企业海军蓝与蓝宝石钴蓝标准配色",
+    themePresetEmeraldName = "信任翡翠",
+    themePresetEmeraldDesc = "适用于高信任金融与医疗的翡翠主题",
+    themePresetSerifName = "高管衬线",
+    themePresetSerifDesc = "编辑风炭灰、象牙白与金色商务风格",
 
     copy = "复制",
     copied = "已复制",
@@ -448,6 +570,19 @@ val SimplifiedChineseStrings = AeginStrings(
     autoSendOff = "自动发送：关",
     voiceLockingIn = "即将发送…",
     voiceListening = "聆听中…",
+    voiceInputKeyboardTitle = "语音输入的键盘",
+    voiceInputKeyboardSubtitle = "「Aegin 语音输入」是当前默认键盘。请选择一个文本键盘用于在 Aegin 内打字 — 在其他应用中可随时切换到 Aegin 语音输入。",
+    voiceInputKeyboardOpenSettings = "打开键盘设置",
+    voiceInputKeyboardEnableHint = "没有其他可用的键盘。请打开键盘设置以启用一个。",
+    voiceInputKeyboardOnDemandHint = "提示：保持常用键盘为默认键盘，需要语音输入时再通过地球键切换到「Aegin 语音输入」。",
+    keyboardLanguageEnglish = "English",
+    keyboardLanguageChinese = "中文",
+    settingsTypingKeyboardLabel = "打字键盘",
+    settingsTypingKeyboardNone = "未选择",
+    settingsTypingKeyboardChange = "更改",
+    settingsTypingKeyboardChoose = "选择",
+    settingsTypingKeyboardCurrent = "当前",
+    aiProvidersSelectPrompt = "请选择一个模型以查看或编辑其属性。",
     emptyVaultBannerPrefix = "知识库为空 — 请添加文档到",
     emptyVaultBannerSuffix = "或点击 + 直接附加文件。",
     emptyVaultReplyFormat = { vaultFolder, actionLabel ->
@@ -475,31 +610,31 @@ val SimplifiedChineseStrings = AeginStrings(
     languageCardTitle = "语言与语音",
     languageCardSubtitle = "即时切换界面语言，并独立或同步设置语音识别与朗读语言。",
     appLanguageLabel = "界面语言",
-    voiceLanguageLabel = "语音聊天（识别与朗读）",
+    voiceLanguageLabel = "语音输入（识别与朗读）",
     voiceLangMatchApp = "跟随界面",
     voiceLangEnglish = "English",
     voiceLangMandarin = "中文 (普通话)",
     voiceLangAuto = "中英双语自动",
     voiceLanguageHint = "朗读中英双语回复时，系统会按句子自动切换普通话与英语发音。",
-    helpVoiceTitle = "语音聊天与语音命令",
-    helpVoiceIntro = "点击输入框中的麦克风按钮即可开始或结束语音聊天。语音转写的文字会显示在输入框中，可编辑或附加文件后再发送。",
+    helpVoiceTitle = "语音输入与语音命令",
+    helpVoiceIntro = "点击输入框中的麦克风按钮即可开始或结束语音输入。语音转写的文字会显示在输入框中，可编辑或附加文件后再发送。",
     helpVoiceAudioModes = "音频模式：\n" +
         "• 支持扬声器、有线耳机、蓝牙耳机与车载音频。\n" +
         "• 待机时只监听以下语音命令，闲聊会被忽略。",
     helpVoiceWakeWords = "语音命令（以 Reveila、Aegin 或 Aegis 开头）：\n" +
         "• 「… Listen」— 停止朗读并开始聆听（待机时用于唤醒）。\n" +
-        "• 「… Stop」— 暂停语音聊天。\n" +
+        "• 「… Stop」— 暂停语音输入。\n" +
         "• 「… Resume」— 从暂停处继续。",
     helpVoiceControls = "按钮说明：\n" +
         "• 暂停 / 继续 — 暂停或恢复朗读、聆听。\n" +
         "• 说话 — 立即打断并开口。\n" +
         "• 清空 / 发送 — 丢弃或发送语音文字。\n" +
         "• 朗读（回复气泡）— 朗读回复，支持暂停 / 继续 / 停止。\n" +
-        "• 来电 — 来电时自动暂停语音聊天与朗读，挂断后点击「继续」。",
+        "• 来电 — 来电时自动暂停语音输入与朗读，挂断后点击「继续」。",
     helpSupportTitle = "联系支持",
     helpSupportSubtitle = "需要协助或有反馈建议？请联系我们的支持团队：",
     helpAttachLogsLabel = "附带脱敏诊断日志",
-    helpAttachLogsHint = "包含近期应用/语音日志与设备环境信息，绝不包含 API 密钥、聊天记录、知识库或 AI 记忆。",
+    helpAttachLogsHint = "包含近期语音会话日志、定向应用日志与设备/音频通路信息；说话内容仅保留长度标记，绝不包含 API 密钥、聊天记录、知识库或 AI 记忆。",
     helpEmailSupport = "发送支持消息",
     helpPreparingLogs = "正在准备日志…",
     helpPreviewLogs = "预览日志",

@@ -1,4 +1,6 @@
-# JavaScript UI <> ReveilaBridge.js <> ReveilaModule.java
+# [ADR-0020]: JavaScript UI <> ReveilaBridge.js <> ReveilaModule.java
+
+> **Status:** Superseded by ADR 0021 (Multi-Platform App Architecture) and ADR 0027 (Expo/React-Native retired)
 
 This file path mapping represents the classic **React Native Native Module Bridge architecture** (specifically operating under a monorepo setup). It acts as a clear, type-safe pipeline that spans from your React Native/Expo UI layer, down through a JavaScript wrapper, and directly into your compiled native Java execution layer.
 

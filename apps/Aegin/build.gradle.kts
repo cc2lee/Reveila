@@ -170,7 +170,7 @@ kotlin {
     applyDefaultHierarchyTemplate()
 
     sourceSets {
-        // Shared, app-independent voice chat logic lives in reveila/ext (package com.reveila.voice).
+        // Shared, app-independent voice input logic lives in reveila/ext (package com.reveila.voice).
         // It is compiled into the app from source (Aegin has a wasmJs target that reveila:ext does not,
         // and it uses the sliced Reveila core rather than the full :reveila:ext dependency graph).
         commonMain {

@@ -42,6 +42,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.reveila.aegin.bridge.BrowserLiveState
 import com.reveila.aegin.ui.theme.LocalAeginColors
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 @Composable
 private fun MiniCardHeader(
@@ -101,7 +103,7 @@ private fun MiniCardHeader(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = "↗ Expand",
+            text = uiText("↗ Expand"),
             color = theme.cyan,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
@@ -184,7 +186,7 @@ private fun FullScreenViewportFrame(
                         .clickable(onClick = onDismiss)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text("✕ Close", color = theme.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(uiText("✕ Close"), color = theme.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Box(
@@ -243,7 +245,7 @@ fun GanttTimelineMiniCard(
 
         if (spec.tasks.size > 6) {
             Text(
-                text = "+ ${spec.tasks.size - 6} more milestones — tap to open interactive timeline",
+                text = uiTextFormat("+ {0} more milestones — tap to open interactive timeline", spec.tasks.size - 6),
                 color = theme.cyan,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -477,7 +479,7 @@ fun MermaidDiagramMiniCard(
         MiniCardHeader(
             badge = "MERMAID",
             title = title,
-            subtitle = "Interactive diagram • tap to zoom & pan",
+            subtitle = uiText("Interactive diagram • tap to zoom & pan"),
             accentColor = theme.primary,
             onExpand = { expanded = true }
         )
@@ -511,7 +513,7 @@ fun MermaidDiagramMiniCard(
         FullScreenViewportFrame(
             badge = "MERMAID",
             title = title,
-            subtitle = "Pinch to zoom or toggle Mermaid source",
+            subtitle = uiText("Pinch to zoom or toggle Mermaid source"),
             accentColor = theme.primary,
             onDismiss = { expanded = false }
         ) {
@@ -528,7 +530,7 @@ fun MermaidDiagramMiniCard(
                             .clickable { showRawSource = false }
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
-                        Text("Visual Diagram", color = if (!showRawSource) theme.cyan else theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(uiText("Visual Diagram"), color = if (!showRawSource) theme.cyan else theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     Box(
                         modifier = Modifier
@@ -538,7 +540,7 @@ fun MermaidDiagramMiniCard(
                             .clickable { showRawSource = true }
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
-                        Text("Mermaid Source", color = if (showRawSource) theme.cyan else theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(uiText("Mermaid Source"), color = if (showRawSource) theme.cyan else theme.subText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -611,8 +613,8 @@ fun MarkdownTableMiniCard(
     ) {
         MiniCardHeader(
             badge = "TABLE",
-            title = spec.headers.firstOrNull().orEmpty().ifBlank { "Structured Table" },
-            subtitle = "${spec.rows.size} rows • ${spec.headers.size} columns • swipe ↔",
+            title = spec.headers.firstOrNull().orEmpty().ifBlank { uiText("Structured Table") },
+            subtitle = uiTextFormat("{0} rows • {1} columns • swipe ↔", spec.rows.size, spec.headers.size),
             accentColor = theme.success,
             onExpand = { expanded = true }
         )
@@ -621,7 +623,7 @@ fun MarkdownTableMiniCard(
 
         if (spec.rows.size > 5) {
             Text(
-                text = "+ ${spec.rows.size - 5} more rows — tap ↗ Expand to view all",
+                text = uiTextFormat("+ {0} more rows — tap ↗ Expand to view all", spec.rows.size - 5),
                 color = theme.cyan,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -637,8 +639,8 @@ fun MarkdownTableMiniCard(
     if (expanded) {
         FullScreenViewportFrame(
             badge = "TABLE",
-            title = "Structured Data Table",
-            subtitle = "${spec.rows.size} rows • ${spec.headers.size} columns",
+            title = uiText("Structured Data Table"),
+            subtitle = uiTextFormat("{0} rows • {1} columns", spec.rows.size, spec.headers.size),
             accentColor = theme.success,
             onDismiss = { expanded = false }
         ) {
@@ -734,8 +736,8 @@ fun ExpandableCodeMiniCard(
     ) {
         MiniCardHeader(
             badge = badge,
-            title = if (language.isBlank()) "Formatted Block" else "${language.uppercase()} Block",
-            subtitle = "$lineCount lines • swipe ↔ to pan without wrapping",
+            title = if (language.isBlank()) uiText("Formatted Block") else "${language.uppercase()} Block",
+            subtitle = uiTextFormat("{0} lines • swipe ↔ to pan without wrapping", lineCount),
             accentColor = theme.cyan,
             onExpand = { expanded = true }
         )
@@ -757,7 +759,7 @@ fun ExpandableCodeMiniCard(
         }
         if (lineCount > 12) {
             Text(
-                text = "+ ${lineCount - 12} more lines — tap ↗ Expand",
+                text = uiTextFormat("+ {0} more lines — tap ↗ Expand", lineCount - 12),
                 color = theme.subText,
                 fontSize = 10.sp,
                 modifier = Modifier
@@ -772,8 +774,8 @@ fun ExpandableCodeMiniCard(
     if (expanded) {
         FullScreenViewportFrame(
             badge = badge,
-            title = "Full Viewport ($lineCount lines)",
-            subtitle = "Scroll horizontally & vertically without wrapping",
+            title = uiTextFormat("Full Viewport ({0} lines)", lineCount),
+            subtitle = uiText("Scroll horizontally & vertically without wrapping"),
             accentColor = theme.cyan,
             onDismiss = { expanded = false }
         ) {

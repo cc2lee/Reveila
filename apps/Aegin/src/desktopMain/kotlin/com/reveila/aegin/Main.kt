@@ -19,7 +19,13 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.reveila.aegin.bridge.AeginBridge
+import com.reveila.aegin.ui.i18n.AppLanguage
+import com.reveila.aegin.ui.i18n.uiTextFor
+import com.reveila.aegin.ui.i18n.uiTextFormatFor
+import com.reveila.aegin.ui.i18n.mascotStatusTextFor
 import com.reveila.aegin.ui.AeginApp
+import com.reveila.aegin.ui.AeginWindowController
+import com.reveila.aegin.ui.AeginWindowUiState
 import com.reveila.tools.browser.HeadlessChromiumDriver
 import com.reveila.aegin.ui.mascot.AeginMascotController
 import com.reveila.aegin.ui.mascot.WindowsFloatingMascot
@@ -83,6 +89,25 @@ fun main(args: Array<String>) {
             size = DpSize(1180.dp, 780.dp),
             position = WindowPosition(Alignment.Center)
         )
+        val windowController = remember {
+            AeginWindowController(
+                initial = AeginWindowUiState(isMinimized = false, isStandaloneWindow = false, supportsMinimize = true),
+                onMinimize = {
+                    windowState.isMinimized = true
+                    showFloatingCompanion = true
+                },
+                onRestore = {
+                    windowState.isMinimized = false
+                    showFloatingCompanion = false
+                }
+            )
+        }
+        // Minimizing the main window (OS minimize button or the built-in Minimize button) collapses
+        // the app into the floating mascot dot; restoring the window hides the dot again.
+        LaunchedEffect(windowState.isMinimized) {
+            showFloatingCompanion = windowState.isMinimized
+            windowController.setMinimized(windowState.isMinimized)
+        }
         val windowIconBytes = remember {
             Thread.currentThread().contextClassLoader
                 ?.getResourceAsStream("aegin_icon.png")
@@ -109,16 +134,17 @@ fun main(args: Array<String>) {
             )
         }
 
+        val trayLanguage = AppLanguage.fromCode(AeginBridge.getStorageItem("app_language"))
         Tray(
             icon = trayIconPainter,
-            tooltip = "Aegin — ${mascotState.statusLabel}",
+            tooltip = uiTextFormatFor(trayLanguage, "Aegin — {0}", mascotStatusTextFor(trayLanguage, mascotState.statusLabel)),
             menu = {
                 Item(
-                    text = if (showFloatingCompanion) "Hide Floating Companion" else "Show Floating Companion",
-                    onClick = { showFloatingCompanion = !showFloatingCompanion }
+                    text = uiTextFor(trayLanguage, "Minimize to Companion"),
+                    onClick = { windowState.isMinimized = true }
                 )
                 Item(
-                    text = "Quit Aegin",
+                    text = uiTextFor(trayLanguage, "Quit Aegin"),
                     onClick = {
                         runBlocking { AeginBridge.triggerEmergencyStop() }
                         HeadlessChromiumDriver.shutdownShared()
@@ -146,7 +172,7 @@ fun main(args: Array<String>) {
                     window.iconImages = multiResWindowIcons
                 }
             }
-            AeginApp(mascotController = mascotController)
+            AeginApp(mascotController = mascotController, windowController = windowController)
         }
 
         WindowsFloatingMascot(

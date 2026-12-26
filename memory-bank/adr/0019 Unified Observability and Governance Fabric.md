@@ -1,12 +1,12 @@
 This ADR documents the pivot from isolated monitoring to a **Sovereign Observability Fabric**. In the 2026 enterprise landscape, observability is no longer just "logs and metrics"; it is the **Evidence Layer** required for agentic autonomy.
 
-For the **Reveila Suite**, ADR 0018 formalizes the integration of the **MiniMax-driven i18n Auditor**, the **Biometric Kill Switch**, and the **VS Code Multi-Target Debugger** into a single governance control plane.
+For the **Reveila Suite**, ADR 0019 formalizes the integration of the **MiniMax-driven i18n Auditor**, the **Biometric Kill Switch**, and the **VS Code Multi-Target Debugger** into a single governance control plane.
 
 ---
 
-## ADR 0018: Unified Observability and Governance Fabric
+## ADR 0019: Unified Observability and Governance Fabric
 
-**Status:** Accepted  
+**Status:** Superseded by ADR 0023 (Agentic AI Runtime Fabric and Sovereign Governance)  
 **Date:** May 2, 2026  
 **Deciders:** Charles Lee (Principal Architect)  
 **Consulted:** Reveila Engineering Team, InfoSec Stakeholders  

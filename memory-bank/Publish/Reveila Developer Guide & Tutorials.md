@@ -285,7 +285,7 @@ Place task files in `<system.home>/tasks/` (see [daily-news.json](../../system-h
 Agents save generated documents (`.txt`, `.md`, `.json`, `.csv`) via `vault_save_document` (`save` / `save_batch`) rather than shell commands. `VaultPathGuard` confines all writes to `<VaultRoot>/AI-Generated/` and explicitly pinned Knowledge Vault roots, blocking path traversal (`..`) and out-of-root escapes.
 
 ### 8.7 Multi-Brand Corporate Theming (`composeResources/files/app_theme.json`)
-Swap or edit `apps/Aegin/src/commonMain/composeResources/files/app_theme.json` to brand Aegin for enterprise customers (dark/light palettes, header/bottom pane contrast, pill button enabled/selected/disabled states, and typography). See `memory-bank/App Theme Configuration.md` for the full schema.
+Swap or edit `apps/Aegin/src/commonMain/composeResources/files/app_theme.json` to brand Aegin for enterprise customers (dark/light palettes, header/bottom pane contrast, pill button enabled/selected/disabled states, and typography). See `memory-bank/Development/UI Theme & Adaptive Layout Guide.md` for the full schema.
 
 ---
 

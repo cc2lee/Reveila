@@ -1,4 +1,4 @@
-# ADR 0015: Agent Registration and Identity Management
+# ADR 0016: Agent Registration and Identity Management
 
 ## Status
 Accepted

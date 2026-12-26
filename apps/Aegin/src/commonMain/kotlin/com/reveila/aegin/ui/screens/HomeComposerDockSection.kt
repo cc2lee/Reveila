@@ -151,9 +151,12 @@ import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
+import com.reveila.aegin.ui.i18n.LocalAppLanguage
+import com.reveila.aegin.bridge.PlatformEngineBridge
 import com.reveila.aegin.ui.theme.AeginColors
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import com.reveila.voice.VoiceLanguage
 
 // Section 5 of HomeScreen (quick actions, hands-free card, suggestions, composer, recent spaces) extracted to keep HomeScreen below ART's JIT limit.
 
@@ -172,6 +175,7 @@ internal fun HomeComposerDockSection(
     mascotController: com.reveila.aegin.ui.mascot.AeginMascotController,
     normalizedSpaceId: String,
     activeSpaceName: String,
+    voiceLanguage: VoiceLanguage = VoiceLanguage.ENGLISH,
     scope: CoroutineScope,
     onSelectSpace: (String, String) -> Unit,
     onNavigateToSpaces: () -> Unit,
@@ -197,12 +201,43 @@ internal fun HomeComposerDockSection(
     var pendingAutoSendAfterVoice by ui.pendingAutoSendAfterVoice
     var isStatusExpanded by ui.isStatusExpanded
     var isMenuExpanded by ui.isMenuExpanded
+    var showNewChatSpaceDialog by ui.showNewChatSpaceDialog
+    var newChatSpaceNameInput by ui.newChatSpaceNameInput
     var showCredentialVaultDialog by ui.showCredentialVaultDialog
     val voiceRmsLevel by ui.voiceRmsLevel
     val pinnedVaultScopePaths by ui.pinnedVaultScopePaths
     val knowledgeFilesList by ui.knowledgeFilesList
     val cloudProviderName by ui.cloudProviderName
     val cloudProviderIsSelfHosted by ui.cloudProviderIsSelfHosted
+    val voiceImeIsDefault by ui.voiceImeIsDefault
+    val strings = LocalAeginStrings.current
+    val appLanguage = LocalAppLanguage.current
+    // Typing language the paired text keyboard is expected to type in: it follows Aegin's own voice
+    // language (AUTO falls back to the app language) and selects the per-language keyboard pairing.
+    val typingLanguage = resolveTypingKeyboardLanguage(voiceLanguage, appLanguage)
+    val typingLanguageLabel = when (typingLanguage) {
+        TypingKeyboardLanguage.MANDARIN -> strings.keyboardLanguageChinese
+        TypingKeyboardLanguage.ENGLISH -> strings.keyboardLanguageEnglish
+    }
+    // Language-aware check: is the keyboard paired for the current typing language still installed
+    // and able to type that language? Re-evaluated when the language or the IME state changes.
+    var pairedKeyboardOk by remember { mutableStateOf(true) }
+    LaunchedEffect(voiceImeIsDefault, typingLanguage) {
+        pairedKeyboardOk = if (!voiceImeIsDefault) {
+            true
+        } else {
+            runCatching { pairedKeyboardMatchesLanguage(typingLanguage) }.getOrDefault(true)
+        }
+    }
+    // Aegin Voice Input can only be the OS default keyboard on Android; poll cheaply (the call is a
+    // single settings read) so the composer's "switch keyboard" affordance tracks the user switching.
+    LaunchedEffect(Unit) {
+        while (true) {
+            val isDefault = runCatching { PlatformEngineBridge.isVoiceInputImeDefault() }.getOrDefault(false)
+            if (voiceImeIsDefault != isDefault) ui.voiceImeIsDefault.value = isDefault
+            delay(2000L)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -359,12 +394,21 @@ internal fun HomeComposerDockSection(
                     commitAndSendDraft(prompt)
                 }
             },
-            onStop = { cancelActivePrompt() }
+            onStop = { cancelActivePrompt() },
+            voiceImeIsDefault = voiceImeIsDefault,
+            typingKeyboardLanguage = typingLanguage
         )
 
-        val strings = LocalAeginStrings.current
+        // While Aegin Voice Input is the OS default keyboard it yields inside Aegin, so the tip points
+        // the user at the composer's globe action and names the language to type the edit in; when the
+        // paired keyboard cannot type that language, it warns instead.
         Text(
-            text = strings.composerTip,
+            text = when {
+                voiceImeIsDefault && !pairedKeyboardOk ->
+                    strings.composerVoiceImeMismatchTipFormat(typingLanguageLabel)
+                voiceImeIsDefault -> strings.composerVoiceImeTipFormat(typingLanguageLabel)
+                else -> strings.composerTip
+            },
             color = theme.subText.copy(alpha = 0.78f),
             fontSize = 10.sp,
             maxLines = 1,
@@ -384,7 +428,13 @@ internal fun HomeComposerDockSection(
                 isMenuExpanded = false
             },
             onSelectSpace = onSelectSpace,
-            onAllSpaces = onNavigateToSpaces
+            onAllSpaces = onNavigateToSpaces,
+            onNewChatSpace = {
+                isStatusExpanded = false
+                isMenuExpanded = false
+                newChatSpaceNameInput = ""
+                showNewChatSpaceDialog = true
+            }
         )
     } // end Section 5 inner Column
     } // end Section 5 dock container Column

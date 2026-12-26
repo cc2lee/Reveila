@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.reveila.aegin.bridge.AeginBridge
 import kotlinx.coroutines.launch
+import com.reveila.aegin.ui.i18n.uiText
+import com.reveila.aegin.ui.i18n.uiTextFormat
 
 @Composable
 fun PluginForgeSettingsCard(
@@ -68,12 +70,12 @@ fun PluginForgeSettingsCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Self-Improving Plugin Forge",
+                        text = uiText("Self-Improving Plugin Forge"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Allow Aegin to synthesize, audit, compile, and hot-load new Reveila plugins from natural language.",
+                        text = uiText("Allow Aegin to synthesize, audit, compile, and hot-load new Reveila plugins from natural language."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -105,7 +107,7 @@ fun PluginForgeSettingsCard(
 
             if (status.enabled && !status.standaloneMobileBlocked) {
                 Text(
-                    text = "Approval Mode",
+                    text = uiText("Approval Mode"),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium
                 )
@@ -134,12 +136,12 @@ fun PluginForgeSettingsCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Autonomous Capability-Gap Detection",
+                            text = uiText("Autonomous Capability-Gap Detection"),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Let Aegin propose new plugins when no existing tool can solve a task.",
+                            text = uiText("Let Aegin propose new plugins when no existing tool can solve a task."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -162,7 +164,7 @@ fun PluginForgeSettingsCard(
             if (pending.isNotEmpty()) {
                 HorizontalDivider()
                 Text(
-                    text = "Pending Approval (${pending.size})",
+                    text = uiTextFormat("Pending Approval ({0})", pending.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -178,7 +180,7 @@ fun PluginForgeSettingsCard(
                             }
                             if (item.smokeTestOutput.isNotBlank()) {
                                 Text(
-                                    text = "Smoke test: ${item.smokeTestOutput}",
+                                    text = uiTextFormat("Smoke test: {0}", item.smokeTestOutput),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -187,7 +189,7 @@ fun PluginForgeSettingsCard(
                                 TextButton(onClick = {
                                     expandedCodeId = if (expandedCodeId == item.pluginId) null else item.pluginId
                                 }) {
-                                    Text(if (expandedCodeId == item.pluginId) "Hide Source Code" else "Inspect Source Code")
+                                    Text(if (expandedCodeId == item.pluginId) uiText("Hide Source Code") else uiText("Inspect Source Code"))
                                 }
                                 if (expandedCodeId == item.pluginId) {
                                     Text(
@@ -205,7 +207,7 @@ fun PluginForgeSettingsCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Approve & Hot-Load")
+                                    Text(uiText("Approve & Hot-Load"))
                                 }
                                 OutlinedButton(onClick = {
                                     scope.launch {
@@ -214,7 +216,7 @@ fun PluginForgeSettingsCard(
                                         refresh()
                                     }
                                 }) {
-                                    Text("Reject")
+                                    Text(uiText("Reject"))
                                 }
                             }
                         }
@@ -226,7 +228,7 @@ fun PluginForgeSettingsCard(
             if (active.isNotEmpty()) {
                 HorizontalDivider()
                 Text(
-                    text = "Active AI-Forged Plugins (${active.size})",
+                    text = uiTextFormat("Active AI-Forged Plugins ({0})", active.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -247,7 +249,7 @@ fun PluginForgeSettingsCard(
                                 refresh()
                             }
                         }) {
-                            Text("Uninstall")
+                            Text(uiText("Uninstall"))
                         }
                     }
                 }

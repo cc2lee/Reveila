@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -42,6 +45,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reveila.aegin.bridge.PlatformEngineBridge
 import com.reveila.aegin.ui.i18n.LocalAeginStrings
 import com.reveila.aegin.ui.theme.AeginIconType
 import com.reveila.aegin.ui.theme.AeginVectorIcon
@@ -76,6 +80,10 @@ internal fun HomeFloatingComposerBar(
     isVoiceTranscribing: Boolean = false,
     isHandsFreeActive: Boolean = false,
     handsFreeController: HandsFreeConversationController? = null,
+    /** True while the Aegin Voice Input IME is the OS default keyboard (Android; false elsewhere). */
+    voiceImeIsDefault: Boolean = false,
+    /** Typing language used to pick/validate the paired text keyboard. */
+    typingKeyboardLanguage: TypingKeyboardLanguage = TypingKeyboardLanguage.ENGLISH,
     onToggleVoice: () -> Unit = {},
     onToggleHandsFree: () -> Unit = {},
     onToggleQuickMode: () -> Unit,
@@ -89,6 +97,20 @@ internal fun HomeFloatingComposerBar(
     val resolvedTheme = LocalAeginTheme.current
     val strings = LocalAeginStrings.current
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showKeyboardChooser by remember { mutableStateOf(false) }
+    // Show the pairing prompt at most once per typing language so dismissing it doesn't nag on every
+    // focus, while switching language still re-offers the chooser if that language has no pairing.
+    var voiceKeyboardPromptShown by remember(typingKeyboardLanguage) { mutableStateOf(false) }
+    // Switching the voice/UI language can happen while the composer is already focused, so re-offer
+    // the chooser for the new typing language without waiting for another focus change.
+    LaunchedEffect(typingKeyboardLanguage, voiceImeIsDefault) {
+        if (voiceImeIsDefault && !showKeyboardChooser && !voiceKeyboardPromptShown &&
+            shouldPromptVoiceInputKeyboard(typingKeyboardLanguage)
+        ) {
+            showKeyboardChooser = true
+            voiceKeyboardPromptShown = true
+        }
+    }
 
     val hfState = handsFreeController?.state?.collectAsState()?.value
     val isHandsFreeCapturing = isHandsFreeActive && hfState?.isUserSpeaking == true
@@ -116,7 +138,7 @@ internal fun HomeFloatingComposerBar(
             )
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        // Integrated voice chat status header (replaces separate pop-out HandsFreePanel)
+        // Integrated voice input status header (replaces separate pop-out HandsFreePanel)
         if (isHandsFreeActive && handsFreeController != null) {
             HandsFreeComposerHeader(
                 controller = handsFreeController,
@@ -190,7 +212,15 @@ internal fun HomeFloatingComposerBar(
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
                 .onFocusChanged {
-                    if (it.isFocused) onFocusInput()
+                    if (it.isFocused) {
+                        onFocusInput()
+                        if (!showKeyboardChooser && !voiceKeyboardPromptShown &&
+                            shouldPromptVoiceInputKeyboard(typingKeyboardLanguage)
+                        ) {
+                            showKeyboardChooser = true
+                            voiceKeyboardPromptShown = true
+                        }
+                    }
                 },
             placeholder = {
                 Text(
@@ -221,6 +251,23 @@ internal fun HomeFloatingComposerBar(
                 unfocusedBorderColor = Color.Transparent
             )
         )
+
+        if (showKeyboardChooser) {
+            VoiceInputKeyboardChooserDialog(
+                strings = strings,
+                pairedKeyboardId = currentPairedKeyboardId(typingKeyboardLanguage),
+                onDismiss = { showKeyboardChooser = false },
+                onSelected = { option ->
+                    saveVoiceInputKeyboardChoice(option, typingKeyboardLanguage)
+                    showKeyboardChooser = false
+                    runCatching { PlatformEngineBridge.showInputMethodPicker() }
+                },
+                onOpenSettings = {
+                    showKeyboardChooser = false
+                    runCatching { PlatformEngineBridge.openInputMethodSettings() }
+                }
+            )
+        }
 
         // Bottom toolbar row: mode/attach/key on left, contextual voice controls + unified mic & send on right
         Row(
@@ -360,6 +407,26 @@ internal fun HomeFloatingComposerBar(
                         strokeWidth = 1.7.dp
                     )
                 }
+
+                // While Aegin Voice Input owns the system keyboard it yields inside Aegin, so typing an
+                // edit needs the OS keyboard switcher. Shown only in that state.
+                if (voiceImeIsDefault) {
+                    Box(
+                        modifier = composerActionModifier
+                            .semantics { contentDescription = strings.composerSwitchKeyboard }
+                            .clickable {
+                                runCatching { PlatformEngineBridge.showInputMethodPicker() }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AeginVectorIcon(
+                            type = AeginIconType.GLOBE,
+                            tint = theme.cyan,
+                            size = 15.dp,
+                            strokeWidth = 1.7.dp
+                        )
+                    }
+                }
             }
 
             Row(
@@ -375,7 +442,7 @@ internal fun HomeFloatingComposerBar(
                 }
 
                 if (isVoiceSupported) {
-                    // Unified Mic / End Voice Chat button: inactive starts voice chat, active (red-tinted) ends it.
+                    // Unified Mic / End Voice Input button: inactive starts voice input, active (red-tinted) ends it.
                     Box(
                         modifier = Modifier
                             .size(34.dp)
